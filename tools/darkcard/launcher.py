@@ -45,18 +45,19 @@ APPS = [
     ("GPIO / CAP", "IO", AMBER, "io", GPIOTools),
     ("FIELD UTILS", "FL", PURPLE, "field", FieldUtilities),
     ("CAM / MIC", "CM", WHITE, "media", CameraMic),
-    ("OFFICIAL STORE", "ST", GREEN, "store", None),
+    ("APP STORE", "ST", GREEN, "store", None),
+    ("PAYLOADS", "PL", PURPLE, "payloads", None),
     ("SETTINGS", "GE", CYAN, "settings", None),
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "SYSTEM INFO", "KEYBOARD TEST",
-    "OTA UPDATE", "PAYLOADS", "BACK",
+    "OTA UPDATE", "BACK",
 ]
 # Direct tile shortcuts: number row plus letters that do not collide with the
 # original Cardputer Zero F/X/Z/C direction-key convention.
 SHORTCUTS = {
     "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6, "8": 7,
-    "w": 0, "b": 1, "r": 2, "o": 3, "s": 6, "g": 7,
+    "9": 8, "w": 0, "b": 1, "r": 2, "o": 3, "s": 6, "p": 7, "g": 8,
 }
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 
@@ -188,8 +189,9 @@ class Launcher:
         d.text((10, H - 32), f"SYS {pulse} READY", font=font(10), fill=GREEN)
 
     def tiles(self, d: ImageDraw.ImageDraw) -> None:
-        x0, y0 = 106, BAR + 7
-        tw, th, gap = 100, 30, 4
+        # Nine tiles fit as two columns x five shorter rows.
+        x0, y0 = 106, BAR + 3
+        tw, th, gap = 100, 24, 2
         for i, (label, glyph, color, key, _cls) in enumerate(APPS):
             col, row = i % 2, i // 2
             x = x0 + col * (tw + gap)
@@ -201,15 +203,16 @@ class Launcher:
             else:
                 d.rectangle((x, y, x + tw, y + th), fill=PANEL2, outline=DIM)
 
-            d.rectangle((x + 4, y + 4, x + 26, y + 26), outline=color)
-            gf = font(13, bold=True)
+            d.rectangle((x + 4, y + 3, x + 22, y + 21), outline=color)
+            gf = font(11, bold=True)
             box = d.textbbox((0, 0), glyph, font=gf)
-            gx = x + 15 - (box[2] - box[0]) // 2
-            d.text((gx, y + 6), glyph, font=gf, fill=color)
-            d.text((x + 31, y + 4), label, font=font(10, bold=active),
+            gx = x + 13 - (box[2] - box[0]) // 2
+            gy = y + 3 + (18 - (box[3] - box[1])) // 2 - 1
+            d.text((gx, gy), glyph, font=gf, fill=color)
+            d.text((x + 27, y + 3), label, font=font(9, bold=active),
                    fill=GREEN if active else WHITE)
             hint = "PRESS OK" if active else f"KEY {i + 1}"
-            d.text((x + 31, y + 17), hint, font=font(9),
+            d.text((x + 27, y + 14), hint, font=font(8),
                    fill=CYAN if active else SOFT)
 
     def draw_home(self) -> Image.Image:
@@ -436,8 +439,6 @@ class Launcher:
                     self.keyboard_test()
                 elif choice == 4:
                     self.show_ota()
-                elif choice == 5:
-                    self.show_payloads()
                 else:
                     return
             self.frame += 1
@@ -582,14 +583,17 @@ class Launcher:
         if key in ("down", "j", "m", "x", "pgdn"):
             return (self.selected + 2) % count
         if key in ("left", "h", "z", "right", "l", "c"):
-            row = self.selected // 2
-            return row * 2 + (1 - self.selected % 2)
+            target = (self.selected // 2) * 2 + (1 - self.selected % 2)
+            return target % count
         return None
 
     def launch(self, index: int) -> None:
         _label, _glyph, _color, key, cls = APPS[index]
         if key == "settings":
             self.show_settings()
+            return
+        if key == "payloads":
+            self.show_payloads()
             return
         self.release()
         try:

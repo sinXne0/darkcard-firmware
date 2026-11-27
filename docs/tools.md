@@ -111,9 +111,17 @@ The launcher's **SETTINGS** tile opens:
 - **Keyboard test** — live echo of every key; shows the last key name, evdev
   code and current Shift/Sym/Fn layer so a full keyboard pass can be checked.
 
+## Payloads
+
+The **PAYLOADS** tile on the main menu opens the PR-contributed payload
+manager. It lists published payloads, installs or updates them from GitHub with
+SHA-256 verification, and runs the selected payload. The bundled **Kali
+Terminal** payload starts a real `bash` shell on the LCD using all 46 keys;
+plain `Esc` returns to the menu and `Fn+Esc` sends a raw ESC to the shell.
+
 ## Official Store
 
 The unmodified cardputer.cc **Store** app is installed by the base image. The
-DarkCard launcher's **OFFICIAL STORE** tile releases the framebuffer/keyboard
-and starts the original `M5CardputerZero-AppStore` binary directly, so the
-Store is still available even though APPLaunch no longer owns the boot UI.
+DarkCard launcher's **APP STORE** tile releases the framebuffer/keyboard and
+starts the original `M5CardputerZero-AppStore` binary directly, so the Store is
+still available even though APPLaunch no longer owns the boot UI.

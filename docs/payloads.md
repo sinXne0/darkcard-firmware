@@ -49,6 +49,25 @@ The `api` object provides:
 - `api.message(lines, seconds)` — show a temporary message
 - `api.read_key(timeout)` — read the internal keypad
 - `api.log(text)` — append to `/home/kali/darkcard-ui.log`
+- `api.terminal()` — hand the LCD/keyboard to a real Kali bash shell
+
+## Bundled payload: Kali Terminal
+
+`payloads/kali-terminal/` is the first published payload. Its entire `main.py`
+is just `api.terminal()`; the shell, PTY, ANSI renderer and keyboard handling
+are core reviewed code in `tools/darkcard/terminal.py`, so payloads never need
+unsafe imports.
+
+In the terminal:
+
+- type normally; letters/digits/Sym symbols all work
+- **Shift** produces uppercase, **Sym** produces the blue symbol layer
+- **Fn** + F/X/Z/C (or the navigation cluster) sends arrow keys
+- **Ctrl** and **Alt** produce real control/ESC prefixes (`Ctrl+C`, `Alt+X`)
+- **Enter**, **Backspace**, **Tab** and **Space** behave as expected
+- **Fn+Esc** sends a raw ESC to programs such as `vi`
+- plain **Esc** exits the terminal and returns to the payload menu
+- **Fn+PgUp/PgDn** scrolls saved output
 
 Forbidden in payloads: `eval`, `exec`, `__import__`, `compile`, and imports of
 `subprocess`, `pty` or `ctypes`. These are enforced by CI so PRs stay reviewable.
@@ -63,7 +82,7 @@ Forbidden in payloads: `eval`, `exec`, `__import__`, `compile`, and imports of
    - builds and checksums the new `.deb`,
    - commits the generated manifest/index,
    - publishes a GitHub release asset.
-3. Devices see the new firmware and payloads in **Settings → OTA UPDATE** and
-   **Settings → PAYLOADS**, verify checksums, and install them.
+3. Devices see firmware in **Settings → OTA UPDATE** and payloads on the
+   **Payloads** tile of the main menu; both verify checksums before installing.
 
 You do not create a release yourself. Merging the PR is enough.

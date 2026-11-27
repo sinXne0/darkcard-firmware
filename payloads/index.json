@@ -18,6 +18,24 @@
           "sha256": "3fc2e7f23696898996939cc32276b8c9b5830270a885cbb1074c5d545f54b42d"
         }
       }
+    },
+    {
+      "id": "kali-terminal",
+      "name": "Kali Terminal",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Full-screen Kali bash shell with the complete 46-key keyboard.",
+      "entry": "main.py",
+      "files": {
+        "kali-terminal/main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/kali-terminal/main.py",
+          "sha256": "5c6293ce0e21c614d18e5ecdbd8fb810a59594b57b5edd068ad8ed894e9c0e8d"
+        },
+        "kali-terminal/payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/kali-terminal/payload.json",
+          "sha256": "b2c317936d3c8e516fa5b932490133cdbace7099bc95ceecf7a209fa67e5bfba"
+        }
+      }
     }
   ]
 }

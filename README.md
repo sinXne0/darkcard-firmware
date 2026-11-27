@@ -45,7 +45,7 @@ partitions and asks for typed confirmation. It erases the card.
 - Navigate tiles with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
 - `OK` opens, `Esc` goes back.
 - Tiles: Wi-Fi, Bluetooth, IR, GPIO/Cap, field utilities, cam/mic,
-  **Official Store**, **Settings**.
+  **App Store**, **Payloads**, **Settings**.
 - Store password, if prompted: `6454`.
 
 ## Update over the air (OTA)
@@ -59,8 +59,13 @@ Connect to Wi-Fi first with **Settings → Wi‑Fi scan + connect**, then open
 4. verifies its SHA-256,
 5. installs it and restarts the UI.
 
-**Settings → Payloads** lists community payloads, installs/updates them and can
-run them. Payload files are also SHA-256 verified.
+The **Payloads** tile on the main menu lists community payloads,
+installs/updates them and can run them. Payload files are also SHA-256
+verified. The first published payload
+is **Kali Terminal**: a full-screen bash shell on the LCD driven by all 46 keys
+(Shift, Sym, Fn arrows/F-keys, Ctrl, Alt, Enter, Backspace, Tab and Space).
+Plain `Esc` returns to the payload menu; `Fn+Esc` sends a raw ESC to programs
+such as `vi`. See [`docs/payloads.md`](docs/payloads.md) for details.
 
 ## Submit a change by pull request
 

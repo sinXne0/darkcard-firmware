@@ -154,3 +154,8 @@ class PayloadAPI:
 
     def log(self, text: str) -> None:
         debug(f"payload: {text}")
+
+    def terminal(self) -> None:
+        """Hand the LCD/keyboard to a real Kali bash shell (core capability)."""
+        import terminal  # local import keeps the payload API lightweight
+        terminal.run_terminal(self.launcher)

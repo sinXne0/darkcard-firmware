@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT / "tools" / "darkcard"))
 
 import launcher  # noqa: E402
 import ota  # noqa: E402
+import payloads  # noqa: E402
+import terminal  # noqa: E402
 from ui import KEY_NAMES, Keyboard  # noqa: E402
 
 CLOCK = [0.0]
@@ -113,7 +115,7 @@ check("sym one-shot ends", ui.read_char(), "q")
 
 # Original Cardputer Zero F/X/Z/C direction keys (APPLaunch fzxc_to_arrow).
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 6)
+check("F is up", ui.navigate("f"), 7)
 check("X is down", ui.navigate("x"), 2)
 check("Z is left", ui.navigate("z"), 1)
 check("C is right", ui.navigate("c"), 1)
@@ -161,7 +163,32 @@ check("OTA newer", ota.is_newer("1.0.1", "1.0.0"), True)
 check("OTA equal", ota.is_newer("1.0.1", "1.0.1"), False)
 check("OTA older", ota.is_newer("1.0.0", "1.0.1"), False)
 check("OTA settings item", "OTA UPDATE" in launcher.SETTINGS_ITEMS, True)
-check("payloads settings item", "PAYLOADS" in launcher.SETTINGS_ITEMS, True)
+check("payloads not in settings", "PAYLOADS" in launcher.SETTINGS_ITEMS, False)
+check("payloads main tile", any(a[3] == "payloads" for a in launcher.APPS), True)
+check("payloads shortcut", launcher.SHORTCUTS.get("p"), 7)
+
+# Kali terminal capability: full keyboard translation and ANSI rendering.
+check("terminal API", hasattr(payloads.PayloadAPI, "terminal"), True)
+check("terminal key q", terminal.key_to_bytes("q", {}), b"q")
+check("terminal key shift q", terminal.key_to_bytes("q", {"shift": True}), b"Q")
+check("terminal key sym !", terminal.key_to_bytes("!", {}), b"!")
+check("terminal key ctrl c", terminal.key_to_bytes("c", {"ctrl": True}), b"\x03")
+check("terminal key alt x", terminal.key_to_bytes("x", {"alt": True}), b"\x1bx")
+check("terminal key enter", terminal.key_to_bytes("ok", {}), b"\r")
+check("terminal key backspace", terminal.key_to_bytes("bs", {}), b"\x7f")
+check("terminal key tab", terminal.key_to_bytes("tab", {}), b"\t")
+check("terminal key arrow", terminal.key_to_bytes("up", {}), b"\x1b[A")
+check("terminal fn esc sends esc", terminal.key_to_bytes("esc", {"fn": True}), b"\x1b")
+check("terminal esc exits", terminal.key_to_bytes("esc", {}), None)
+
+buf = terminal.TerminalBuffer(10, 2)
+buf.feed(b"hello\r\nworld")
+check("terminal buffer row 0", "".join(buf.lines[0]).rstrip(), "hello")
+check("terminal buffer row 1", "".join(buf.lines[1]).rstrip(), "world")
+buf.feed(b"\x1b[2Jabc\r\n123456789012")
+check("terminal cleared line scrolled", buf.scrollback[-1], "abc")
+check("terminal wrap row 0", "".join(buf.lines[0]).rstrip(), "1234567890")
+check("terminal wrap row 1", "".join(buf.lines[1]).rstrip(), "12")
 
 launcher.time.monotonic = _real_monotonic
 print("all keyboard checks passed")
