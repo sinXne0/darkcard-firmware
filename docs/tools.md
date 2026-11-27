@@ -1,0 +1,119 @@
+# DarkCard tools
+
+All DarkCard tools are original Python code in `tools/darkcard/`. They draw
+directly to the Cardputer Zero's 320x170 LCD framebuffer and read the 46-key
+TCA8418 keyboard through evdev. They are launched from DarkCard's own custom
+launcher, which replaces the stock APPLaunch grid visually at boot.
+
+## Keyboard / navigation
+
+The full 46-key map follows M5's `tca8418_m5stack` device tree and console
+keymap. The driver itself switches layers, so DarkCard only has to translate the
+evdev code it receives into the character printed on the keycap.
+
+| Layer | Keys | Evdev codes | DarkCard result |
+| --- | --- | --- | --- |
+| Base | letters, digits, `Enter`, `Backspace`, `Tab`, `Esc`, `Space` | 2–57 | typed directly; `Enter` is `ok` |
+| `Shift` | letters | base codes | capital letters; tap for one key, hold until release |
+| `Sym` | ! @ # $ % ^ & * ( ) ~ &#96; _ - + = [ ] { } ; : ' " < > , . / ? &#92; \| | keymap1 | printed blue symbols; tap for one key or hold |
+| `Fn` | arrows, `Home/End`, `PgUp/PgDn`, `Insert/Delete`, `F1`–`F12` | keymap2 | navigation/function keys |
+
+`Sym` is evdev `KEY_CD` (383) and `Fn` is `KEY_DVD` (389). All key-down,
+key-up and modifier events are queued, so pressing a modifier and a character
+in the same scan cannot lose the character. The footer shows `S`, `Y` and `F`
+while Shift, Sym and Fn are active, and briefly echoes the last key.
+
+In the custom launcher, `F/X/Z/C` are the original Cardputer Zero direction
+keys (`Up/Down/Left/Right`), matching APPLaunch's `fzxc_to_arrow()` convention.
+`J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted tile
+and `Esc` returns to the first tile. Tiles also have direct shortcuts: number
+keys `1`–`8`, or `W/B/R/O/S/G` (the letters that do not collide with F/X/Z/C
+navigation).
+
+The TCA8418 driver owns the one-shot, double-tap-lock and hold behaviour for
+Shift/Sym/Fn: it delays the modifier release until the next ordinary key is
+released and omits the second press for a latch. DarkCard follows those evdev
+press/release states directly instead of running a second, competing timer.
+The keypad is found by driver name (`tca8418`) and every matching event node is
+read, so a USB keyboard cannot steal the input. Startup details and raw key
+events are appended to `/home/kali/darkcard-ui.log` for diagnosis.
+
+## OTA updates
+
+**Settings → OTA UPDATE** reads `ota/manifest.json` from
+`https://github.com/sinXne0/darkcard-firmware`, compares it with
+`/etc/darkcard-version`, downloads the published release `.deb`, verifies its
+SHA-256, installs it with `dpkg` and exits so `darkcard-ui.service` restarts
+into the new version. The account password is `6454`; passwordless `sudo` is
+already configured, so installation does not prompt. Republishing is done with
+`scripts/release-ota.sh`, which bumps the version, builds the package, uploads
+the release asset and commits the checksummed manifest.
+
+Tools that need raw sockets or hardware access use `sudo -n`; the base image
+grants the `kali` account passwordless sudo and adds it to the `input`, `video`,
+`audio`, `i2c`, `gpio`, `bluetooth`, `netdev` and related groups.
+
+## Wi-Fi recon
+
+Passive 802.11 scan via `iw`. Lists SSID, signal, channel and authentication.
+`Enter` opens a detail view; `R` rescans. The onboard BCM43439 has no nexmon
+monitor-mode firmware, so handshake capture needs a supported USB adapter.
+
+## Bluetooth recon
+
+Uses `bluetoothctl scan le` to enumerate LE devices, with an info view on
+`Enter`. `R` rescans.
+
+## IR toolkit
+
+Capture from `/dev/lirc*` with `mode2`, replay pulses by writing raw durations
+back to the TX device, and save/replay up to 512 pulses per signal in
+`~/.local/share/darkcard/ir.json`. Note: upstream testing found the onboard IR
+TX LED path may not work on all boards; RX is fine.
+
+## GPIO / Grove / Cap
+
+Four tabs (`H`/`L` to switch):
+
+- **I2C** — `i2cdetect -y 1` bus scan
+- **GPIO** — `gpioinfo` / sysfs gpio lines
+- **DEV** — available `spidev*` and `tty*` nodes
+- **CAP** — current pin states on the Cap bus pins
+
+`R` refreshes; `K`/`J` scroll. Cap modules are not hot-swappable.
+
+## Field utilities
+
+- **Network** — `ip addr`, routes and `iw dev`
+- **Files** — directory browser; `Enter` enters a folder
+- **Notes** — type to append, `Enter` for newline, `Backspace` to delete; `Esc` saves to `~/.local/share/darkcard/notes.txt`
+- **Screenshot** — grabs `/dev/fb0` and saves a PNG to `~/Pictures/darkcard/`
+
+## Camera / mic
+
+- **Photo** — tries `libcamera-still`, then `rpicam-still`, then `ffmpeg` v4l2
+- **Audio 5s** — `arecord` to a WAV file
+- **Gallery** — counts captured files
+- **Status** — shows the framebuffer path
+
+Output goes to `~/Pictures/darkcard/`.
+
+## Settings
+
+The launcher's **SETTINGS** tile opens:
+
+- **Wi‑Fi scan + connect** — runs `nmcli dev wifi list --rescan yes`, shows up
+  to eight networks with signal and security, then connects on `OK`. Secured
+  networks prompt for a password. Text entry supports letters, digits, `Sym`
+  for symbols and `Shift` for capitals.
+- **Wi‑Fi status** — current association and IP address.
+- **System info** — kernel, uptime, memory, framebuffer and keyboard device.
+- **Keyboard test** — live echo of every key; shows the last key name, evdev
+  code and current Shift/Sym/Fn layer so a full keyboard pass can be checked.
+
+## Official Store
+
+The unmodified cardputer.cc **Store** app is installed by the base image. The
+DarkCard launcher's **OFFICIAL STORE** tile releases the framebuffer/keyboard
+and starts the original `M5CardputerZero-AppStore` binary directly, so the
+Store is still available even though APPLaunch no longer owns the boot UI.

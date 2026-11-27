@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Host-side checks for DarkCard's full TCA8418 keyboard handling.
+
+Run with: python3 scripts/test-keyboard.py
+"""
+import struct
+import sys
+import tempfile
+from collections import deque
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools" / "darkcard"))
+
+import launcher  # noqa: E402
+import ota  # noqa: E402
+from ui import KEY_NAMES, Keyboard  # noqa: E402
+
+CLOCK = [0.0]
+_real_monotonic = launcher.time.monotonic
+launcher.time.monotonic = lambda: CLOCK[0]
+
+
+class FakeKeys:
+    def __init__(self, events):
+        self.events = deque(events)
+        self.last_code = 0
+        self.path = "/dev/input/event-test"
+
+    def read_event(self, timeout=0.0):
+        if not self.events:
+            return None
+        name, value, code = self.events.popleft()
+        if name == "__advance__":
+            CLOCK[0] += value
+            return self.read_event(0)
+        self.last_code = code
+        return name, value, code
+
+    def close(self):
+        pass
+
+
+def make_launcher(events):
+    ui = object.__new__(launcher.Launcher)
+    ui.keys = FakeKeys(events)
+    ui.frame = 0
+    ui.status = ""
+    ui.status_at = 0.0
+    ui.info_lines = []
+    ui.selected = 0
+    ui.last_key = ""
+    ui.last_key_at = 0.0
+    ui.reset_modifiers()
+    return ui
+
+
+def ev(t, code, value):
+    return struct.pack("<qqHHi", 0, 0, t, code, value)
+
+
+def check(label, got, expected):
+    assert got == expected, f"{label}: expected {expected!r}, got {got!r}"
+    print(f"ok  {label}: {got!r}")
+
+
+# Base, Sym (keymap1) and Fn (keymap2) names from M5's DTS + console keymap.
+for code, expected in {
+    1: "esc", 2: "1", 14: "bs", 15: "tab", 16: "q", 28: "ok",
+    42: "shift", 57: "space", 383: "sym", 389: "fn",
+    26: "!", 27: "@", 39: "#", 40: "$", 41: "%", 43: "^", 51: "&",
+    52: "*", 53: "(", 55: "~", 69: "`", 70: "_", 71: "-", 72: "+",
+    73: "=", 74: "[", 75: "]", 76: "{", 77: "}", 79: ";", 80: ":",
+    81: "'", 82: '"', 83: "<", 85: ">", 86: "\\", 89: "|", 90: ",",
+    91: ".", 92: "/", 93: "?", 94: ")",
+    59: "f1", 88: "f12", 102: "home", 103: "up", 105: "left",
+    106: "right", 108: "down", 110: "insert", 111: "del",
+    164: "play", 113: "mute", 224: "bright_down",
+}.items():
+    check(f"code {code}", KEY_NAMES[code], expected)
+
+# The kernel FSM keeps a one-shot Shift pressed until after the ordinary key
+# is released, so evdev order is: shift down, key down, key up, shift up.
+ui = make_launcher([
+    ("shift", 1, 42), ("q", 1, 16), ("q", 0, 16), ("shift", 0, 42),
+    ("q", 1, 16),
+])
+check("shift tap -> capital", ui.read_char(), "Q")
+check("next base key lowercase", ui.read_char(), "q")
+
+ui = make_launcher([
+    ("shift", 1, 42), ("q", 1, 16), ("q", 0, 16),
+    ("__advance__", 0.4, 0), ("shift", 0, 42), ("q", 1, 16),
+])
+check("held shift -> capital", ui.read_char(), "Q")
+check("released shift -> lowercase", ui.read_char(), "q")
+
+# Double-tap latch emits only the first press; the release arrives on unlock.
+ui = make_launcher([
+    ("shift", 1, 42), ("q", 1, 16), ("q", 0, 16),
+    ("q", 1, 16), ("q", 0, 16), ("shift", 0, 42), ("q", 1, 16),
+])
+check("shift latch first key", ui.read_char(), "Q")
+check("shift latch second key", ui.read_char(), "Q")
+check("shift unlock lowercase", ui.read_char(), "q")
+
+ui = make_launcher([
+    ("sym", 1, 383), ("!", 1, 26), ("!", 0, 26), ("sym", 0, 383),
+    ("q", 1, 16),
+])
+check("sym tap -> !", ui.read_char(), "!")
+check("sym one-shot ends", ui.read_char(), "q")
+
+# Original Cardputer Zero F/X/Z/C direction keys (APPLaunch fzxc_to_arrow).
+ui = make_launcher([])
+check("F is up", ui.navigate("f"), 6)
+check("X is down", ui.navigate("x"), 2)
+check("Z is left", ui.navigate("z"), 1)
+check("C is right", ui.navigate("c"), 1)
+check("F not a tile shortcut", ui.shortcut("f"), None)
+check("C not a tile shortcut", ui.shortcut("c"), None)
+
+ui = make_launcher([("up", 1, 103), ("up", 0, 103)])
+check("fn key name reaches caller", ui.read_key(0), "up")
+check("fn up is not text", make_launcher([("up", 1, 103)]).read_char(), None)
+
+ui = make_launcher([
+    ("ok", 1, 28), ("bs", 1, 14), ("esc", 1, 1),
+    ("tab", 1, 15), ("space", 1, 57),
+])
+for label, expected in (
+    ("enter", "\n"), ("backspace", "\b"), ("escape", "\x1b"),
+    ("tab", "\t"), ("space", " "),
+):
+    check(label, ui.read_char(), expected)
+
+# Verify the 24-byte arm64 input_event parser and modifier/character batching.
+with tempfile.TemporaryFile() as fh:
+    fh.write(ev(4, 4, 0x41))   # EV_MSC scan code: must be ignored
+    fh.write(ev(1, 383, 1))    # Sym press
+    fh.write(ev(1, 26, 1))     # ! press on sym layer
+    fh.write(ev(1, 26, 0))     # ! release
+    fh.write(ev(1, 383, 0))    # Sym release
+    fh.flush()
+    fh.seek(0)
+    kb = object.__new__(Keyboard)
+    kb.fds = [fh.fileno()]
+    kb.paths = ["/dev/input/event-test"]
+    kb.path = kb.paths[0]
+    kb.last_code = 0
+    kb.pending = deque()
+    check("evdev batch 1", kb.read_event(0.1), ("sym", 1, 383))
+    check("evdev batch last_code", kb.last_code, 383)
+    check("evdev batch 2", kb.read_event(0), ("!", 1, 26))
+    check("evdev batch 3", kb.read_event(0), ("!", 0, 26))
+    check("evdev batch 4", kb.read_event(0), ("sym", 0, 383))
+    check("evdev batch drained", kb.read_event(0), None)
+
+# OTA version comparison and settings entry point.
+check("OTA newer", ota.is_newer("1.0.1", "1.0.0"), True)
+check("OTA equal", ota.is_newer("1.0.1", "1.0.1"), False)
+check("OTA older", ota.is_newer("1.0.0", "1.0.1"), False)
+check("OTA settings item", "OTA UPDATE" in launcher.SETTINGS_ITEMS, True)
+
+launcher.time.monotonic = _real_monotonic
+print("all keyboard checks passed")

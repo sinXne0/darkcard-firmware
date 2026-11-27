@@ -1,0 +1,386 @@
+"""Minimal framebuffer UI framework for DarkCard tools.
+
+Original code written for DarkCard. It draws to the Cardputer Zero's ST7789
+framebuffer and reads the TCA8418 keyboard through Linux evdev, with no
+dependency on any other project's tool code.
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import select
+import struct
+import subprocess
+import time
+from collections import deque
+from pathlib import Path
+from typing import Callable
+
+from PIL import Image, ImageDraw, ImageFont
+
+W, H = 320, 170
+BAR = 18
+FB_PATH = "/dev/fb0"
+
+GREEN = (57, 255, 20)
+DIM = (20, 90, 34)
+CYAN = (70, 220, 210)
+WHITE = (215, 230, 220)
+RED = (255, 70, 70)
+BG = (4, 8, 8)
+PANEL = (10, 20, 18)
+
+MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+MONO_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+EVIOCGRAB = 0x40044590
+
+# Keycodes from m5stack-linux-dtoverlays' tca8418_m5stack.dts. The driver emits
+# base codes normally, keymap1 codes with Sym held and keymap2 codes with Fn.
+KEY_NAMES = {
+    1: "esc", 2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8",
+    10: "9", 11: "0", 14: "bs", 15: "tab", 28: "ok",
+    16: "q", 17: "w", 18: "e", 19: "r", 20: "t", 21: "y", 22: "u", 23: "i",
+    24: "o", 25: "p",
+    29: "ctrl", 30: "a", 31: "s", 32: "d", 33: "f", 34: "g", 35: "h", 36: "j",
+    37: "k", 38: "l", 42: "shift",
+    44: "z", 45: "x", 46: "c", 47: "v", 48: "b", 49: "n", 50: "m", 56: "alt",
+    57: "space",
+    # Fn-layer cursor / editing keys.
+    102: "home", 103: "up", 104: "pgup", 105: "left", 106: "right",
+    107: "end", 108: "down", 109: "pgdn", 110: "insert", 111: "del", 119: "del",
+    59: "f1", 60: "f2", 61: "f3", 62: "f4", 63: "f5", 64: "f6",
+    65: "f7", 66: "f8", 67: "f9", 68: "f10", 87: "f11", 88: "f12",
+    164: "play", 165: "prev", 163: "next", 224: "bright_down",
+    225: "bright_up", 113: "mute", 114: "voldown", 115: "volup",
+    138: "help", 99: "sysrq",
+    383: "sym", 389: "fn",
+    # Sym layer. The driver switches to linux,keymap1 when Sym is active, then
+    # the console keymap (tca8418_keypad_m5stack_keymap.map) relabels those
+    # evdev codes with the blue symbols actually printed on the keycaps.
+    26: "!", 27: "@", 39: "#", 40: "$", 41: "%", 43: "^", 51: "&", 52: "*",
+    53: "(", 94: ")", 55: "~", 69: "`", 70: "_", 71: "-", 72: "+", 73: "=",
+    74: "[", 75: "]", 76: "{", 77: "}", 79: ";", 80: ":", 81: "'", 82: '"',
+    83: "<", 85: ">", 86: "\\", 89: "|", 90: ",", 91: ".", 92: "/", 93: "?",
+}
+SEMANTIC = {
+    # Plain letters double as vi-style navigation; arrows work with Sym held.
+    "up": ("up", "k", "i"), "down": ("down", "j", "m"),
+    "left": ("left", "h"), "right": ("right", "l"),
+    "ok": ("ok", "enter"), "esc": ("esc",),
+    "back": ("esc", "bs"), "tab": ("tab",),
+}
+
+
+def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    path = MONO_BOLD if bold else MONO
+    try:
+        return ImageFont.truetype(path, size)
+    except OSError:
+        return ImageFont.load_default()
+
+
+def rgb565(pixel: tuple[int, int, int]) -> bytes:
+    r, g, b = pixel
+    return struct.pack("<H", ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3))
+
+
+def default_fb() -> str:
+    """Find the Cardputer Zero LCD framebuffer.
+
+    The ST7789 fb is exposed as /dev/fb_lcd by 99-cardputer-zero-lcd.rules.
+    Its numbered alias can be fb0 or fb1 depending on probe order, so never
+    assume /dev/fb0 is the LCD (upstream APPLaunch tries fb_lcd first too).
+    """
+    for candidate in (os.environ.get("DARKCARD_FB"), "/dev/fb_lcd", FB_PATH):
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return FB_PATH
+
+
+class Screen:
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path or default_fb()
+        self.fd = os.open(self.path, os.O_RDWR)
+
+    def show(self, image: Image.Image) -> None:
+        image = image.convert("RGB")
+        px = image.load()
+        raw = bytearray()
+        for y in range(H):
+            for x in range(W):
+                raw += rgb565(px[x, y])
+        os.lseek(self.fd, 0, os.SEEK_SET)
+        os.write(self.fd, bytes(raw))
+
+    def clear(self) -> None:
+        os.lseek(self.fd, 0, os.SEEK_SET)
+        os.write(self.fd, b"\x00" * (W * H * 2))
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
+DEBUG_LOG = "/home/kali/darkcard-ui.log"
+
+
+def debug(message: str) -> None:
+    """Append a diagnostic line to a persistent, post-mortem-readable log."""
+    try:
+        with open(DEBUG_LOG, "a") as handle:
+            handle.write(f"{time.strftime('%H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
+
+def keyboard_candidates() -> list[str]:
+    """Return every event node that could be the TCA8418 internal keypad."""
+    candidates: list[str] = []
+
+    # Explicit symlink from the M5 overlay, if udev created it.
+    candidates.append("/dev/input/cardputer-zero-internal")
+    candidates += sorted(glob.glob("/dev/input/by-path/*3f804000.i2c*event*"))
+
+    # Identify the device by its driver name. Input names come from the
+    # tca8418_keypad_m5stack driver (input->name = client->name).
+    for pattern in ("/sys/class/input/event*", "/sys/class/input/input*"):
+        for sysdev in sorted(glob.glob(pattern)):
+            try:
+                name = (Path(sysdev) / "name").read_text().strip().lower()
+                if not name:
+                    name = (Path(sysdev) / "device" / "name").read_text().strip().lower()
+            except OSError:
+                continue
+            if not any(tag in name for tag in
+                       ("tca8418", "keypad", "cardputer", "m5stack")):
+                continue
+            if Path(sysdev).name.startswith("event"):
+                candidates.append("/dev/input/" + Path(sysdev).name)
+            else:
+                for evdir in sorted(Path(sysdev).glob("event*")):
+                    candidates.append("/dev/input/" + evdir.name)
+
+    # Honour an explicit override too, even if sysfs enumeration missed it.
+    override = os.environ.get("DARKCARD_KEYBOARD")
+    if override:
+        candidates.append(override)
+
+    unique: list[str] = []
+    for path in candidates:
+        real = os.path.realpath(path)
+        if real not in unique and os.path.exists(path):
+            unique.append(real)
+    return unique
+
+
+def find_keyboard() -> str:
+    """Backwards-compatible: first keypad candidate."""
+    candidates = keyboard_candidates()
+    if not candidates:
+        raise RuntimeError("no Cardputer Zero keyboard device found")
+    return candidates[0]
+
+
+class Keyboard:
+    def __init__(self) -> None:
+        self.paths = keyboard_candidates()
+        if not self.paths:
+            raise RuntimeError("no Cardputer Zero keyboard device found")
+        self.path = self.paths[0]
+        self.last_code = 0
+        # A single evdev read can contain several key events. Keep them all so
+        # a modifier press never hides the character pressed in the same scan.
+        self.pending: deque[tuple[str, int, int]] = deque()
+        self.fds: list[int] = []
+        import fcntl
+        for path in self.paths:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError as exc:
+                debug(f"kbd open {path} failed: {exc}")
+                continue
+            self.fds.append(fd)
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, struct.pack("i", 1))
+            except OSError:
+                # Another consumer may already own it; reading still works.
+                pass
+        if not self.fds:
+            raise RuntimeError("cannot open any Cardputer Zero keyboard device")
+        debug(f"keyboard paths={self.paths}")
+
+    def read_event(self, timeout: float = 0.2) -> tuple[str, int, int] | None:
+        """Return the next evdev key event as (name, value, code).
+
+        value 1 is a press, 0 a release and 2 a repeat. All events are queued:
+        the TCA8418 sends modifier and ordinary key presses in the same scan,
+        so dropping events after the first one breaks Sym/Fn typing.
+        """
+        if self.pending:
+            name, value, code = self.pending.popleft()
+            self.last_code = code
+            return name, value, code
+
+        ready, _, _ = select.select(self.fds, [], [], timeout)
+        if not ready:
+            return None
+        for fd in ready:
+            try:
+                data = os.read(fd, 24 * 32)
+            except OSError:
+                continue
+            # struct input_event on 64-bit is: __s64 sec, __s64 usec,
+            # __u16 type, __u16 code, __s32 value = 24 bytes.  With '<' Python
+            # uses standard sizes, so 'l' is 4 bytes; 'q' must be used for the
+            # two timeval seconds/microseconds fields.
+            for i in range(0, len(data) - 23, 24):
+                _, _, etype, code, value = struct.unpack_from("<qqHHi", data, i)
+                if etype != 1:
+                    continue  # EV_MSC scan codes are not key presses.
+                name = KEY_NAMES.get(code, f"key{code}")
+                debug(f"key code={code} value={value} -> {name}")
+                self.pending.append((name, value, code))
+        if self.pending:
+            name, value, code = self.pending.popleft()
+            self.last_code = code
+            return name, value, code
+        return None
+
+    def read(self, timeout: float = 0.2) -> str | None:
+        """Backwards-compatible: next key press/release-only key name."""
+        deadline = time.monotonic() + timeout
+        while True:
+            event = self.read_event(max(0.0, deadline - time.monotonic()))
+            if event is None:
+                return None
+            name, value, _code = event
+            if value in (1, 2):
+                return name
+
+    def close(self) -> None:
+        import fcntl
+        for fd in self.fds:
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, struct.pack("i", 0))
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds = []
+
+
+def base_frame(title: str, subtitle: str = "") -> tuple[Image.Image, ImageDraw.ImageDraw]:
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, W, BAR), fill=PANEL)
+    d.rectangle((0, BAR - 1, W, BAR - 1), fill=DIM)
+    d.text((6, 3), title, font=font(11, bold=True), fill=GREEN)
+    if subtitle:
+        box = d.textbbox((0, 0), subtitle, font=font(8))
+        d.text((W - 6 - (box[2] - box[0]), 5), subtitle, font=font(8), fill=CYAN)
+    return img, d
+
+
+def wrap(text: str, width: int, fnt) -> list[str]:
+    lines: list[str] = []
+    for paragraph in text.splitlines() or [""]:
+        current = ""
+        for word in paragraph.split(" "):
+            trial = f"{current} {word}".strip()
+            if dummy.textbbox((0, 0), trial, font=fnt)[2] > width and current:
+                lines.append(current)
+                current = word
+            else:
+                current = trial
+        lines.append(current)
+    return lines
+
+
+dummy = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+
+
+def text_block(d: ImageDraw.ImageDraw, text: str, x: int, y: int, width: int,
+               size: int = 9, color=WHITE, leading: int = 2) -> int:
+    fnt = font(size)
+    for line in wrap(text, width, fnt):
+        d.text((x, y), line, font=fnt, fill=color)
+        y += size + leading
+    return y
+
+
+def menu_index(key: str, count: int, current: int) -> int | None:
+    # F/X/Z/C are the original Cardputer Zero direction keys (up/down/left/
+    # right). Single-column menus use F/X for previous/next; Z/C are handled
+    # by the caller as back/confirm.
+    if key in ("up", "k", "i", "f", "pgup"):
+        return (current - 1) % count
+    if key in ("down", "j", "m", "x", "pgdn"):
+        return (current + 1) % count
+    return None
+
+
+# The image grants `kali` NOPASSWD sudo; these tools need it for raw sockets,
+# I2C, GPIO, LIRC and media devices. `sudo -n` never prompts for a password.
+PRIVILEGED = {
+    "iw", "ip", "nmcli", "bluetoothctl", "i2cdetect", "gpioinfo", "mode2",
+    "pinctrl", "arecord", "libcamera-still", "rpicam-still", "ffmpeg",
+}
+
+
+def run(command: list[str], timeout: int = 15) -> str:
+    if any(Path(c).name in PRIVILEGED for c in command):
+        command = ["sudo", "-n"] + command
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        return (out.stdout or out.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"error: {exc}"
+
+
+class App:
+    title = "DarkCard"
+    subtitle = "v1.0.0"
+
+    def __init__(self) -> None:
+        self.screen = Screen()
+        try:
+            self.keys = Keyboard()
+        except Exception:
+            self.screen.close()
+            raise
+        self.running = True
+        self.last = 0.0
+
+    def draw(self) -> Image.Image:
+        img, d = base_frame(self.title, self.subtitle)
+        d.text((8, BAR + 12), "override draw()", font=font(10), fill=WHITE)
+        return img
+
+    def on_key(self, key: str) -> bool:
+        if key in SEMANTIC.get("back", ()):
+            return False
+        return True
+
+    def tick(self) -> None:
+        pass
+
+    def run(self, fps: float = 4.0) -> None:
+        try:
+            while self.running:
+                now = time.monotonic()
+                if now - self.last >= 1 / fps:
+                    self.screen.show(self.draw())
+                    self.last = now
+                key = self.keys.read(0.1)
+                if key is not None:
+                    if not self.on_key(key):
+                        break
+                    self.screen.show(self.draw())
+                    self.last = time.monotonic()
+                self.tick()
+        finally:
+            self.keys.close()
+            self.screen.clear()
+            self.screen.close()

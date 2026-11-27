@@ -1,0 +1,11 @@
+# Build artifacts and large inputs are never committed.
+build/
+dist/
+vendor/
+secrets/
+*.img
+*.img.xz
+*.deb
+__pycache__/
+*.pyc
+.DS_Store
