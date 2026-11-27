@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "payloads": [
+    {
+      "id": "example-info",
+      "name": "Example Info",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Minimal reference payload: shows device and firmware details.",
+      "entry": "main.py",
+      "files": {
+        "example-info/main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/example-info/main.py",
+          "sha256": "83548fdbb6878cb516a57e324827e75710b6c7a6485a9ac7c54be0a25f517723"
+        },
+        "example-info/payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/example-info/payload.json",
+          "sha256": "3fc2e7f23696898996939cc32276b8c9b5830270a885cbb1074c5d545f54b42d"
+        }
+      }
+    }
+  ]
+}
