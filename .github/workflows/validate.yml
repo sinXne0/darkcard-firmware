@@ -1,0 +1,22 @@
+name: Validate PR
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install host test dependencies
+        run: pip install pillow
+      - name: Validate keyboard and OTA logic
+        run: python3 scripts/test-keyboard.py
+      - name: Validate contributed payloads
+        run: python3 scripts/validate-payloads.py
+      - name: Build package
+        run: bash packaging/build_deb.sh . /tmp/darkcard-test.deb

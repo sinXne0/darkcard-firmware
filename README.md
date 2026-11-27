@@ -1,46 +1,122 @@
-# DarkCard firmware
+# DarkCard
 
-Original Kali firmware and UI for the M5Stack Cardputer Zero. Boots to the
-DarkCard splash, autologs in and shows a custom 320x170 dark launcher with Wi‑Fi,
-Bluetooth, IR, GPIO/cap, field utilities, media capture, the official
-cardputer.cc Store and Settings.
+Original Kali firmware for the **M5Stack Cardputer Zero** (320x170 LCD, 46-key
+keyboard). It boots DarkCard splash → autologin → a custom dark launcher. No
+stock APPLaunch grid or login prompt. The official cardputer.cc Store stays
+installed and is reachable from a tile.
+
+Nothing here is derived from RaspyJack. All DarkCard UI, tools and branding are
+written from scratch.
 
 ## Install
 
+### 1. Get the source
+
 ```sh
+git clone https://github.com/sinXne0/darkcard-firmware.git
+cd darkcard-firmware
+```
+
+### 2. Build the image (Linux amd64 host)
+
+Requirements: `sudo`, `git`, `curl`, `xz-utils`, `parted`, `qemu-user-static`
+with binfmt `F`, `python3`, `python3-pil`.
+
+```sh
+./build.sh
+```
+
+This downloads the pinned Kali/M5 base and writes `build/darkcard.img`. The
+default `kali` password is **`6454`**. Override it with
+`DARKCARD_PASSWORD=... ./build.sh`.
+
+### 3. Flash the SD card
+
+```sh
+lsblk
 sudo ./scripts/flash.sh /dev/sdX
 ```
 
-The default `kali` password is `6454`. Override it at build time with
-`DARKCARD_PASSWORD=... ./build.sh`.
+The script only accepts a whole removable/USB/MMC disk with no mounted
+partitions and asks for typed confirmation. It erases the card.
 
-## OTA updates
+### 4. First boot
 
-The device updater lives in **Settings → OTA UPDATE**. It reads
-[`ota/manifest.json`](ota/manifest.json) from this repository, compares it with
-`/etc/darkcard-version`, downloads the release `.deb`, verifies its SHA-256,
-installs it with `dpkg` and exits so `darkcard-ui.service` restarts into the
-new version.
+- Navigate tiles with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
+- `OK` opens, `Esc` goes back.
+- Tiles: Wi-Fi, Bluetooth, IR, GPIO/Cap, field utilities, cam/mic,
+  **Official Store**, **Settings**.
+- Store password, if prompted: `6454`.
 
-Publish a new release from a Linux host with `gh` authenticated:
+## Update over the air (OTA)
+
+Connect to Wi-Fi first with **Settings → Wi‑Fi scan + connect**, then open
+**Settings → OTA update**. It:
+
+1. reads `ota/manifest.json` from this repo,
+2. compares it with `/etc/darkcard-version`,
+3. downloads the release `.deb`,
+4. verifies its SHA-256,
+5. installs it and restarts the UI.
+
+**Settings → Payloads** lists community payloads, installs/updates them and can
+run them. Payload files are also SHA-256 verified.
+
+## Submit a change by pull request
+
+Every merged PR automatically publishes a new OTA release, so contributors do
+not build or upload releases themselves.
+
+1. Fork the repo and create a branch:
+
+   ```sh
+   git checkout -b my-change
+   ```
+
+2. Make your change:
+   - Firmware fix/feature: edit `tools/`, `packaging/`, `scripts/` or `docs/`.
+   - New payload: add `payloads/<id>/payload.json` and `main.py`. See
+     [`docs/payloads.md`](docs/payloads.md) for the exact format. Bump the
+     payload version for any update.
+
+3. Run the same checks CI runs:
+
+   ```sh
+   python3 scripts/test-keyboard.py
+   python3 scripts/validate-payloads.py
+   bash packaging/build_deb.sh . /tmp/darkcard-test.deb
+   ```
+
+4. Commit and push, then open a PR against `main`. Fill in the PR template.
+
+5. CI validates the PR. After a maintainer merges it, the release workflow
+   regenerates `payloads/index.json`, bumps the firmware patch version, builds
+   the `.deb`, writes the checksummed manifest and publishes a GitHub release.
+   Devices pick it up from **Settings → OTA update**.
+
+## Manual OTA release (maintainers)
 
 ```sh
-./scripts/release-ota.sh 1.0.1 "what changed"
+./scripts/release-ota.sh 1.0.3 "description of change"
 ```
 
-That bumps the package version, builds the `.deb`, writes the checksummed
-manifest, pushes it to `main` and uploads the release asset.
+Normally the GitHub Actions workflow does this automatically on merge.
 
 ## Repository layout
 
 - `build.sh` — pinned upstream graft build + DarkCard customisation
 - `scripts/darkcardize.sh` — image branding, autologin and package install
-- `scripts/release-ota.sh` — publish a checksummed OTA release
 - `scripts/flash.sh` — guarded SD-card writer
-- `tools/darkcard/` — original framebuffer UI, tools and OTA updater
+- `scripts/release-ota.sh` — manual release publisher
+- `scripts/validate-payloads.py` — PR payload schema/safety checks and index builder
+- `tools/darkcard/` — UI, tools, OTA updater and payload manager
 - `packaging/build_deb.sh` — builds `darkcard-tools_VERSION_all.deb`
-- `ota/manifest.json` — current OTA manifest consumed by the device
-- `docs/tools.md` — keyboard controls, OTA and hardware notes
+- `payloads/` — PR-contributed payloads and generated `index.json`
+- `ota/manifest.json` — current firmware OTA manifest
+- `.github/workflows/` — PR validation and automatic OTA release
+- `docs/tools.md`, `docs/payloads.md` — controls, OTA and payload guide
 
-Authorized use only. Use this firmware only on hardware and networks you own or
-have explicit permission to assess.
+## Authorized use only
+
+Use this firmware only on hardware and networks you own or have explicit
+permission to assess.

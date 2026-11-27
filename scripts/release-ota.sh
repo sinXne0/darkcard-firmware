@@ -14,32 +14,22 @@ PKG_URL="https://github.com/$REPO/releases/download/v${VERSION}/${DEB}"
 echo "[*] setting package version to $VERSION"
 sed -i "s/^VERSION=.*/VERSION=$VERSION/" "$ROOT/packaging/build_deb.sh"
 
+echo "[*] validating payloads and writing index"
+python3 "$ROOT/scripts/validate-payloads.py" --write-index
+
 echo "[*] building $DEB"
 mkdir -p "$DIST"
 bash "$ROOT/packaging/build_deb.sh" "$ROOT" "$DIST/$DEB"
 SHA256=$(sha256sum "$DIST/$DEB" | awk '{print $1}')
 
 echo "[*] writing OTA manifest"
-python3 - "$ROOT/ota/manifest.json" "$VERSION" "$PKG_URL" "$SHA256" "$NOTES" <<'PY'
-import json, sys
-path, version, url, sha, notes = sys.argv[1:6]
-manifest = {
-    "schema": 1,
-    "version": version,
-    "package": url.rsplit("/", 1)[-1],
-    "url": url,
-    "sha256": sha,
-    "notes": notes,
-}
-with open(path, "w") as handle:
-    json.dump(manifest, handle, indent=2)
-    handle.write("\n")
-PY
+python3 "$ROOT/scripts/write-ota-manifest.py" "$VERSION" "$DIST/$DEB" "$NOTES" \
+    --repo "$REPO"
 
 echo "[*] publishing release v$VERSION"
 cd "$ROOT"
-git add ota/manifest.json packaging/build_deb.sh
-git commit -m "OTA release v$VERSION" >/dev/null 2>&1 || true
+git add ota/manifest.json payloads/index.json packaging/build_deb.sh
+git commit -m "OTA release v$VERSION [skip ota]" >/dev/null 2>&1 || true
 git push origin HEAD:main >/dev/null
 
 if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then

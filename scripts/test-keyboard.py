@@ -161,6 +161,7 @@ check("OTA newer", ota.is_newer("1.0.1", "1.0.0"), True)
 check("OTA equal", ota.is_newer("1.0.1", "1.0.1"), False)
 check("OTA older", ota.is_newer("1.0.0", "1.0.1"), False)
 check("OTA settings item", "OTA UPDATE" in launcher.SETTINGS_ITEMS, True)
+check("payloads settings item", "PAYLOADS" in launcher.SETTINGS_ITEMS, True)
 
 launcher.time.monotonic = _real_monotonic
 print("all keyboard checks passed")

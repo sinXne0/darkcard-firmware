@@ -1,0 +1,67 @@
+name: OTA release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'ota/manifest.json'
+      - 'payloads/index.json'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: ${{ !contains(github.event.head_commit.message, '[skip ota]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install build dependencies
+        run: pip install pillow
+      - name: Validate payloads and write index
+        run: python3 scripts/validate-payloads.py --write-index
+      - name: Determine next version
+        id: version
+        run: |
+          current=$(python3 -c "import json; print(json.load(open('ota/manifest.json'))['version'])")
+          next=$(python3 - "$current" <<'PY'
+import sys
+parts = [int(p) for p in sys.argv[1].split('.')]
+parts[-1] += 1
+print('.'.join(str(p) for p in parts))
+PY
+)
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+      - name: Stamp package version
+        run: sed -i 's/^VERSION=.*/VERSION=${{ steps.version.outputs.version }}/' packaging/build_deb.sh
+      - name: Build OTA package
+        run: bash packaging/build_deb.sh . "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb"
+      - name: Write checksummed manifest
+        run: |
+          python3 scripts/write-ota-manifest.py \
+            "${{ steps.version.outputs.version }}" \
+            "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb" \
+            "Automated OTA release from main" \
+            --repo "${{ github.repository }}"
+      - name: Commit generated files
+        run: |
+          git config user.name "DarkCard Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ota/manifest.json payloads/index.json packaging/build_deb.sh
+          git commit -m "OTA release v${{ steps.version.outputs.version }} [skip ota]" || echo "nothing to commit"
+          git push
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ steps.version.outputs.version }}" \
+            "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb" \
+            --repo "${{ github.repository }}" \
+            --title "DarkCard ${{ steps.version.outputs.version }}" \
+            --notes "Automated OTA release from main" \
+            || gh release upload "v${{ steps.version.outputs.version }}" \
+              "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb" \
+              --repo "${{ github.repository }}" --clobber

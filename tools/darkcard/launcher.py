@@ -29,6 +29,7 @@ from apps import (  # noqa: E402
     BluetoothRecon, CameraMic, FieldUtilities, GPIOTools, IRToolkit, WifiRecon,
 )
 import ota  # noqa: E402
+import payloads  # noqa: E402
 
 BG = (3, 8, 10)
 PANEL2 = (10, 25, 26)
@@ -49,7 +50,7 @@ APPS = [
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "SYSTEM INFO", "KEYBOARD TEST",
-    "OTA UPDATE", "BACK",
+    "OTA UPDATE", "PAYLOADS", "BACK",
 ]
 # Direct tile shortcuts: number row plus letters that do not collide with the
 # original Cardputer Zero F/X/Z/C direction-key convention.
@@ -256,46 +257,119 @@ class Launcher:
 
     # -- OTA update --------------------------------------------------------
     def show_ota(self) -> None:
-        """Check GitHub for a newer DarkCard package and install it safely."""
+        """Check GitHub for firmware and payload updates, then install them."""
         self.message(["CHECKING OTA...", "github/sinXne0/darkcard-firmware"],
                      seconds=1)
         try:
             manifest = ota.fetch_manifest()
             current = ota.current_version()
             available = manifest["version"]
-            newer = ota.is_newer(available, current)
+            firmware_update = ota.is_newer(available, current)
             notes = manifest.get("notes", "")
         except Exception as exc:
             self.message(["OTA CHECK FAILED", str(exc)[:38]], seconds=6)
             return
 
+        try:
+            index = payloads.fetch_index()
+            payload_updates = [e for e in index.get("payloads", [])
+                               if payloads.needs_update(e)]
+        except Exception:
+            index, payload_updates = None, []
+
+        pending = firmware_update or bool(payload_updates)
         while True:
             lines = [
-                f"installed: {current}",
-                f"available: {available}",
-                notes[:38] if notes else "package update available",
-                "OK INSTALL" if newer else "UP TO DATE",
+                f"firmware: {current} -> {available}",
+                notes[:38] if notes else "package update",
+                f"payloads: {len(payload_updates)} update(s)",
+                "OK UPDATE" if pending else "UP TO DATE",
             ]
             self.screen.show(self.draw_lines(
-                "OTA UPDATE", lines, "OK INSTALL   ESC BACK" if newer
+                "OTA UPDATE", lines, "OK UPDATE   ESC BACK" if pending
                 else "ESC BACK"))
             k = self.read_key(0.15)
             if k in ("esc", "bs", "z"):
                 return
-            if newer and k in ("ok", "c", "l"):
-                self.message(["UPDATING...", "do not power off"], seconds=1)
-                try:
-                    installed = ota.update(manifest)
-                except Exception as exc:
-                    self.message(["OTA FAILED", str(exc)[:38]], seconds=7)
-                    return
-                self.screen.show(self.draw_lines(
-                    "OTA COMPLETE", [f"installed {installed}", "restarting UI..."],
-                    "please wait"))
-                time.sleep(2)
-                # darkcard-ui.service has Restart=always; exiting applies the
-                # new package cleanly without killing the updater mid-install.
-                raise SystemExit(0)
+            if pending and k in ("ok", "c", "l"):
+                installed = None
+                if firmware_update:
+                    self.message(["UPDATING FIRMWARE...", "do not power off"],
+                                 seconds=1)
+                    try:
+                        installed = ota.update(manifest)
+                    except Exception as exc:
+                        self.message(["OTA FAILED", str(exc)[:38]], seconds=7)
+                        return
+                changed: list[str] = []
+                if payload_updates:
+                    self.message(["UPDATING PAYLOADS...",
+                                  f"{len(payload_updates)} item(s)"], seconds=1)
+                    changed = payloads.sync(index)
+                if installed:
+                    self.screen.show(self.draw_lines(
+                        "OTA COMPLETE",
+                        [f"installed {installed}", f"payloads {len(changed)}"],
+                        "restarting..."))
+                    time.sleep(2)
+                    # darkcard-ui.service has Restart=always; exiting applies
+                    # the new package without killing the updater mid-install.
+                    raise SystemExit(0)
+                self.message(["PAYLOADS UPDATED", ", ".join(changed)[:38] or "none"],
+                             seconds=3)
+                return
+
+    # -- community payloads -------------------------------------------------
+    def show_payloads(self) -> None:
+        """Browse and run PR-contributed payloads from GitHub."""
+        try:
+            index = payloads.fetch_index()
+            entries = index.get("payloads", [])
+        except Exception:
+            entries = []
+        sel = 0
+
+        while True:
+            lines = ["COMMUNITY PAYLOADS"]
+            if entries:
+                for i, entry in enumerate(entries[:5]):
+                    pid = entry["id"]
+                    version = payloads.installed_version(pid)
+                    if payloads.needs_update(entry):
+                        state = "UPDATE"
+                    elif version:
+                        state = "READY"
+                    else:
+                        state = "GET"
+                    lines.append(f"{i + 1} {entry['name'][:19]:19} {state}")
+            else:
+                lines.append("none published / offline")
+            self.screen.show(self.draw_lines(
+                "PAYLOADS", lines,
+                "FX MOVE  OK INSTALL  R RUN  ESC BACK"))
+
+            k = self.read_key(0.15)
+            if k in ("esc", "bs", "z"):
+                return
+            if entries:
+                idx = menu_index(k, len(entries), sel)
+                if idx is not None:
+                    sel = idx
+                elif k in ("ok", "c", "l"):
+                    entry = entries[sel]
+                    self.message(["INSTALLING...", entry["name"][:38]], seconds=1)
+                    try:
+                        payloads.install(entry)
+                        self.message(["INSTALLED", entry["name"][:38]], seconds=2)
+                    except Exception as exc:
+                        self.message(["FAILED", str(exc)[:38]], seconds=5)
+                elif k == "r":
+                    entry = entries[sel]
+                    try:
+                        module = payloads.load_module(entry["id"])
+                        module.run(payloads.PayloadAPI(self))
+                    except Exception as exc:
+                        self.message(["PAYLOAD ERROR", str(exc)[:38]], seconds=5)
 
     # -- keyboard test -----------------------------------------------------
     def keyboard_test(self) -> None:
@@ -329,11 +403,11 @@ class Launcher:
     def draw_settings(self) -> Image.Image:
         img, d = self.base("SETTINGS")
         for i, item in enumerate(SETTINGS_ITEMS):
-            y = BAR + 12 + i * 20
+            y = BAR + 10 + i * 17
             if i == self.setting_sel:
-                d.rectangle((5, y - 3, W - 5, y + 15), fill=(12, 45, 26))
-                d.rectangle((5, y - 3, W - 5, y + 15), outline=GREEN)
-            d.text((12, y), item, font=font(11, bold=i == self.setting_sel),
+                d.rectangle((5, y - 2, W - 5, y + 14), fill=(12, 45, 26))
+                d.rectangle((5, y - 2, W - 5, y + 14), outline=GREEN)
+            d.text((12, y), item, font=font(10, bold=i == self.setting_sel),
                    fill=GREEN if i == self.setting_sel else WHITE)
         self.footer(d, "FX/JK MOVE   OK SELECT   ESC/Z BACK")
         return img
@@ -362,6 +436,8 @@ class Launcher:
                     self.keyboard_test()
                 elif choice == 4:
                     self.show_ota()
+                elif choice == 5:
+                    self.show_payloads()
                 else:
                     return
             self.frame += 1
