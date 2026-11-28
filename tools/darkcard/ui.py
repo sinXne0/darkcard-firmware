@@ -14,10 +14,16 @@ import struct
 import subprocess
 import time
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - runtime package installs numpy
+    np = None
 
 W, H = 320, 170
 BAR = 18
@@ -79,6 +85,7 @@ SEMANTIC = {
 }
 
 
+@lru_cache(maxsize=None)
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     path = MONO_BOLD if bold else MONO
     try:
@@ -90,6 +97,27 @@ def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
 def rgb565(pixel: tuple[int, int, int]) -> bytes:
     r, g, b = pixel
     return struct.pack("<H", ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3))
+
+
+def frame_to_rgb565(image: Image.Image) -> bytes:
+    """Convert a full frame to the ST7789 RGB565 byte order.
+
+    The pure-Python version loops 54,400 times per frame and was the single
+    biggest per-frame cost. NumPy does the same conversion in a few array
+    operations when available.
+    """
+    if np is not None:
+        pixels = np.asarray(image, dtype=np.uint8)
+        value = (((pixels[:, :, 0].astype(np.uint16) & 0xF8) << 8)
+                 | ((pixels[:, :, 1].astype(np.uint16) & 0xFC) << 3)
+                 | (pixels[:, :, 2].astype(np.uint16) >> 3))
+        return value.astype("<u2").tobytes()
+    px = image.load()
+    raw = bytearray()
+    for y in range(H):
+        for x in range(W):
+            raw += rgb565(px[x, y])
+    return bytes(raw)
 
 
 def default_fb() -> str:
@@ -111,14 +139,14 @@ class Screen:
         self.fd = os.open(self.path, os.O_RDWR)
 
     def show(self, image: Image.Image) -> None:
-        image = image.convert("RGB")
-        px = image.load()
-        raw = bytearray()
-        for y in range(H):
-            for x in range(W):
-                raw += rgb565(px[x, y])
+        raw = frame_to_rgb565(image.convert("RGB"))
         os.lseek(self.fd, 0, os.SEEK_SET)
-        os.write(self.fd, bytes(raw))
+        view = memoryview(raw)
+        while view:
+            written = os.write(self.fd, view)
+            if written <= 0:
+                raise OSError("short framebuffer write")
+            view = view[written:]
 
     def clear(self) -> None:
         os.lseek(self.fd, 0, os.SEEK_SET)
@@ -298,12 +326,21 @@ def grunge(d: ImageDraw.ImageDraw, seed: int = 0) -> None:
         d.line((x, y0, x, y1), fill=(23, 26, 23))
 
 
+_BASE_FRAMES: dict[tuple[str, str], Image.Image] = {}
+
+
 def base_frame(title: str, subtitle: str = "") -> tuple[Image.Image, ImageDraw.ImageDraw]:
-    img = Image.new("RGB", (W, H), BG)
+    key = (title, subtitle)
+    cached = _BASE_FRAMES.get(key)
+    if cached is None:
+        cached = Image.new("RGB", (W, H), BG)
+        cd = ImageDraw.Draw(cached)
+        cd.rectangle((0, 0, W, BAR), fill=PANEL)
+        cd.rectangle((0, BAR - 1, W, BAR - 1), fill=DIM)
+        grunge(cd, 1)
+        _BASE_FRAMES[key] = cached
+    img = cached.copy()
     d = ImageDraw.Draw(img)
-    d.rectangle((0, 0, W, BAR), fill=PANEL)
-    d.rectangle((0, BAR - 1, W, BAR - 1), fill=DIM)
-    grunge(d, 1)
     d.text((6, 3), title, font=font(11, bold=True), fill=GREEN)
     if subtitle:
         box = d.textbbox((0, 0), subtitle, font=font(8))

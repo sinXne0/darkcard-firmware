@@ -11,9 +11,21 @@ launcher, which replaces the stock APPLaunch grid visually at boot.
 `/usr/share/APPLaunch/share/darkcard/boot.gif`) directly to the ST7789
 framebuffer as soon as the panel is available. It masks the vendor static
 `fb_load` splash, loops at least once, and exits when the launcher creates
-`/tmp/.darkcard-ui-starting`. The same GIF's first frame is written to the boot
-partition as the fallback `splash.bmp`, so replacing `assets/boot.gif` and
-installing a new package changes the boot screen without reflashing.
+`/tmp/.darkcard-ui-starting` immediately after painting its first frame. The
+boot service no longer waits for `systemd-udev-settle` or spends up to ten
+seconds polling for the keypad device. GIF frames are capped at 120ms and the
+handoff flag is checked every 50ms, so a long frame cannot look like a freeze.
+The service is bounded to 15 seconds as a final safety net. The same GIF's
+first frame is written to the boot partition as the fallback `splash.bmp`, so
+replacing `assets/boot.gif` and installing a new package changes the boot screen
+without reflashing.
+
+The launcher starts drawing immediately; remembered Wi‑Fi rejoin and IP/battery
+status polls run in a daemon thread every 8 seconds instead of blocking the
+first frame or key handling. Frames are converted to RGB565 with NumPy when
+available, fonts are cached, and static panel chrome is cached per screen title.
+Tile hints show the letter shortcut (for example `KEY T` for Terminal) as well
+as the number key.
 
 ## Keyboard / navigation
 

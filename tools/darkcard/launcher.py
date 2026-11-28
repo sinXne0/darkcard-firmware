@@ -12,6 +12,7 @@ import datetime
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -22,7 +23,7 @@ sys.path.insert(0, str(HERE))
 
 from ui import (  # noqa: E402
     AMBER, BAR, CYAN, DEBUG_LOG, DIM, GREEN, H, PANEL, PANEL_HI, PURPLE,
-    RED, SELECT, WHITE, W, Keyboard, Screen, debug, font, grunge,
+    RED, SCAN, SELECT, WHITE, W, Keyboard, Screen, debug, font, grunge,
     menu_index, run,
 )
 
@@ -39,6 +40,8 @@ PANEL2 = PANEL_HI
 GREEN2 = DIM
 SOFT = (150, 153, 142)
 TILE_COLS = 3
+READY_FLAG = Path("/tmp/.darkcard-ui-starting")
+STATUS_INTERVAL = 8.0
 
 APPS = [
     ("WIFI", "W", GREEN, "wifi", WifiRecon),
@@ -64,6 +67,9 @@ SHORTCUTS = {
     "9": 8, "0": 9, "w": 0, "b": 1, "r": 2, "o": 3, "t": 6, "s": 7,
     "a": 8, "p": 9, "u": 10, "g": 11,
 }
+# Prefer the memorable letter shortcut on the tile; number keys still work.
+SHORT_LABELS = {idx: key.upper() for key, idx in SHORTCUTS.items()
+                if key.isalpha()}
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 # The official Store delegates dependency resolution to apt-get. The shipped
 # image has no package indexes, so a fresh install would fail with
@@ -89,6 +95,8 @@ class Launcher:
         self.frame = 0
         self.status = "initialising"
         self.status_at = 0.0
+        self._bases: dict[str, Image.Image] = {}
+        self._hero_bg: Image.Image | None = None
         self.info_lines: list[str] = []
         self.sym = False
         self.shift = False
@@ -196,12 +204,19 @@ class Launcher:
 
     # -- low-level drawing ------------------------------------------------
     def base(self, title: str) -> tuple[Image.Image, ImageDraw.ImageDraw]:
-        img = Image.new("RGB", (W, H), BG)
+        # The grunge pass draws hundreds of points every frame. Cache the
+        # static chrome once per title and only repaint the cheap title text.
+        cached = self._bases.get(title)
+        if cached is None:
+            cached = Image.new("RGB", (W, H), BG)
+            cd = ImageDraw.Draw(cached)
+            cd.rectangle((0, 0, W, BAR), fill=PANEL)
+            cd.rectangle((0, BAR - 1, W, BAR - 1), fill=GREEN2)
+            cd.rectangle((0, H - 12, W, H), fill=PANEL)
+            grunge(cd, 2)
+            self._bases[title] = cached
+        img = cached.copy()
         d = ImageDraw.Draw(img)
-        d.rectangle((0, 0, W, BAR), fill=PANEL)
-        d.rectangle((0, BAR - 1, W, BAR - 1), fill=GREEN2)
-        d.rectangle((0, H - 12, W, H), fill=PANEL)
-        grunge(d, 2)
         d.text((6, 2), title, font=font(12, bold=True), fill=GREEN)
         return img, d
 
@@ -258,10 +273,26 @@ class Launcher:
                     d.rectangle((x, y, x + 1, y + 1), fill=DIM)
 
     # -- home screen ------------------------------------------------------
-    def hero(self, d: ImageDraw.ImageDraw) -> None:
-        d.rectangle((0, BAR, 98, H - 12), fill=PANEL2)
+    def hero(self, d: ImageDraw.ImageDraw, img: Image.Image) -> None:
+        if self._hero_bg is None:
+            # Pre-render the panel fill and its grain once. The old code
+            # regenerated the whole texture on every ~150ms frame.
+            pw, ph = 99, H - BAR - 12
+            panel = Image.new("RGB", (pw, ph), PANEL2)
+            pd = ImageDraw.Draw(panel)
+            for y in range(0, ph, 3):
+                pd.line((0, y, pw, y), fill=SCAN)
+            state = (3 * 2654435761 + 1013904223) & 0xFFFFFFFF
+            for _ in range(110):
+                state = (1103515245 * state + 12345) & 0x7FFFFFFF
+                px = state % pw
+                state = (1103515245 * state + 12345) & 0x7FFFFFFF
+                py = state % ph
+                pd.point((px, py), fill=(35, 39, 34) if (state >> 8) & 1
+                         else (6, 7, 6))
+            self._hero_bg = panel
+        img.paste(self._hero_bg, (0, BAR))
         self.matrix(d, 3, BAR + 3, 97, H - 15)
-        grunge(d, 3)
         d.rectangle((2, BAR + 2, 98, H - 14), outline=DIM)
         d.text((9, BAR + 8), "DARK", font=font(19, bold=True), fill=GREEN)
         d.text((9, BAR + 28), "CARD", font=font(19, bold=True), fill=GREEN)
@@ -273,7 +304,7 @@ class Launcher:
         d.text((9, H - 32), f"SYS {pulse} READY", font=font(9), fill=GREEN)
 
     def tiles(self, d: ImageDraw.ImageDraw) -> None:
-        # Eleven tiles fit as three columns x four rows, with one status cell.
+        # Twelve tiles fit as three columns by four rows.
         x0, y0 = 102, BAR + 4
         tw, th, gap = 70, 30, 3
         for i, (label, glyph, color, key, _cls) in enumerate(APPS):
@@ -294,13 +325,13 @@ class Launcher:
                 d.text((x + 52, y + 2), glyph, font=font(7, bold=True), fill=color)
             d.text((x + 6, y + 12), label[:13], font=font(8, bold=active),
                    fill=GREEN if active else WHITE)
-            hint = "OPEN" if active else f"KEY {number}"
-            d.text((x + 6, y + 22), hint, font=font(7),
+            hint = "OPEN" if active else f"KEY {SHORT_LABELS.get(i, number)}"
+            d.text((x + 6, y + 22), hint, font=font(8),
                    fill=CYAN if active else SOFT)
 
     def draw_home(self) -> Image.Image:
         img, d = self.base("DARKCARD")
-        self.hero(d)
+        self.hero(d, img)
         self.tiles(d)
         sbox = d.textbbox((0, 0), self.status, font=font(8))
         d.text((W - 6 - (sbox[2] - sbox[0]), 4), self.status,
@@ -908,17 +939,36 @@ class Launcher:
         finally:
             self.acquire()
 
+    def background_status(self) -> None:
+        """Network work must never delay the first frame or a keypress."""
+        if not self.virtual:
+            try:
+                self.ensure_saved_wifi()  # rejoin remembered networks on boot
+            except Exception as exc:
+                debug(f"wifi rejoin failed: {exc}")
+        while True:
+            try:
+                self.refresh_status()
+                self.status_at = time.monotonic()
+            except Exception as exc:
+                debug(f"status refresh failed: {exc}")
+            time.sleep(STATUS_INTERVAL)
+
     def run(self) -> None:
+        threading.Thread(target=self.background_status,
+                         name="darkcard-status", daemon=True).start()
         try:
-            self.ensure_saved_wifi()  # rejoin remembered networks on boot
-            self.refresh_status()
-            self.status_at = time.monotonic()
+            first = True
             while True:
-                now = time.monotonic()
-                if now - self.status_at > 8:
-                    self.refresh_status()
-                    self.status_at = now
                 self.screen.show(self.draw_home())
+                if first and not self.virtual:
+                    # Exact handoff: stop the boot GIF only after our first
+                    # frame is on the LCD, not after a fixed timer.
+                    try:
+                        READY_FLAG.touch(exist_ok=True)
+                    except OSError:
+                        pass
+                    first = False
                 k = self.read_key(0.15)
                 if k:
                     self.note_key(k)

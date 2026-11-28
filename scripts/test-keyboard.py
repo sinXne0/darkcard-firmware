@@ -52,9 +52,12 @@ class FakeKeys:
 def make_launcher(events):
     ui = object.__new__(launcher.Launcher)
     ui.keys = FakeKeys(events)
+    ui.virtual = True
     ui.frame = 0
     ui.status = ""
     ui.status_at = 0.0
+    ui._bases = {}
+    ui._hero_bg = None
     ui.info_lines = []
     ui.selected = 0
     ui.last_key = ""
@@ -653,6 +656,46 @@ build_source = (ROOT / "packaging/build_deb.sh").read_text()
 check("package ships boot gif", "assets/boot.gif" in build_source, True)
 check("package ships boot service", "darkcard-boot.service" in build_source, True)
 check("boot service masks static splash", "ln -sfn /dev/null" in build_source, True)
+
+# Fast boot: no udev-settle wait, no 10-second keypad polling, bounded splash
+# and a handoff driven by the launcher's first frame rather than a fixed delay.
+check("ui unit drops udev-settle wait",
+      "After=systemd-udev-settle.service" not in build_source, True)
+check("ui unit drops keypad sleep loop",
+      "sleep 1; done" not in build_source, True)
+check("boot service bounded", "RuntimeMaxSec=15" in build_source, True)
+check("web unit independent of network",
+      "After=network.target darkcard-ui.service" not in build_source, True)
+check("boot frame cap", "MAX_FRAME_SECONDS = 0.12" in boot_source, True)
+check("boot flag polling", "FLAG_POLL_SECONDS = 0.05" in boot_source, True)
+launcher_source = (ROOT / "tools/darkcard/launcher.py").read_text()
+check("launcher starts status thread",
+      "threading.Thread(target=self.background_status" in launcher_source, True)
+check("launcher hands off after first frame",
+      "READY_FLAG.touch(exist_ok=True)" in launcher_source, True)
+check("launcher draws before network work",
+      launcher_source.index("self.screen.show(self.draw_home())") <
+      launcher_source.index("READY_FLAG.touch(exist_ok=True)"), True)
+ui_source = (ROOT / "tools/darkcard/ui.py").read_text()
+check("framebuffer numpy fast path",
+      "def frame_to_rgb565" in ui_source and "np.asarray" in ui_source, True)
+check("font cache", "@lru_cache(maxsize=None)" in ui_source, True)
+check("launcher caches static chrome",
+      "self._bases: dict" in launcher_source and
+      "self._hero_bg" in launcher_source, True)
+import ui  # noqa: E402
+
+single = struct.pack("<H", ((18 & 0xF8) << 8) | ((20 & 0xFC) << 3) | (18 >> 3))
+flat = Image.new("RGB", (ui.W, ui.H), (18, 20, 18))
+expected_frame = single * (ui.W * ui.H)
+check("frame conversion numpy", ui.frame_to_rgb565(flat), expected_frame)
+real_np = ui.np
+ui.np = None
+try:
+    check("frame conversion fallback", ui.frame_to_rgb565(flat),
+          expected_frame)
+finally:
+    ui.np = real_np
 
 # The web session drives the same real PTY as the LCD session: the command must
 # reach bash on this host and the terminal thread must exit cleanly on Esc.

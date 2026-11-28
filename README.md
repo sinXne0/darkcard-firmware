@@ -58,9 +58,16 @@ partitions and asks for typed confirmation. It erases the card.
   browser-accessible virtual Cardputer Zero (`http://<device-ip>:8080`).
 
 The animated boot asset is `assets/boot.gif` (320x170). `darkcard-boot.service`
-plays it on the LCD until the launcher takes over; the vendor static splash is
-masked and only used as a fallback. OTA packages can replace the GIF without
-reflashing.
+plays it on the LCD until the launcher's first frame is ready, then exits. It no
+longer waits for udev to settle or polls for the keypad for ten seconds, and it
+checks the handoff every 50ms between short GIF frames, so the splash should not
+appear frozen. The vendor static splash is masked and only used as a fallback.
+OTA packages can replace the GIF without reflashing.
+
+The launcher draws its first frame before any network work: remembered Wi‑Fi
+rejoin and status polling run in a background thread. Framebuffer conversion
+uses NumPy when available, and static menu chrome is cached instead of being
+redrawn every frame.
 
 ## Update over the air (OTA)
 

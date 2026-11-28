@@ -115,17 +115,20 @@ chmod 755 "$PKG/usr/bin/darkcard-boot"
 cat > "$PKG/usr/lib/systemd/user/darkcard-ui.service" <<'UNIT'
 [Unit]
 Description=DarkCard custom UI
-After=systemd-udev-settle.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=/usr/share/APPLaunch/share/darkcard
-ExecStartPre=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/input/by-path/platform-3f804000.i2c-event ] && exit 0; sleep 1; done; : > /tmp/.darkcard-ui-starting"
+# The launcher itself creates /tmp/.darkcard-ui-starting just before its first
+# frame, giving the boot GIF an exact handoff. Waiting here for the keypad (or
+# for udev to settle) only added seconds of frozen splash with no benefit: the
+# TCA8418 event node is discovered by the UI when it opens the keyboard.
 ExecStart=/usr/bin/darkcard-ui
 ExecStopPost=/bin/rm -f /tmp/.darkcard-ui-starting
 Restart=always
 RestartSec=1
+TimeoutStartSec=30
 
 [Install]
 WantedBy=default.target
@@ -144,7 +147,6 @@ chmod 755 "$PKG/usr/bin/darkcard-web"
 cat > "$PKG/usr/lib/systemd/user/darkcard-web.service" <<'UNIT'
 [Unit]
 Description=DarkCard virtual Cardputer Zero web UI
-After=network.target darkcard-ui.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -179,6 +181,10 @@ IgnoreOnIsolate=true
 Type=oneshot
 ExecStart=/usr/bin/darkcard-boot
 RemainAfterExit=yes
+# boot_animation.py is self-bounding (about 8s), but never let a stuck splash
+# hold up sysinit if the framebuffer hangs.
+TimeoutStartSec=15
+RuntimeMaxSec=15
 
 [Install]
 WantedBy=sysinit.target

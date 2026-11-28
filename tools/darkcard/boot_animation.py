@@ -25,8 +25,12 @@ except ImportError:  # pragma: no cover - package depends on python3-numpy
 W, H = 320, 170
 GIF = Path("/usr/share/APPLaunch/share/darkcard/boot.gif")
 READY_FLAG = Path("/tmp/.darkcard-ui-starting")
-FB_WAIT_SECONDS = 8.0
-MAX_SECONDS = 20.0
+FB_WAIT_SECONDS = 3.0
+MAX_SECONDS = 8.0
+# A single long GIF frame must never make the splash appear frozen while the
+# launcher is already starting. Check the handoff flag several times per frame.
+MAX_FRAME_SECONDS = 0.12
+FLAG_POLL_SECONDS = 0.05
 
 
 def rgb565(pixel: tuple[int, int, int]) -> bytes:
@@ -72,7 +76,7 @@ def load_frames() -> list[tuple[bytes, float]]:
                 image = image.resize((W, H), Image.Resampling.LANCZOS)
             raw = frame_to_rgb565(image)
             duration = float(frame.info.get("duration", 100)) / 1000.0
-            frames.append((raw, max(0.01, min(duration, 1.0))))
+            frames.append((raw, max(0.01, min(duration, MAX_FRAME_SECONDS))))
     if not frames:
         raise ValueError("boot GIF has no frames")
     return frames
@@ -119,8 +123,12 @@ def main() -> int:
                 started = time.monotonic()
                 write_frame(fd, raw)
                 remaining = duration - (time.monotonic() - started)
-                if remaining > 0:
-                    time.sleep(remaining)
+                # Poll the launcher handoff while waiting so the splash exits
+                # within FLAG_POLL_SECONDS instead of sleeping a whole frame.
+                while remaining > 0 and not READY_FLAG.exists():
+                    pause = min(FLAG_POLL_SECONDS, remaining)
+                    time.sleep(pause)
+                    remaining -= pause
             played = True
     except OSError as exc:
         print(f"darkcard-boot: {fb_path}: {exc}", file=sys.stderr)
