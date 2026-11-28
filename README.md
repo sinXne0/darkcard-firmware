@@ -79,14 +79,16 @@ to reconnect each time.
 
 ## Virtual Cardputer Zero (web UI)
 
-The device also runs a virtual second launcher at `http://<device-ip>:8080`,
+The device can run a virtual second launcher at `http://<device-ip>:8080`,
 similar in spirit to the WiFi Pineapple's virtual pager. Open
-**Settings → VIRTUAL WEB UI** on the card to see the current address and service
-state. The browser page streams a virtual LCD and sends keypad events into the
-same launcher code used on the device, so tiles, payloads, Wi‑Fi setup and the
-Kali terminal are available there too. It has an on-screen full keypad (SHIFT,
-SYM, FN, CTRL, ALT and a symbol layer) and also accepts your computer keyboard.
-Store apps and the official App Store binary still run on the physical LCD.
+**Settings → VIRTUAL WEB UI** on the card: `OK` toggles the service, `1` starts
+it, `2` stops it and `3`/`R` restarts it. The screen shows the current address
+and service state. The browser page streams a virtual LCD and sends keypad
+events into the same launcher code used on the device, so tiles, payloads,
+Wi‑Fi setup and the Kali terminal are available there too. It has an on-screen
+full keypad (SHIFT, SYM, FN, CTRL, ALT and a symbol layer) and also accepts your
+computer keyboard. Store apps and the official App Store binary still run on the
+physical LCD.
 
 The web service has no authentication and listens on the local network only by
 convention; use it on a network you trust.

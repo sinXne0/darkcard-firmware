@@ -594,17 +594,64 @@ class Launcher:
         host = match.group(0).split("/", 1)[0] if match else "device-ip"
         return f"http://{host}:8080"
 
-    def show_web_status(self) -> None:
+    def web_service_state(self) -> str:
+        """Read the user service state in launcher-friendly words."""
         active = run(["systemctl", "--user", "is-active",
                       "darkcard-web.service"], timeout=5).strip()
-        state = "RUNNING" if active == "active" else "STOPPED"
-        self.message([
-            "VIRTUAL CARDPUTER",
-            self.web_address(),
-            f"WEB SERVICE {state}",
-            "Browser: same UI + keys",
-            "OK/ESC BACK",
-        ], seconds=20)
+        if active == "active":
+            return "RUNNING"
+        if active in ("activating", "reloading"):
+            return "STARTING"
+        if active == "deactivating":
+            return "STOPPING"
+        return "STOPPED"
+
+    def web_service_action(self, action: str) -> str:
+        """Start, stop or restart the virtual web service on demand."""
+        run(["systemctl", "--user", "daemon-reload"], timeout=5)
+        result = run(["systemctl", "--user", action,
+                      "darkcard-web.service"], timeout=10)
+        if result.startswith("error:"):
+            return result[:38]
+        state = self.web_service_state()
+        if action in ("start", "restart") and state != "RUNNING":
+            return f"{action.upper()} FAILED {state}"
+        if action == "stop" and state != "STOPPED":
+            return "STOP FAILED " + state
+        return f"{action.upper()} OK"
+
+    def show_web_status(self) -> None:
+        """Settings switch for the virtual Cardputer Zero web service."""
+        run(["systemctl", "--user", "daemon-reload"], timeout=5)
+        result = ""
+        while True:
+            state = self.web_service_state()
+            lines = [
+                "VIRTUAL CARDPUTER",
+                self.web_address(),
+                f"WEB SERVICE {state}",
+                "1 START  2 STOP  3 RESTART",
+                "OK TOGGLE",
+            ]
+            if result:
+                lines.append(result[:38])
+            self.screen.show(self.draw_lines(
+                "VIRTUAL WEB UI", lines, "OK TOGGLE   ESC/Z BACK"))
+            k = self.read_key(0.15)
+            if k:
+                self.note_key(k)
+            if k in ("esc", "bs", "z"):
+                return
+            if k == "1":
+                result = self.web_service_action("start")
+            elif k == "2":
+                result = self.web_service_action("stop")
+            elif k in ("3", "r"):
+                result = self.web_service_action("restart")
+            elif k in ("ok", "c", "l"):
+                result = self.web_service_action(
+                    "stop" if state == "RUNNING" else "start")
+            self.frame += 1
 
     def show_settings(self) -> None:
         self.setting_sel = 0

@@ -243,6 +243,45 @@ check("web service enabled",
       "default.target.wants/darkcard-web.service" in build_source, True)
 check("web docs", "http://<device-ip>:8080" in
       (ROOT / "README.md").read_text(), True)
+check("web service toggle source",
+      "OK TOGGLE" in launcher_source and
+      "def web_service_action" in launcher_source, True)
+
+# The settings screen starts/stops the service on demand.
+web_run = launcher.run
+web_calls: list[list[str]] = []
+service = {"state": "inactive"}
+
+def fake_web_run(command, timeout=15):
+    web_calls.append(command)
+    if command[:3] == ["systemctl", "--user", "is-active"]:
+        return service["state"]
+    if command[:2] == ["systemctl", "--user"] and len(command) > 2:
+        if command[2] in ("start", "stop", "restart"):
+            service["state"] = ("inactive" if command[2] == "stop"
+                                else "active")
+    return ""
+
+launcher.run = fake_web_run
+try:
+    check("web initial state", web_ui.web_service_state(), "STOPPED")
+    check("web start action", web_ui.web_service_action("start"), "START OK")
+    check("web running state", web_ui.web_service_state(), "RUNNING")
+    check("web stop action", web_ui.web_service_action("stop"), "STOP OK")
+    check("web stopped state", web_ui.web_service_state(), "STOPPED")
+    check("web daemon reload", ["systemctl", "--user", "daemon-reload"]
+          in web_calls, True)
+    toggle_ui = launcher.Launcher(screen=webdevice.WebScreen(),
+                                  keys=FakeKeys([
+                                      ("ok", 1, 28), ("ok", 0, 28),
+                                      ("ok", 1, 28), ("ok", 0, 28),
+                                      ("esc", 1, 1),
+                                  ]))
+    toggle_ui.status = "12:00 192.168.1.5/24 BAT 90%"
+    toggle_ui.show_web_status()
+    check("web OK toggles on then off", service["state"], "inactive")
+finally:
+    launcher.run = web_run
 
 # Wi-Fi profiles are saved with autoconnect and rejoined on boot.
 real_run = launcher.run
