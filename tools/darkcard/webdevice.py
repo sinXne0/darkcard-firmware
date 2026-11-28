@@ -18,6 +18,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +32,10 @@ import launcher  # noqa: E402
 from ui import KEY_NAMES  # noqa: E402
 
 PORT = int(os.environ.get("DARKCARD_WEB_PORT", "8080"))
+DATA = Path(os.environ.get(
+    "DARKCARD_DATA", str(Path.home() / ".local/share/darkcard")))
+FILE_SUFFIXES = {".cap", ".pcap", ".csv", ".json", ".jsonl", ".log",
+                 ".md", ".html", ".pdf", ".txt", ".zip"}
 MODIFIERS = {"shift", "sym", "fn", "ctrl", "alt"}
 KEY_CODES: dict[str, int] = {}
 for _code, _name in KEY_NAMES.items():
@@ -51,12 +56,19 @@ body{margin:0;background:var(--bg);color:var(--white);
      font:13px/1.4 ui-monospace,DejaVu Sans Mono,monospace;
      background-image:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 3px)}
 header{display:flex;align-items:baseline;gap:16px;padding:10px 14px;
-       border-bottom:1px solid var(--line);background:var(--panel)}
+       border-bottom:1px solid var(--line);background:var(--panel);
+       flex-wrap:wrap}
 h1{margin:0;font-size:15px;letter-spacing:2px;color:var(--green)}
 #status{color:var(--cyan);font-size:11px}
+#observer{margin-left:auto}
 main{display:grid;grid-template-columns:minmax(320px,960px) 360px;
      gap:14px;padding:14px;align-items:start}
+.side{display:grid;gap:14px;align-content:start}
 @media(max-width:1100px){main{grid-template-columns:1fr}}
+@media(max-width:640px){main{padding:8px;gap:8px}
+ header{padding:8px}h1{font-size:13px}button{min-height:34px}
+ .row{grid-template-columns:repeat(6,1fr)}
+ #lcd{image-rendering:auto}}
 .panel{border:1px solid var(--line);background:var(--panel);padding:10px}
 #lcd{display:block;width:100%;height:auto;image-rendering:pixelated;
      border:1px solid var(--line);background:#000}
@@ -74,10 +86,18 @@ button.term{display:block;width:100%;min-height:38px;margin:8px 0 0;
        color:var(--green);border-color:var(--green);background:#182018;
        letter-spacing:1px}
 .legend{margin-bottom:8px;color:var(--cyan);font-size:11px}
+#url{display:block;padding:8px;border:1px dashed var(--line);color:var(--green);
+     word-break:break-all;font-size:13px}
+#files,#logs{max-height:150px;overflow:auto;font-size:11px;color:var(--white)}
+#files a{display:block;color:var(--cyan);text-decoration:none;
+     padding:2px 0;border-bottom:1px solid rgba(255,255,255,.04)}
+#files a:hover{color:var(--green)}
+#logs{margin:0;white-space:pre-wrap;color:var(--dim)}
 </style>
 </head>
 <body>
-<header><h1>DARKCARD // VIRTUAL ZERO</h1><span id="status">connecting...</span></header>
+<header><h1>DARKCARD // VIRTUAL ZERO</h1><span id="status">connecting...</span>
+  <button id="observer" type="button">OBSERVER: OFF</button></header>
 <main>
   <section class="panel">
     <img id="lcd" src="/frame.png" alt="Virtual Cardputer Zero LCD" width="960" height="510">
@@ -86,12 +106,25 @@ button.term{display:block;width:100%;min-height:38px;margin:8px 0 0;
        The button (or `T`) opens a real Kali shell on the card, not in the browser.
        Physical keyboard also works; F/X/Z/C are the original arrows.</p>
   </section>
+  <section class="side">
   <section class="panel">
     <div class="legend">Click a modifier once for a one-shot, or use your keyboard.</div>
     <div id="keys" class="keys"></div>
     <p class="help">Esc returns. OK opens/runs. SHIFT capitalises, CTRL/ALT
        send control prefixes, FN toggles function keys. SYM switches this
        keypad to the blue symbol layer; click SYM again (BASE) to return.</p>
+  </section>
+  <section class="panel">
+    <div class="legend">ACCESS URL / evidence files</div>
+    <code id="url">detecting...</code>
+    <p class="help">No QR library is shipped on the device; open this URL on
+       the same network, or scan a QR generated from it by another device.</p>
+    <div id="files">loading files...</div>
+  </section>
+  <section class="panel">
+    <div class="legend">LIVE DEVICE LOG</div>
+    <pre id="logs">waiting...</pre>
+  </section>
   </section>
 </main>
 <script>
@@ -140,7 +173,9 @@ function renderKeys(){
   }
 }
 
+let observer=false;
 function sendKey(key,mods){
+  if(observer) return;
   fetch('/api/key',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({key:key,mods:mods})}).catch(()=>{});
   latched.clear(); renderKeys();
@@ -172,19 +207,43 @@ window.addEventListener('keydown',e=>{
 });
 
 let lastSeq=-1;
+let auxAt=0;
+async function refreshAux(){
+  try{
+    const [u,f,l]=await Promise.all([
+      fetch('/api/url',{cache:'no-store'}).then(r=>r.json()),
+      fetch('/api/files',{cache:'no-store'}).then(r=>r.json()),
+      fetch('/api/logs',{cache:'no-store'}).then(r=>r.json())]);
+    document.getElementById('url').textContent=u.url||'device-ip';
+    document.getElementById('files').innerHTML=(f.files||[]).map(x=>
+      `<a href="/api/download?path=${encodeURIComponent(x.path)}">${x.name}</a>`).join('')||'no evidence files yet';
+    document.getElementById('logs').textContent=(l.lines||[]).slice(-20).join('\n')||'no log lines';
+  }catch(_){}
+}
 async function poll(){
   try{
     const r=await fetch('/api/status',{cache:'no-store'});
     const s=await r.json();
+    observer=!!s.observer;
+    document.getElementById('observer').textContent=
+      `OBSERVER: ${observer?'ON':'OFF'}`;
     document.getElementById('status').textContent=
-      `v${s.version} // ${s.status} // virtual session`;
+      `v${s.version} // ${s.status} // ${observer?'read-only':'virtual session'}`;
     if(s.screen!==lastSeq){
       lastSeq=s.screen;
       document.getElementById('lcd').src='/frame.png?seq='+s.screen+'&t='+Date.now();
     }
+    if(Date.now()-auxAt>2000){auxAt=Date.now();refreshAux();}
   }catch(_){document.getElementById('status').textContent='offline';}
   setTimeout(poll,150);
 }
+document.getElementById('observer').onclick=()=>{
+  fetch('/api/observer',{method:'POST'}).then(r=>r.json()).then(s=>{
+    observer=!!s.observer;
+    document.getElementById('observer').textContent=
+      `OBSERVER: ${observer?'ON':'OFF'}`;
+  }).catch(()=>{});
+};
 renderKeys(); poll();
 </script>
 </body>
@@ -277,7 +336,55 @@ def local_address(port: int) -> str:
     return f"http://{host}:{port}"
 
 
+def _data_root() -> Path:
+    root = DATA if DATA.is_dir() else Path("/tmp/darkcard-data")
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _list_files() -> list[dict[str, str]]:
+    root = _data_root()
+    found: list[dict[str, str]] = []
+    try:
+        for path in root.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in FILE_SUFFIXES:
+                continue
+            try:
+                relative = path.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            found.append({"name": relative, "path": relative})
+            if len(found) >= 200:
+                break
+    except OSError:
+        pass
+    return sorted(found, key=lambda item: item["name"])
+
+
+def _safe_file(raw: str) -> Path | None:
+    if not raw:
+        return None
+    root = _data_root().resolve()
+    candidate = (root / urllib.parse.unquote(raw)).resolve()
+    if root not in candidate.parents and candidate != root:
+        return None
+    if not candidate.is_file() or candidate.suffix.lower() not in FILE_SUFFIXES:
+        return None
+    return candidate
+
+
+def _log_lines() -> list[str]:
+    try:
+        text = Path(launcher.DEBUG_LOG).read_text(
+            encoding="utf-8", errors="replace")
+        return [line.strip() for line in text.splitlines() if line.strip()][-50:]
+    except OSError:
+        return []
+
+
 def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
+    state = {"observer": False}
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "DarkCardVirtual/1.0"
         protocol_version = "HTTP/1.1"
@@ -310,15 +417,56 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
                     "version": launcher.ota.current_version(),
                     "screen": screen.version,
                     "status": ui.status,
+                    "observer": state["observer"],
                 }).encode("utf-8")
                 self.reply(200, body, "application/json")
+            elif path == "/api/url":
+                body = json.dumps({"url": local_address(self.server.server_port)}).encode()
+                self.reply(200, body, "application/json")
+            elif path == "/api/files":
+                body = json.dumps({"files": _list_files()}).encode()
+                self.reply(200, body, "application/json")
+            elif path == "/api/logs":
+                body = json.dumps({"lines": _log_lines()}).encode()
+                self.reply(200, body, "application/json")
+            elif path == "/api/download":
+                query = urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(self.path).query)
+                target = _safe_file((query.get("path") or [""])[0])
+                if target is None:
+                    self.reply(404, b"not found", "text/plain")
+                    return
+                self.reply(200, target.read_bytes(),
+                           "application/octet-stream",
+                           {"Content-Disposition":
+                            f'attachment; filename="{target.name}"'})
             else:
                 self.reply(404, b"not found", "text/plain")
 
         def do_POST(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
+            if path == "/api/observer":
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    try:
+                        payload = json.loads(self.rfile.read(length).decode())
+                        if isinstance(payload.get("observer"), bool):
+                            state["observer"] = payload["observer"]
+                        else:
+                            state["observer"] = not state["observer"]
+                    except (ValueError, TypeError, UnicodeDecodeError):
+                        pass
+                else:
+                    state["observer"] = not state["observer"]
+                body = json.dumps({"ok": True, "observer": state["observer"]}).encode()
+                self.reply(200, body, "application/json")
+                return
             if path != "/api/key":
                 self.reply(404, b"not found", "text/plain")
+                return
+            if state["observer"]:
+                body = json.dumps({"ok": False, "error": "observer mode"}).encode()
+                self.reply(403, body, "application/json")
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))

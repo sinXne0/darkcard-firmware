@@ -7,19 +7,22 @@ This is core, reviewed DarkCard code; payloads only call api.terminal().
 
 from __future__ import annotations
 
+import datetime
 import errno
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
 import termios
 import time
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from ui import BG, GREEN, H, PANEL_HI, W, WHITE, debug, font, grunge
+from ui import BG, GREEN, H, PANEL, PANEL_HI, W, WHITE, debug, font, grunge
 
 COLS = 52
 ROWS = 13
@@ -29,6 +32,26 @@ LINE_H = FONT_SIZE + 2
 MAX_SCROLLBACK = 200
 
 MODIFIER_KEYS = ("shift", "sym", "fn", "ctrl", "alt")
+HELP_KEYS = ("f1", "help")
+NOTE_KEY = "f2"
+HELP_SECONDS = 3.0
+FLASH_SECONDS = 2.0
+NOTE_LIMIT = 20
+CHEAT_SHEET = (
+    "nmap -sV <ip>",
+    "tcpdump -i <iface>",
+    "iw dev",
+    "ip -br a",
+    "nmcli dev wifi",
+    "exit",
+)
+# ESC sequences, CSI/OSC strings and one-byte escapes; the transcript keeps
+# the text the user saw, not the terminal's control stream.
+ANSI_RE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-Z\\-_]"
+)
 
 SEQUENCES = {
     "up": b"\x1b[A", "down": b"\x1b[B", "left": b"\x1b[D",
@@ -200,7 +223,7 @@ class Renderer:
         self.small = font(8)
 
     def render(self, screen, buf: TerminalBuffer, status: str,
-               cursor: bool) -> None:
+               cursor: bool, overlay=None) -> None:
         img = Image.new("RGB", (W, H), BG)
         d = ImageDraw.Draw(img)
         d.rectangle((0, 0, W, STATUS_H), fill=PANEL_HI)
@@ -217,7 +240,14 @@ class Renderer:
             d.text((2, STATUS_H + 2 + i * LINE_H), line,
                    font=self.fnt, fill=WHITE)
 
-        if cursor and buf.view == 0:
+        if overlay:
+            top = STATUS_H + 4
+            bottom = top + len(overlay) * LINE_H + 4
+            d.rectangle((4, top, W - 4, bottom), fill=PANEL, outline=GREEN)
+            for i, line in enumerate(overlay):
+                d.text((10, top + 3 + i * LINE_H), str(line)[:44],
+                       font=self.fnt, fill=GREEN)
+        elif cursor and buf.view == 0:
             x = 2 + buf.col * self.char_w
             y = STATUS_H + 2 + buf.row * LINE_H
             d.rectangle((x, y, x + self.char_w - 1, y + FONT_SIZE),
@@ -225,13 +255,79 @@ class Renderer:
         screen.show(img)
 
 
-def status_line(mods: dict[str, bool]) -> str:
+def status_line(mods: dict[str, bool], name: str = "main",
+                message: str = "") -> str:
     flags = "".join(tag for key, tag in (
         ("shift", "S"), ("sym", "Y"), ("fn", "F"),
         ("ctrl", "^"), ("alt", "A"),
     ) if mods.get(key))
-    base = "KALI TERMINAL  ESC EXIT"
+    label = str(name or "main")[:12]
+    base = f"KALI TERMINAL [{label}] ESC EXIT"
+    if message:
+        base = f"{message[:24]}  {base}"
     return f"{base}  {flags}" if flags else base
+
+
+def _case_api():
+    """Import the case module only when the terminal is actually opened."""
+    try:
+        import case  # local import keeps terminal startup lightweight
+    except Exception:
+        return None
+    return case
+
+
+def _case_active(case) -> bool:
+    try:
+        return bool(case is not None and callable(getattr(case, "active", None))
+                    and case.active())
+    except Exception:
+        return False
+
+
+def _visible_lines(buf: TerminalBuffer) -> list[str]:
+    return (list(buf.scrollback) +
+            ["".join(line).rstrip() for line in buf.lines])
+
+
+def _transcript_text(chunks: bytearray) -> str:
+    text = ANSI_RE.sub("", bytes(chunks).decode("utf-8", "replace"))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line.rstrip() for line in text.splitlines()).strip()
+
+
+def _save_transcript(case, name: str, chunks: bytearray) -> None:
+    if not _case_active(case) or not chunks:
+        return
+    text = _transcript_text(chunks)
+    if not text:
+        return
+    try:
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name or "main"))[:32]
+        path = Path(case.path("notes",
+                              f"terminal_{safe_name}_{stamp}.log"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n", encoding="utf-8")
+    except Exception as exc:
+        debug(f"terminal transcript failed: {exc}")
+
+
+def _copy_note(case, name: str, buf: TerminalBuffer) -> bool:
+    if not _case_active(case):
+        return False
+    notes = getattr(case, "notes", None)
+    if not callable(notes):
+        return False
+    lines = [line.strip() for line in _visible_lines(buf) if line.strip()]
+    if not lines:
+        return False
+    try:
+        notes(f"terminal:{name or 'main'}: " + "\n".join(lines[-NOTE_LIMIT:]))
+    except Exception as exc:
+        debug(f"terminal note copy failed: {exc}")
+        return False
+    return True
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -271,13 +367,20 @@ def _cleanup(pid: int, master: int) -> None:
         pass
 
 
-def run_terminal(launcher) -> None:
-    """Interactive Kali shell driven by the internal keyboard."""
+def run_terminal(launcher, name: str = "main") -> None:
+    """Interactive Kali shell driven by the internal keyboard.
+
+    The session name labels the status line and any case transcript. The shell
+    itself stays the same PTY bash session; no external multiplexer is used.
+    """
+    session = str(name or "main")
+    case = _case_api()
+    transcript = bytearray() if _case_active(case) else None
     mods = {key: False for key in MODIFIER_KEYS}
     buf = TerminalBuffer()
     renderer = Renderer()
     launcher.reset_modifiers()
-    debug("terminal: starting bash")
+    debug(f"terminal: starting bash [{session}]")
 
     try:
         pid, master = pty.fork()
@@ -313,6 +416,9 @@ def run_terminal(launcher) -> None:
         pass
 
     last_draw = 0.0
+    help_until = 0.0
+    flash = ""
+    flash_until = 0.0
     try:
         while True:
             ready, _, _ = select.select([master], [], [], 0.02)
@@ -329,31 +435,49 @@ def run_terminal(launcher) -> None:
                     break
                 if data:
                     buf.feed(data)
+                    if transcript is not None:
+                        transcript.extend(data)
 
             event = launcher.keys.read_event(0.01)
             if event is not None:
-                name, value, _code = event
-                if name in MODIFIER_KEYS:
-                    mods[name] = bool(value)
+                key, value, _code = event
+                if key in MODIFIER_KEYS:
+                    mods[key] = bool(value)
                 elif value in (1, 2):
-                    if name == "esc":
+                    if key == "esc":
                         if mods.get("fn"):
                             _write_all(master, b"\x1b")
                         else:
                             break
-                    elif name in ("pgup", "pgdn"):
-                        buf.page(1 if name == "pgup" else -1)
+                    elif key in ("pgup", "pgdn"):
+                        buf.page(1 if key == "pgup" else -1)
+                    elif key in HELP_KEYS:
+                        # Local overlay only: the help key never reaches bash.
+                        if value == 1:
+                            pressed_at = time.monotonic()
+                            help_until = (0.0 if help_until > pressed_at
+                                          else pressed_at + HELP_SECONDS)
+                    elif key == NOTE_KEY:
+                        if value == 1:
+                            saved = _copy_note(case, session, buf)
+                            flash = "NOTE SAVED" if saved else "NO CASE"
+                            flash_until = time.monotonic() + FLASH_SECONDS
                     else:
-                        data = key_to_bytes(name, mods)
+                        data = key_to_bytes(key, mods)
                         if data:
                             _write_all(master, data)
 
             now = time.monotonic()
             if now - last_draw >= 0.05:
-                renderer.render(launcher.screen, buf, status_line(mods),
-                                int(now * 2) % 2 == 0)
+                overlay = list(CHEAT_SHEET) if help_until > now else None
+                message = flash if flash_until > now else ""
+                renderer.render(launcher.screen, buf,
+                                status_line(mods, session, message),
+                                int(now * 2) % 2 == 0 and not overlay,
+                                overlay)
                 last_draw = now
     finally:
+        _save_transcript(case, session, transcript)
         _cleanup(pid, master)
         launcher.reset_modifiers()
         debug("terminal: exited")

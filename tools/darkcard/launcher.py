@@ -59,6 +59,12 @@ APPS = [
     ("UPDATE", "UP", CYAN, "update", None),
     ("SETTINGS", "GE", SOFT, "settings", None),
     ("ETHERNET", "ET", AMBER, "ethernet", EthernetTools),
+    ("CASE FILE", "CF", RED, "case", None),
+]
+CASE_ITEMS = [
+    "START CASE", "STOP CASE", "STATUS", "ADD SCOPE", "NOTE",
+    "IMPORT FILE", "JOBS", "REPORT MD", "REPORT HTML", "REPORT PDF",
+    "BUNDLE", "DIAGNOSTICS", "PLAYBOOKS", "BACK",
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "WIFI TOOLS", "SYSTEM INFO",
@@ -68,7 +74,7 @@ SETTINGS_ITEMS = [
 SHORTCUTS = {
     "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6, "8": 7,
     "9": 8, "0": 9, "w": 0, "b": 1, "r": 2, "o": 3, "t": 6, "s": 7,
-    "a": 8, "p": 9, "u": 10, "g": 11, "e": 12,
+    "a": 8, "p": 9, "u": 10, "g": 11, "e": 12, "n": 13,
 }
 # Prefer the memorable letter shortcut on the tile; number keys still work.
 SHORT_LABELS = {idx: key.upper() for key, idx in SHORTCUTS.items()
@@ -307,7 +313,7 @@ class Launcher:
         d.text((9, H - 32), f"SYS {pulse} READY", font=font(9), fill=GREEN)
 
     def tiles(self, d: ImageDraw.ImageDraw) -> None:
-        # Thirteen tiles fit as three columns by five rows. The tiles are a
+        # Fourteen tiles fit as three columns by five rows. The tiles are a
         # little shorter than the old twelve-tile grid so the last row clears
         # the footer instead of being clipped.
         x0, y0 = 102, BAR + 3
@@ -355,6 +361,17 @@ class Launcher:
         self.footer(d, footer)
         return img
 
+    def draw_menu(self, title: str, items: list[str], selected: int,
+                  footer: str, visible: int = 7) -> Image.Image:
+        """Scrolling one-column menu for the larger tool sections."""
+        visible = max(1, min(visible, len(items) or 1))
+        start = max(0, min(selected - visible + 1,
+                           max(0, len(items) - visible)))
+        lines = [f"{title} // {len(items)}"]
+        for i, item in enumerate(items[start:start + visible], start=start):
+            lines.append(("> " if i == selected else "  ") + item[:36])
+        return self.draw_lines(title, lines[:8], footer)
+
     def message(self, lines: list[str], seconds: float = 3.0) -> None:
         until = time.monotonic() + seconds
         while time.monotonic() < until:
@@ -381,16 +398,19 @@ class Launcher:
 
     # -- OTA update --------------------------------------------------------
     def show_ota(self) -> None:
-        """Pull firmware and payload updates over Wi-Fi, with no SD card step."""
+        """Pull signed firmware and payload updates over Wi-Fi, no SD card."""
         self.message(["CHECKING GITHUB...", "device pull / wifi"], seconds=1)
+        channel = ota.get_channel()
         try:
             manifest = ota.fetch_manifest()
             current = ota.current_version()
             available = manifest["version"]
             firmware_update = ota.is_newer(available, current)
             notes = manifest.get("notes", "")
+            signed = ota.signature_status(manifest)
         except Exception as exc:
-            self.message(["OTA CHECK FAILED", str(exc)[:38]], seconds=6)
+            self.message(["OTA CHECK FAILED", str(exc)[:38],
+                          f"channel {channel}"], seconds=6)
             return
 
         try:
@@ -403,17 +423,26 @@ class Launcher:
         pending = firmware_update or bool(payload_updates)
         while True:
             lines = [
-                "DEVICE PULL OVER WIFI",
+                f"DEVICE PULL / {channel.upper()}",
                 f"fw {current} -> {available}",
+                f"{signed}  payloads {len(payload_updates)}",
                 notes[:36] if notes else "package update",
-                f"payloads {len(payload_updates)} queued",
                 "OK INSTALL" if pending else "UP TO DATE",
             ]
             self.screen.show(self.draw_lines(
-                "OTA UPDATE", lines, "OK INSTALL   ESC BACK" if pending
-                else "OK RECHECK   ESC BACK"))
+                "OTA UPDATE", lines, "1 CHANNEL OK INSTALL/CHECK ESC BACK"))
             k = self.read_key(0.15)
             if k in ("esc", "bs", "z"):
+                return
+            if k == "1":
+                next_channel = "beta" if channel == "stable" else "stable"
+                try:
+                    ota.set_channel(next_channel)
+                    self.message([f"CHANNEL {next_channel.upper()}",
+                                  "rechecking..."], seconds=2)
+                except Exception as exc:
+                    self.message(["CHANNEL FAILED", str(exc)[:38]], seconds=4)
+                self.show_ota()
                 return
             if not pending and k in ("ok", "c", "l"):
                 self.show_ota()  # recheck without touching the SD card
@@ -450,12 +479,35 @@ class Launcher:
     def run_payload(self, entry: dict) -> None:
         """Install/update if needed, then hand the LCD to one payload."""
         name = str(entry.get("name", entry.get("id", "payload")))
+        payload_id = str(entry.get("id", ""))
+        self.current_payload_id = payload_id
+        try:
+            preview = payloads.command_preview(entry)
+            missing = payloads.missing_dependencies(entry)
+            if missing or preview:
+                lines = [f"{name[:28]}", "PREVIEW:"]
+                lines += [line[:38] for line in preview[:3]] or ["(no sample command)"]
+                if missing:
+                    lines.append(f"MISSING {','.join(missing)[:28]}")
+                lines.append("OK RUN  ESC CANCEL")
+                self.screen.show(self.draw_lines("PAYLOAD", lines[:8],
+                                                 "OK RUN  ESC CANCEL"))
+                while True:
+                    key = self.read_key(0.15)
+                    if key in ("esc", "bs", "z"):
+                        return
+                    if key in ("ok", "c", "l"):
+                        break
+                    self.frame += 1
+        except Exception:
+            pass
         try:
             payloads.ensure_installed(entry)
         except Exception as exc:
             self.message(["INSTALL FAILED", str(exc)[:38]], seconds=5)
             return
         try:
+            payloads.mark_used(payload_id)
             module = payloads.load_module(entry["id"])
             module.run(payloads.PayloadAPI(self))
         except Exception as exc:
@@ -470,44 +522,67 @@ class Launcher:
             entries = payloads.discover()
         sel = 0
         visible = 5
+        query = ""
+        favorites_only = False
 
         while True:
-            lines = [f"PAYLOADS // {len(entries)}"]
-            if entries:
-                start = max(0, min(sel - visible + 1, len(entries) - visible))
-                for offset in range(min(visible, len(entries) - start)):
+            shown = payloads.filter_entries(entries, query, favorites_only)
+            lines = [f"PAYLOADS // {len(shown)}"
+                     + ("/FAV" if favorites_only else "")
+                     + (f" '{query[:10]}'" if query else "")]
+            if shown:
+                start = max(0, min(sel - visible + 1, len(shown) - visible))
+                for offset in range(min(visible, len(shown) - start)):
                     i = start + offset
-                    entry = entries[i]
-                    name = str(entry.get("name", entry["id"]))
-                    version = payloads.installed_version(entry["id"])
+                    entry = shown[i]
+                    pid = str(entry.get("id", ""))
+                    name = str(entry.get("name", pid))
+                    version = payloads.installed_version(pid)
                     if payloads.needs_update(entry):
                         state = "UPDATE"
                     elif version:
                         state = "READY"
                     else:
                         state = "GET"
+                    star = "*" if payloads.is_favorite(pid) else ""
                     marker = ">" if i == sel else " "
-                    lines.append(f"{marker}{i + 1} {name[:16]:16} {state}")
-                lines.append("OK/R/# RUN - AUTO-GETS")
+                    lines.append(f"{marker}{i + 1} {name[:14]:14} {state}{star}")
+                lines.append("OK/R/# RUN  F FAV  / SEARCH")
             else:
                 lines.append("none published / offline")
             self.screen.show(self.draw_lines(
                 "PAYLOADS", lines,
-                "FX MOVE  OK/R/# RUN  U INSTALL  ESC BACK"))
+                "FX MOVE OK/R/# RUN U INSTALL F FAV / FIND ESC BACK"))
 
             k = self.read_key(0.15)
             if k in ("esc", "bs", "z"):
+                if query:
+                    query = ""
+                    sel = 0
+                    continue
                 return
             if not entries:
                 continue
-            idx = menu_index(k, len(entries), sel)
+            if k == "f":
+                if shown:
+                    payloads.toggle_favorite(str(shown[sel].get("id", "")))
+                continue
+            if k == "v":
+                favorites_only = not favorites_only
+                sel = 0
+                continue
+            if k == "/":
+                query = self.text_entry("FILTER TEXT") or ""
+                sel = 0
+                continue
+            idx = menu_index(k, len(shown), sel)
             if idx is not None:
                 sel = idx
                 continue
-            if k in ("ok", "c", "l", "r"):
-                self.run_payload(entries[sel])
-            elif k == "u":
-                entry = entries[sel]
+            if k in ("ok", "c", "l", "r") and shown:
+                self.run_payload(shown[sel])
+            elif k == "u" and shown:
+                entry = shown[sel]
                 name = str(entry.get("name", entry["id"]))
                 self.message(["INSTALLING...", name[:38]], seconds=1)
                 try:
@@ -518,17 +593,26 @@ class Launcher:
             elif k and k.isdigit():
                 number = int(k)
                 index = number - 1 if number else 9
-                if 0 <= index < len(entries):
+                if 0 <= index < len(shown):
                     sel = index
-                    self.run_payload(entries[sel])
+                    self.run_payload(shown[sel])
 
     # -- Kali terminal ------------------------------------------------------
     def show_terminal(self) -> None:
         """Open the real Kali shell on the LCD, like any other launcher app."""
         import terminal  # local import keeps startup light
         debug("launch terminal")
+        name = "main"
         try:
-            terminal.run_terminal(self)
+            import case
+            current = case.current()
+            if current:
+                name = re.sub(r"[^a-z0-9_-]+", "_",
+                              str(current.get("name", "case")).lower())[:16] or "case"
+        except Exception:
+            pass
+        try:
+            terminal.run_terminal(self, name=name)
         except Exception as exc:
             debug(f"terminal failed: {exc}")
             self.message(["TERMINAL FAILED", str(exc)[:38]], seconds=5)
@@ -726,6 +810,231 @@ class Launcher:
                 detail = []
             self.frame += 1
 
+    # -- case file, evidence and jobs -------------------------------------
+    def case_status_lines(self) -> list[str]:
+        import case
+        import jobs
+        current = case.current()
+        if not current:
+            return ["NO ACTIVE CASE", "OPEN CASE FILE -> START CASE"]
+        scope = current.get("scope") or {}
+        entries = sum(len(v) for v in scope.values()
+                      if isinstance(v, (list, tuple)))
+        active = sum(1 for job in jobs.all()
+                     if job.get("status") in ("queued", "running"))
+        started = (current.get("started") or current.get("start")
+                   or current.get("created") or "")
+        return [
+            f"CASE {str(current.get('name', ''))[:24]}",
+            f"OP {str(current.get('operator', ''))[:24]}",
+            f"SCOPE {entries} ENTRIES",
+            f"JOBS ACTIVE {active}",
+            f"START {str(started)[:19]}",
+        ]
+
+    def case_start(self) -> None:
+        import case
+        name = self.text_entry("CASE NAME")
+        if name is None:
+            return
+        operator = self.text_entry("OPERATOR") or ""
+        try:
+            current = case.start(name or "FIELD CASE", operator, {})
+            self.message([f"CASE {str(current.get('name', name))[:28]}",
+                          "evidence tree ready",
+                          "add scope before active work"], 4)
+        except Exception as exc:
+            self.message(["CASE START FAILED", str(exc)[:38]], 5)
+
+    def case_add_scope(self) -> None:
+        import case
+        kinds = ["SSID", "BSSID", "IP", "MAC"]
+        sel = 0
+        while True:
+            self.screen.show(self.draw_menu(
+                "ADD SCOPE", kinds, sel, "FX MOVE OK SELECT ESC BACK"))
+            k = self.read_key(0.15)
+            idx = menu_index(k, len(kinds), sel)
+            if idx is not None:
+                sel = idx
+            elif k in ("esc", "bs", "z"):
+                return
+            elif k in ("ok", "c", "l"):
+                kind = kinds[sel].lower()
+                value = self.text_entry(f"{kind.upper()} VALUE")
+                if value is None or not value.strip():
+                    continue
+                try:
+                    current = case.add_scope(kind, value.strip())
+                    scope = current.get("scope") or {}
+                    count = sum(len(v) for v in scope.values()
+                                if isinstance(v, (list, tuple)))
+                    self.message([f"SCOPE {kind.upper()} ADDED",
+                                  f"TOTAL ENTRIES {count}"], 3)
+                except Exception as exc:
+                    self.message(["SCOPE FAILED", str(exc)[:38]], 5)
+                return
+            self.frame += 1
+
+    def case_note(self) -> None:
+        import case
+        text = self.text_entry("NOTE TEXT")
+        if not text:
+            return
+        try:
+            case.notes(text)
+            self.message(["NOTE SAVED", text[:38]], 3)
+        except Exception as exc:
+            self.message(["NOTE FAILED", str(exc)[:38]], 5)
+
+    def case_import(self) -> None:
+        import case
+        name = self.text_entry("FILE PATH")
+        if not name:
+            return
+        source = Path(name).expanduser()
+        try:
+            if not source.is_file():
+                raise ValueError("file not found")
+            entry = case.record("import", source)
+            self.message(["EVIDENCE IMPORTED",
+                          str(entry.get("name", source.name))[:38]], 4)
+        except Exception as exc:
+            self.message(["IMPORT FAILED", str(exc)[:38]], 5)
+
+    def case_jobs(self) -> None:
+        import jobs
+        sel = 0
+        while True:
+            items = jobs.all()[-6:]
+            lines = [f"JOBS // {len(items)}"]
+            for i, job in enumerate(items):
+                marker = ">" if i == sel else " "
+                lines.append(f"{marker}{str(job.get('label',''))[:14]:14} "
+                             f"{str(job.get('status',''))[:8]}")
+            if not items:
+                lines.append("no jobs yet")
+            lines.append("1 OUTPUT 2 CANCEL 3 PRUNE")
+            self.screen.show(self.draw_lines(
+                "JOBS", lines[:8], "FX MOVE 1/2/3 ACTION  ESC BACK"))
+            k = self.read_key(0.15)
+            if k in ("esc", "bs", "z"):
+                return
+            if items:
+                idx = menu_index(k, len(items), sel)
+                if idx is not None:
+                    sel = idx
+                elif k == "1":
+                    job_id = str(items[sel].get("id", ""))
+                    self.message(jobs.output(job_id).splitlines()[-7:] or ["no output"],
+                                 10)
+                elif k == "2":
+                    job_id = str(items[sel].get("id", ""))
+                    self.message(["CANCELLED" if jobs.cancel(job_id)
+                                  else "NOT RUNNING"], 3)
+                elif k == "3":
+                    jobs.prune()
+                    self.message(["OLD JOBS PRUNED"], 2)
+            self.frame += 1
+
+    def case_report(self, fmt: str) -> None:
+        import reports
+        try:
+            path = reports.build(fmt)
+            self.message([f"REPORT {fmt.upper()} READY",
+                          str(path)[:38]], 5)
+        except Exception as exc:
+            self.message(["REPORT FAILED", str(exc)[:38]], 5)
+
+    def case_bundle(self) -> None:
+        import case
+        try:
+            path = case.bundle()
+            self.message(["EVIDENCE BUNDLE",
+                          str(path)[:38]], 5)
+        except Exception as exc:
+            self.message(["BUNDLE FAILED", str(exc)[:38]], 5)
+
+    def case_diagnostics(self) -> None:
+        import diagnostics
+        try:
+            self.message(diagnostics.collect(self)[:7], 30)
+        except Exception as exc:
+            self.message(["DIAGNOSTICS FAILED", str(exc)[:38]], 5)
+
+    def case_playbooks(self) -> None:
+        import playbooks
+        names = list(playbooks.PLAYBOOKS)
+        sel = 0
+        while True:
+            self.screen.show(self.draw_menu(
+                "PLAYBOOKS", names, sel, "FX MOVE OK RUN ESC BACK"))
+            k = self.read_key(0.15)
+            idx = menu_index(k, max(1, len(names)), sel)
+            if idx is not None:
+                sel = idx
+            elif k in ("esc", "bs", "z"):
+                return
+            elif k in ("ok", "c", "l") and names:
+                try:
+                    results = playbooks.run(names[sel], launcher=self,
+                                            confirm=True)
+                    self.message(results[:7] or ["PLAYBOOK DONE"], 10)
+                except Exception as exc:
+                    self.message(["PLAYBOOK FAILED", str(exc)[:38]], 6)
+            self.frame += 1
+
+    def show_case(self) -> None:
+        sel = 0
+        while True:
+            footer = "FX MOVE OK SELECT ESC BACK"
+            try:
+                footer = (self.case_status_lines()[0][:26] + "  " + footer)
+            except Exception:
+                pass
+            self.screen.show(self.draw_menu(
+                "CASE FILE", CASE_ITEMS, sel, footer))
+            k = self.read_key(0.15)
+            idx = menu_index(k, len(CASE_ITEMS), sel)
+            if idx is not None:
+                sel = idx
+            elif k in ("esc", "bs", "z"):
+                return
+            elif k in ("ok", "c", "l"):
+                choice = sel
+                if choice == 0:
+                    self.case_start()
+                elif choice == 1:
+                    import case
+                    stopped = case.stop()
+                    self.message(["CASE CLOSED",
+                                  str((stopped or {}).get("name", ""))[:38]], 3)
+                elif choice == 2:
+                    self.message(self.case_status_lines(), 12)
+                elif choice == 3:
+                    self.case_add_scope()
+                elif choice == 4:
+                    self.case_note()
+                elif choice == 5:
+                    self.case_import()
+                elif choice == 6:
+                    self.case_jobs()
+                elif choice == 7:
+                    self.case_report("md")
+                elif choice == 8:
+                    self.case_report("html")
+                elif choice == 9:
+                    self.case_report("pdf")
+                elif choice == 10:
+                    self.case_bundle()
+                elif choice == 11:
+                    self.case_diagnostics()
+                elif choice == 12:
+                    self.case_playbooks()
+                else:
+                    return
+            self.frame += 1
+
     def show_settings(self) -> None:
         self.setting_sel = 0
         while True:
@@ -917,6 +1226,9 @@ class Launcher:
         if key == "update":
             self.show_ota()
             return
+        if key == "case":
+            self.show_case()
+            return
         if key == "store":
             self.ensure_apt_lists()
         self.release()
@@ -962,6 +1274,13 @@ class Launcher:
     def run(self) -> None:
         threading.Thread(target=self.background_status,
                          name="darkcard-status", daemon=True).start()
+        if not self.virtual:
+            try:
+                rolled_back = ota.maybe_rollback()
+                if rolled_back:
+                    debug(f"ota rollback applied: {rolled_back}")
+            except Exception as exc:
+                debug(f"ota rollback check failed: {exc}")
         try:
             first = True
             while True:
@@ -973,6 +1292,10 @@ class Launcher:
                         READY_FLAG.touch(exist_ok=True)
                     except OSError:
                         pass
+                    try:
+                        ota.mark_boot_ok()
+                    except Exception as exc:
+                        debug(f"ota boot marker failed: {exc}")
                     first = False
                 k = self.read_key(0.15)
                 if k:

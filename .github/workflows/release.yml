@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths-ignore:
       - 'ota/manifest.json'
+      - 'ota/manifest-beta.json'
+      - 'ota/manifest.sig'
+      - 'ota/manifest-beta.sig'
       - 'payloads/index.json'
 
 permissions:
@@ -21,6 +24,13 @@ jobs:
           python-version: '3.11'
       - name: Install build dependencies
         run: pip install pillow
+      - name: Run host checks
+        run: |
+          python3 scripts/test-keyboard.py >/dev/null
+          python3 scripts/test-case.py >/dev/null
+          python3 scripts/test-terminal-payloads.py >/dev/null
+          python3 scripts/test-field-extras.py >/dev/null
+          python3 scripts/test-ota.py >/dev/null
       - name: Validate payloads and write index
         run: python3 scripts/validate-payloads.py --write-index
       - name: Determine next version
@@ -41,22 +51,47 @@ jobs:
             "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb" \
             "Automated OTA release from main" \
             --repo "${{ github.repository }}"
+          python3 scripts/write-ota-manifest.py \
+            "${{ steps.version.outputs.version }}" \
+            "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb" \
+            "BETA: Automated OTA release from main" \
+            --repo "${{ github.repository }}" --output ota/manifest-beta.json
+      - name: Sign OTA manifests
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          # Normalise the secret into a clean PEM (GitHub may trim trailing
+          # newlines). Fail before release if the key is missing or wrong.
+          printf '%s\n' "$OTA_SIGNING_KEY" | sed '/^$/d' > /tmp/darkcard-ota.key
+          openssl pkey -in /tmp/darkcard-ota.key -noout -check
+          openssl pkeyutl -sign -rawin -inkey /tmp/darkcard-ota.key \
+            -in ota/manifest.json -out ota/manifest.sig
+          openssl pkeyutl -sign -rawin -inkey /tmp/darkcard-ota.key \
+            -in ota/manifest-beta.json -out ota/manifest-beta.sig
+          rm -f /tmp/darkcard-ota.key
       - name: Commit generated files
         run: |
           git config user.name "DarkCard Bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ota/manifest.json payloads/index.json packaging/build_deb.sh
+          git add ota/manifest.json ota/manifest-beta.json \
+            ota/manifest.sig ota/manifest-beta.sig \
+            payloads/index.json packaging/build_deb.sh
           git commit -m "OTA release v${{ steps.version.outputs.version }} [skip ota]" || echo "nothing to commit"
           git push
       - name: Publish release asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          assets=(
+            "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb"
+            "ota/manifest.sig"
+            "ota/manifest-beta.sig"
+          )
           gh release create "v${{ steps.version.outputs.version }}" \
-            "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb" \
+            "${assets[@]}" \
             --repo "${{ github.repository }}" \
             --title "DarkCard ${{ steps.version.outputs.version }}" \
             --notes "Automated OTA release from main" \
             || gh release upload "v${{ steps.version.outputs.version }}" \
-              "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb" \
+              "${assets[@]}" \
               --repo "${{ github.repository }}" --clobber

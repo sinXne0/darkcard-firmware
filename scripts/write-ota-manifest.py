@@ -16,6 +16,7 @@ def main() -> int:
     parser.add_argument("package")
     parser.add_argument("notes")
     parser.add_argument("--repo", default="sinXne0/darkcard-firmware")
+    parser.add_argument("--output", default="ota/manifest.json")
     args = parser.parse_args()
 
     deb = Path(args.package)
@@ -30,7 +31,9 @@ def main() -> int:
         "sha256": sha,
         "notes": args.notes,
     }
-    path = ROOT / "ota" / "manifest.json"
+    path = Path(args.output)
+    if not path.is_absolute():
+        path = ROOT / path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"{path}: {sha}")

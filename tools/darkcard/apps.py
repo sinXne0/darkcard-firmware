@@ -246,7 +246,8 @@ class WifiTools(App):
     title = "DARKCARD // WIFI"
     subtitle = "recon + attacks / authorised only"
     ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "DEAUTH BURST",
-             "CAPTURES", "AUTH NOTE", "RECON SCAN", "WARDRIVE"]
+             "CAPTURES", "AUTH NOTE", "RECON SCAN", "WARDRIVE",
+             "PMKID CAPTURE", "CHANNEL PLAN", "RETRY UPLOADS"]
     SCAN_SECONDS = 10
     CAPTURE_SECONDS = 90
 
@@ -414,14 +415,65 @@ class WifiTools(App):
             self.view = "capture"
             self.status = "waiting for WPA handshake"
 
+    def start_pmkid(self) -> None:
+        """Queue a bounded PMKID/EAPOL capture as a background job."""
+        import jobs
+        if self.proc is not None:
+            self.status = "BUSY: stop capture"
+            return
+        if wifi_info(self.iface)["mode"] != "monitor":
+            state = set_wifi_mode(self.iface, True)
+            if state.startswith("MODE FAIL"):
+                self.status = state
+                return
+        channel = self.networks[self.target_sel].get("chan", "") if self.networks else ""
+        stamp = time.strftime("%Y%m%dT%H%M%S")
+        prefix = WIFI_DIR / f"pmkid_{stamp}"
+        command = ["sudo", "-n", "timeout", "30", "airodump-ng",
+                   "--output-format", "pcap,csv", "-w", str(prefix)]
+        if channel.isdigit():
+            command += ["--channel", channel]
+        command.append(self.iface)
+        try:
+            job_id = jobs.start("PMKID CAPTURE", command, timeout=40,
+                                evidence_kind="wifi-capture")
+            self.status = f"PMKID JOB {job_id[:8]}"
+        except Exception as exc:
+            self.status = f"PMKID FAIL {str(exc)[:28]}"
+
+    def show_channel_plan(self) -> None:
+        import wifi_extras
+        plan = wifi_extras.channel_plan("abg", count=6, dwell=5)
+        self.message(["CHANNEL PLAN", " ".join(map(str, plan)),
+                      "dwell 5s / monitor mode"], 6)
+
+    def retry_uploads(self) -> None:
+        import wifi_extras
+        try:
+            results = wifi_extras.retry_uploads()
+            self.status = f"UPLOAD {len(results)} retried" if results else "NO PENDING UPLOADS"
+            if results:
+                self.message(results[:7], 8)
+        except Exception as exc:
+            self.status = f"UPLOAD FAIL {str(exc)[:28]}"
+
     def send_deauth(self) -> None:
-        """Send a short confirmed burst; only on an authorised target."""
+        """Send a short confirmed burst; only on an in-scope target."""
         if self.proc is not None:
             self.status = "BUSY: stop capture"
             return
         if self.target is None:
             self.status = "scan targets first"
             return
+        try:
+            import case
+            if case.active():
+                if not case.in_scope("bssid", self.target.get("bssid", "")) or \
+                        not case.in_scope("ssid", self.target.get("ssid", "")):
+                    self.status = "TARGET OUT OF SCOPE"
+                    return
+        except Exception:
+            pass
         if "WPA" not in self.target["sec"].upper():
             self.status = "WPA target only"
             return
@@ -450,8 +502,19 @@ class WifiTools(App):
         elif self.view == "capture" and (
                 self.proc.poll() is not None or elapsed >= self.CAPTURE_SECONDS):
             self._stop_proc()
-            self.status = ("HS CAPTURED" if handshake_seen(self.log)
-                           else "NO HANDSHAKE")
+            captured = handshake_seen(self.log)
+            self.status = "HS CAPTURED" if captured else "NO HANDSHAKE"
+            try:
+                import wifi_extras
+                quality = wifi_extras.handshake_quality(self.log)
+                eapol = int(quality.get("eapol_count") or 0)
+                snr = quality.get("snr")
+                if eapol:
+                    self.status += f" EAPOL {eapol}"
+                    if snr is not None:
+                        self.status += f"/SNR {snr}"
+            except Exception:
+                pass
             self.view = "menu"
 
     def draw(self):
@@ -575,6 +638,12 @@ class WifiTools(App):
                 self.show_recon()
             elif choice == 7:
                 self.run_wardrive()
+            elif choice == 8:
+                self.start_pmkid()
+            elif choice == 9:
+                self.show_channel_plan()
+            elif choice == 10:
+                self.retry_uploads()
         return True
 
 
@@ -627,7 +696,8 @@ class EthernetTools(App):
     subtitle = "wired recon / authorised only"
     ITEMS = ["LINK STATUS", "DHCP RENEW", "SNIFF 60S", "HOST DISCOVERY",
              "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE",
-             "OFFENSIVE PL", "DEFENSIVE PL"]
+             "OFFENSIVE PL", "DEFENSIVE PL", "LLDP/CDP", "DHCP FP",
+             "MDNS", "LLMNR", "LINK TREND"]
     SNIFF_SECONDS = 60
 
     def __init__(self, screen=None, keys=None):
@@ -826,6 +896,45 @@ class EthernetTools(App):
             self.message([f"PAYLOAD ERROR {str(exc)[:24]}"], seconds=5)
         self.refresh_status()
 
+    def run_eth_extra(self, name: str) -> None:
+        import eth_extras
+        self.status = f"{name} ..."
+        try:
+            if name == "LLDP/CDP":
+                rows = eth_extras.lldp_neighbors(self.iface, seconds=20)
+                keys = ("protocol", "chassis", "port")
+            elif name == "DHCP FP":
+                rows = eth_extras.dhcp_fingerprint(self.iface, seconds=30)
+                keys = ("server_id", "vendor_class", "option_56")
+            elif name == "MDNS":
+                rows = eth_extras.mdns_discovery(self.iface, seconds=20)
+                keys = ("name", "type")
+            elif name == "LLMNR":
+                rows = eth_extras.llmnr_discovery(self.iface, seconds=20)
+                keys = ("name", "type")
+            else:
+                rows = eth_extras.link_trend(self.iface, samples=5, gap=5)
+                keys = ("timestamp", "errors", "drops")
+            lines = [name]
+            for row in rows[:7]:
+                if name == "LINK TREND":
+                    counters = row.get("counters") or {}
+                    top = sorted(counters.items(), key=lambda kv: kv[1],
+                                 reverse=True)[:2]
+                    summary = ",".join(f"{k[:8]}={v}" for k, v in top) or "none"
+                    lines.append(f"#{row.get('sample', '?')} {summary[:36]}")
+                else:
+                    lines.append(" ".join(str(row.get(k, ""))[:18] for k in keys))
+            if len(lines) == 1:
+                lines.append("no results")
+            self.result_lines = lines
+            self.view = "result"
+            self.status = f"{name} {len(rows)}"
+        except Exception as exc:
+            self.result_lines = [name, str(exc)[:38]]
+            self.view = "result"
+            self.status = f"{name} FAILED"
+
     # -- views ------------------------------------------------------------
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
@@ -949,6 +1058,16 @@ class EthernetTools(App):
                 self.run_payload("eth-offensive")
             elif choice == 9:
                 self.run_payload("eth-defensive")
+            elif choice == 10:
+                self.run_eth_extra("LLDP/CDP")
+            elif choice == 11:
+                self.run_eth_extra("DHCP FP")
+            elif choice == 12:
+                self.run_eth_extra("MDNS")
+            elif choice == 13:
+                self.run_eth_extra("LLMNR")
+            elif choice == 14:
+                self.run_eth_extra("LINK TREND")
         return True
 
 

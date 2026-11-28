@@ -126,9 +126,9 @@ check("sym one-shot ends", ui.read_char(), "q")
 
 # Original Cardputer Zero F/X/Z/C direction keys (APPLaunch fzxc_to_arrow).
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 10)
+check("F is up", ui.navigate("f"), 11)
 check("X is down", ui.navigate("x"), 3)
-check("Z is left", ui.navigate("z"), 12)
+check("Z is left", ui.navigate("z"), 13)
 check("C is right", ui.navigate("c"), 1)
 check("F not a tile shortcut", ui.shortcut("f"), None)
 check("C not a tile shortcut", ui.shortcut("c"), None)
@@ -202,7 +202,7 @@ check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True
 check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
 check("terminal icon glyph", [a[1] for a in launcher.APPS
                               if a[3] == "terminal"], [">_"])
-check("tile count", len(launcher.APPS), 13)
+check("tile count", len(launcher.APPS), 14)
 check("ethernet main tile", any(a[3] == "ethernet" for a in launcher.APPS), True)
 check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
 check("ethernet tile glyph", [a[1] for a in launcher.APPS
@@ -463,7 +463,8 @@ with tempfile.TemporaryDirectory() as td:
         tools.proc.log.flush()
         tools.proc.result = 0
         tools.tick()
-        check("wifi tools handshake result", tools.status, "HS CAPTURED")
+        check("wifi tools handshake result",
+              tools.status.startswith("HS CAPTURED"), True)
         check("wifi tools capture done", tools.view, "menu")
         tool_calls.clear()
         tools.selected = 3
@@ -1149,12 +1150,12 @@ done = threading.Event()
 real_render = terminal.Renderer.render
 
 
-def capture_render(self, scr, buf, status, cursor):
+def capture_render(self, scr, buf, status, cursor, overlay=None):
     text = "".join("".join(line) for line in buf.lines)
     seen.append(text)
     if "dcweb" in text:
         done.set()
-    return real_render(self, scr, buf, status, cursor)
+    return real_render(self, scr, buf, status, cursor, overlay)
 
 
 web_term_keys = webdevice.WebKeys()

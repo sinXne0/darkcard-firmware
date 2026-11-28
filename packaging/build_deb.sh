@@ -17,6 +17,7 @@ mkdir -p "$PKG/DEBIAN" "$PKG$SHARE" \
          "$PKG/usr/share/APPLaunch/share/images"
 
 cp "$ROOT/tools/darkcard/"*.py "$PKG$SHARE/"
+install -m644 "$ROOT/tools/darkcard/ota_public.pem" "$PKG$SHARE/ota_public.pem"
 install -m644 "$ROOT/assets/boot.gif" "$PKG$SHARE/boot.gif"
 chmod 644 "$PKG$SHARE/boot_animation.py"
 find "$PKG$SHARE" -name '__pycache__' -prune -exec rm -rf {} +
