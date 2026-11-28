@@ -133,12 +133,16 @@ set a UI PIN, the browser session asks for it before showing the dashboard.
 
 ## Wi-Fi tools (authorized networks only)
 
-**Settings → WIFI TOOLS** is an original DarkCard app for the Alfa AWUS036ACS
-(or another non-`wlan0` adapter). It never takes over the connected `wlan0`.
+**Settings → WIFI TOOLS** is an original DarkCard app. An Alfa AWUS036ACS (or
+another non-`wlan0` adapter) is preferred for capture, but target scanning also
+works with the built-in `wlan0`. Passive scanning never takes over the
+connected adapter or switches it to monitor mode.
 
 - **ADAPTER** — shows `iface mode state`; `OK` toggles managed/monitor mode.
-- **SCAN TARGETS** — runs a 10-second `airodump-ng` CSV scan and lists up to
-  eight WPA/WPA2 networks with channel and privacy. `R` rescans; `OK` selects.
+- **SCAN TARGETS** — runs a passive `iw dev <iface> scan` in the background and
+  lists up to eight WPA/WPA2 networks with channel and privacy. It works with
+  or without the Alfa adapter and shows `scanning ...` while it runs. `R`
+  rescans; `OK` selects.
 - **CAPTURE HANDSHAKE** — starts a 90-second passive capture with
   `airodump-ng --bssid ... --channel ...`. The screen counts down and shows
   `HS CAPTURED` if a WPA handshake appears in the log. `Esc` stops early.

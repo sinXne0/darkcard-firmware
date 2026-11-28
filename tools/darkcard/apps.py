@@ -9,6 +9,7 @@ import re
 import signal
 import struct
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -86,28 +87,12 @@ class WifiRecon(App):
         if iface not in ifaces:
             iface = ifaces[0]
         scan = run(["iw", "dev", iface, "scan"], timeout=18)
-        found = []
-        cur: dict = {}
-        for line in scan.splitlines() + ["BSS END"]:
-            line = line.strip()
-            if line.startswith("BSS "):
-                if cur.get("ssid"):
-                    found.append((cur.get("ssid", ""), cur.get("bssid", ""),
-                                  cur.get("sig", "?"), cur.get("chan", "?"),
-                                  cur.get("sec", "open")))
-                cur = {"bssid": line.split()[1].rstrip("(")}
-            elif line.startswith("SSID:"):
-                cur["ssid"] = line[5:].strip()
-            elif line.startswith("signal:"):
-                cur["sig"] = line.split()[1]
-            elif line.startswith("freq:"):
-                freq = int(line.split()[1])
-                cur["chan"] = str((freq - 2407) // 5 if freq < 5000 else (freq - 5000) // 5)
-            elif "RSN:" in line or "WPA:" in line:
-                cur["sec"] = "WPA2" if "RSN:" in line else "WPA"
-        self.networks = found
-        self.status = f"{len(found)} networks  [{iface}]"
-        self.sound.play("done" if found else "error")
+        self.networks = [
+            (net["ssid"], net["bssid"], net["sig"], net["chan"], net["sec"])
+            for net in parse_iw_scan(scan)
+        ]
+        self.status = f"{len(self.networks)} networks  [{iface}]"
+        self.sound.play("done" if self.networks else "error")
 
     def tick(self):
         if self.networks is None:
@@ -162,6 +147,49 @@ def preferred_wifi_adapter() -> str:
         if name.startswith("wlan") and name != "wlan0":
             return name
     return names[0] if names else "wlan1"
+
+
+def parse_iw_scan(raw: str) -> list[dict[str, str]]:
+    """Parse ``iw dev <iface> scan`` output into target rows.
+
+    This works in managed mode, so target discovery never depends on monitor
+    mode, injection support or an external Alfa adapter.
+    """
+    found: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in raw.splitlines() + ["BSS END"]:
+        line = line.strip()
+        if line.startswith("BSS "):
+            if current.get("bssid"):
+                ssid = current.get("ssid", "").strip().strip('"')
+                found.append({
+                    "ssid": ssid or "(hidden)",
+                    "bssid": current["bssid"],
+                    "sig": current.get("sig", "?"),
+                    "chan": current.get("chan", "?"),
+                    "sec": current.get("sec", "open"),
+                })
+            current = {"bssid": line.split()[1].split("(")[0]}
+        elif line.startswith("SSID:"):
+            current["ssid"] = line[5:].strip()
+        elif line.startswith("signal:"):
+            parts = line.split()
+            if len(parts) > 1:
+                current["sig"] = parts[1]
+        elif line.startswith("freq:"):
+            try:
+                freq = int(line.split()[1])
+            except (IndexError, ValueError):
+                continue
+            current["chan"] = str(
+                (freq - 2407) // 5 if freq < 5000 else (freq - 5000) // 5)
+        elif "SAE" in line:
+            current["sec"] = "WPA3"
+        elif "RSN:" in line:
+            current["sec"] = "WPA2"
+        elif "WPA:" in line:
+            current["sec"] = "WPA"
+    return found[:8]
 
 
 def wifi_info(iface: str) -> dict[str, str]:
@@ -251,7 +279,6 @@ class WifiTools(App):
     ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "DEAUTH BURST",
              "CAPTURES", "AUTH NOTE", "RECON SCAN", "WARDRIVE",
              "PMKID CAPTURE", "CHANNEL PLAN", "RETRY UPLOADS"]
-    SCAN_SECONDS = 10
     CAPTURE_SECONDS = 90
 
     def __init__(self, screen=None, keys=None, sound=None):
@@ -265,6 +292,8 @@ class WifiTools(App):
         self.confirm = False
         self.files: list[Path] = []
         self.proc: subprocess.Popen | None = None
+        self.scan_thread: threading.Thread | None = None
+        self.scan_result: tuple[list[dict[str, str]], str, str] | None = None
         self._log_fh = None
         self.started = 0.0
         self.log = WIFI_DIR / "tools.log"
@@ -375,26 +404,54 @@ class WifiTools(App):
         if not self.status.startswith("MODE FAIL"):
             self.refresh_status()
 
-    def start_scan(self) -> None:
-        if self.proc is not None:
+    def _passive_scan_worker(self) -> None:
+        """Scan with ``iw`` in managed mode; no Alfa or monitor mode needed."""
+        ifaces = [n for n in wifi_interfaces() if not n.endswith("mon")]
+        if not ifaces:
+            self.scan_result = ([], "", "no Wi-Fi interface")
             return
-        if wifi_info(self.iface)["mode"] != "monitor":
-            state = set_wifi_mode(self.iface, True)
-            if state.startswith("MODE FAIL"):
-                self.status = state
-                return
-        for old in WIFI_DIR.glob("scan-*.csv"):
-            old.unlink(missing_ok=True)
-        prefix = WIFI_DIR / "scan"
-        command = ["sudo", "-n", "airodump-ng", "--output-format", "csv",
-                   "-w", str(prefix), self.iface]
-        log = WIFI_DIR / "scan.log"
-        if self._start_proc(command, log):
-            self.networks = []
-            self.target_sel = 0
-            self.view = "targets"
-            self.status = f"scanning {self.SCAN_SECONDS}s ..."
-            self.sound.play("scan")
+        preferred = self.iface if self.iface in ifaces else ifaces[0]
+        ordered = [preferred] + [n for n in ifaces if n != preferred]
+        for iface in ordered:
+            raw = run(["iw", "dev", iface, "scan"], timeout=18)
+            if raw.startswith("error:"):
+                continue
+            self.scan_result = (parse_iw_scan(raw), iface, "")
+            return
+        self.scan_result = ([], ordered[0], "scan failed")
+
+    def start_scan(self) -> None:
+        """List targets with a passive scan that works on any Wi-Fi adapter."""
+        if self.proc is not None:
+            self.status = "BUSY: stop capture"
+            return
+        if self.scan_thread is not None:
+            self.status = "BUSY: scan running"
+            return
+        ifaces = [n for n in wifi_interfaces() if not n.endswith("mon")]
+        if not ifaces:
+            self.status = "no Wi-Fi interface"
+            self.sound.play("error")
+            return
+        self.iface = preferred_wifi_adapter()
+        if self.iface not in ifaces:
+            self.iface = ifaces[0]
+        self.networks = []
+        self.target_sel = 0
+        self.target = None
+        self.view = "targets"
+        self.status = f"scanning {self.iface} ..."
+        self.scan_result = None
+        self.sound.play("scan")
+        try:
+            self.scan_thread = threading.Thread(
+                target=self._passive_scan_worker, name="darkcard-wifi-scan",
+                daemon=True)
+            self.scan_thread.start()
+        except (OSError, RuntimeError) as exc:
+            self.scan_thread = None
+            self.status = f"SCAN FAIL {str(exc)[:24]}"
+            self.sound.play("error")
 
     def start_capture(self) -> None:
         if self.proc is not None:
@@ -495,18 +552,27 @@ class WifiTools(App):
                        else "DEAUTH FAIL")
 
     def tick(self) -> None:
+        if self.scan_thread is not None:
+            if self.scan_thread.is_alive():
+                return
+            result = self.scan_result
+            self.scan_thread = None
+            self.scan_result = None
+            if self.view == "targets" and result is not None:
+                networks, iface, error = result
+                self.networks = networks
+                if iface:
+                    self.iface = iface
+                self.target_sel = 0
+                self.status = (f"{len(networks)} targets [{iface}]"
+                               if networks else
+                               (error or f"no targets [{iface}]"))
+                self.sound.play("done" if networks else "error")
+            return
         if self.proc is None:
             return
         elapsed = time.monotonic() - self.started
-        if self.view == "targets" and (
-                self.proc.poll() is not None or elapsed >= self.SCAN_SECONDS):
-            self._stop_proc()
-            csv_files = sorted(WIFI_DIR.glob("scan-*.csv"))
-            self.networks = parse_scan_csv(csv_files[-1]) if csv_files else []
-            self.status = (f"{len(self.networks)} targets" if self.networks
-                           else "no WPA targets")
-            self.sound.play("done" if self.networks else "error")
-        elif self.view == "capture" and (
+        if self.view == "capture" and (
                 self.proc.poll() is not None or elapsed >= self.CAPTURE_SECONDS):
             self._stop_proc()
             captured = handshake_seen(self.log)

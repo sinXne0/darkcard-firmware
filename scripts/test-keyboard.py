@@ -542,6 +542,15 @@ try:
 finally:
     apps.run = apps_run
 
+IW_SCAN_OUTPUT = (
+    "BSS AA:BB:CC:DD:EE:FF(on wlan1)\n"
+    "    freq: 2437\n"
+    "    signal: -40.00 dBm\n"
+    "    SSID: HomeNet\n"
+    "    RSN:     * Version: 1\n"
+)
+
+
 with tempfile.TemporaryDirectory() as td:
     scan = Path(td) / "scan-01.csv"
     scan.write_text(
@@ -553,6 +562,25 @@ with tempfile.TemporaryDirectory() as td:
         "ssid": "HomeNet", "bssid": "AA:BB:CC:DD:EE:FF",
         "chan": "6", "sec": "WPA2",
     }])
+    check("iw scan parse", apps.parse_iw_scan(IW_SCAN_OUTPUT), [{
+        "ssid": "HomeNet", "bssid": "AA:BB:CC:DD:EE:FF", "sig": "-40.00",
+        "chan": "6", "sec": "WPA2",
+    }])
+
+    recon_run = apps.run
+    recon_keys = webdevice.WebKeys()
+    try:
+        apps.run = lambda command, timeout=15: (
+            "Interface wlan0\nInterface wlan1\n"
+            if command == ["iw", "dev"] else IW_SCAN_OUTPUT)
+        recon = apps.WifiRecon(screen=webdevice.WebScreen(), keys=recon_keys)
+        recon.rescan()
+        check("wifi recon parses shared iw scan",
+              recon.networks[0][:2], ("HomeNet", "AA:BB:CC:DD:EE:FF"))
+        check("wifi recon status", recon.status, "1 networks  [wlan1]")
+    finally:
+        apps.run = recon_run
+        recon_keys.close()
     log = Path(td) / "hs.log"
     check("handshake missing", apps.handshake_seen(log), False)
     log.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n")
@@ -582,17 +610,32 @@ class FakeProc:
 
 
 tool_calls: list[list[str]] = []
+wifi_env = {"ifaces": ["wlan1"], "monitor": True}
 
 
 def fake_tools_run(command, timeout=15):
     tool_calls.append(command)
     if command == ["iw", "dev"]:
-        return "Interface wlan1\n"
-    if command == ["iw", "dev", "wlan1", "info"]:
-        return "type monitor\n"
+        return "".join(f"Interface {name}\n" for name in wifi_env["ifaces"])
+    if len(command) == 4 and command[:2] == ["iw", "dev"] and \
+            command[3] == "scan":
+        iface = command[2]
+        if iface not in wifi_env["ifaces"]:
+            return "error: no such device"
+        return IW_SCAN_OUTPUT.replace("(on wlan1)", f"(on {iface})")
+    if len(command) == 4 and command[:2] == ["iw", "dev"] and \
+            command[3] == "info":
+        mode = "monitor" if wifi_env["monitor"] else "managed"
+        return f"type {mode}\n"
     if command[:3] == ["ip", "-br", "link"]:
-        return "wlan1 UP"
+        return f"{wifi_env['ifaces'][0]} UP\n"
     return ""
+
+
+def finish_scan(app):
+    if app.scan_thread is not None:
+        app.scan_thread.join(timeout=2)
+    app.tick()
 
 
 with tempfile.TemporaryDirectory() as td:
@@ -601,26 +644,28 @@ with tempfile.TemporaryDirectory() as td:
     apps.subprocess.Popen = FakeProc
     apps.run = fake_tools_run
     try:
+        wifi_env.update(ifaces=["wlan1"], monitor=True)
+        tool_calls.clear()
         tools = apps.WifiTools(screen=webdevice.WebScreen(),
                                keys=webdevice.WebKeys())
         check("wifi tools menu", tools.view, "menu")
         check("wifi section does not auto scan",
-              tools.proc is None and tools.networks == [], True)
-        tools.on_key("ok")  # adapter status toggle
+              tools.proc is None and tools.networks == [] and
+              tools.scan_thread is None, True)
         tools.selected = 1
         tools.on_key("ok")
         check("wifi tools scan view", tools.view, "targets")
-        check("wifi tools passive scan",
-              "--bssid" in tools.proc.command, False)
-        Path(td, "scan-01.csv").write_text(
-            "BSSID,First,Last,channel,Speed,Privacy,Cipher,Auth,Power,Beacons,"
-            "IV,IP,IDlen,SSID,Key\n"
-            "AA:BB:CC:DD:EE:FF,a,b,6,54,WPA2,CCMP,PSK,-40,10,0,0.0.0.0,"
-            "8,HomeNet,\n")
-        tools.proc.result = 0
-        tools.tick()
+        check("wifi scan shows progress",
+              tools.status.startswith("scanning wlan1"), True)
+        check("wifi scan does not enter monitor mode",
+              [c for c in tool_calls if "monitor" in c], [])
+        finish_scan(tools)
         check("wifi tools target found",
               [n["ssid"] for n in tools.networks], ["HomeNet"])
+        check("wifi scan uses preferred adapter", tools.iface, "wlan1")
+        check("wifi scan reports targets", tools.status, "1 targets [wlan1]")
+        check("wifi scan command", ["iw", "dev", "wlan1", "scan"] in tool_calls,
+              True)
         tools.on_key("ok")
         check("wifi tools target chosen", tools.target["ssid"], "HomeNet")
         check("wifi tools capture armed", tools.selected, 2)
@@ -653,6 +698,25 @@ with tempfile.TemporaryDirectory() as td:
         ])
         check("wifi tools deauth back", tools.view, "menu")
         tools.keys.close()
+
+        # No Alfa attached: the built-in wlan0 still finds targets with a
+        # passive scan, without being switched to monitor mode.
+        wifi_env.update(ifaces=["wlan0"], monitor=False)
+        tool_calls.clear()
+        builtin = apps.WifiTools(screen=webdevice.WebScreen(),
+                                 keys=webdevice.WebKeys())
+        builtin.selected = 1
+        builtin.on_key("ok")
+        check("built-in scan view", builtin.view, "targets")
+        finish_scan(builtin)
+        check("built-in scan target found",
+              [n["ssid"] for n in builtin.networks], ["HomeNet"])
+        check("built-in scan uses wlan0", builtin.iface, "wlan0")
+        check("built-in scan command",
+              ["iw", "dev", "wlan0", "scan"] in tool_calls, True)
+        check("built-in scan stays managed",
+              [c for c in tool_calls if "monitor" in c], [])
+        builtin.keys.close()
     finally:
         apps.WIFI_DIR = old_dir
         apps.subprocess.Popen = old_popen
