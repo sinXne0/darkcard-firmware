@@ -295,6 +295,112 @@ check("virtual app injection",
       web_app.owns_resources is False, True)
 web_keys.push("ok", 1)
 check("web app key read", web_app.keys.read(0), "ok")
+
+# Panel apps must reuse the launcher's live framebuffer and keyboard on the
+# physical card too. Closing and reopening /dev/fb_lcd plus the grabbed TCA8418
+# for every tile made RECON apps look dead when the second open failed.
+class _CaptureApp:
+    instances: list["_CaptureApp"] = []
+
+    def __init__(self, screen=None, keys=None, sound=None):
+        self.screen = screen
+        self.keys = keys
+        self.sound = sound
+        self.ran = False
+        _CaptureApp.instances.append(self)
+
+    def run(self):
+        self.ran = True
+
+
+shared_screen = object()
+shared_keys = object()
+shared_sound = object()
+handoff: list[str] = []
+original_apps = launcher.APPS
+try:
+    launcher.APPS = [
+        original_apps[0],
+        ("TEST", "TS", launcher.GREEN, "recon-test", _CaptureApp),
+    ] + original_apps[2:]
+    ui = object.__new__(launcher.Launcher)
+    ui.virtual = False
+    ui.screen = shared_screen
+    ui.keys = shared_keys
+    ui.sound = shared_sound
+    ui.release = lambda: handoff.append("release")
+    ui.acquire = lambda: handoff.append("acquire")
+    ui.launch(1)
+    opened = _CaptureApp.instances[-1]
+    check("panel app gets live screen", opened.screen is shared_screen, True)
+    check("panel app gets live keys", opened.keys is shared_keys, True)
+    check("panel app gets launcher sound", opened.sound is shared_sound, True)
+    check("panel app runs with shared resources", opened.ran, True)
+    check("panel app needs no handoff", handoff, [])
+finally:
+    launcher.APPS = original_apps
+
+# Every real RECON tile must open with the shared queue and exit on Esc.
+class _SharedScreen:
+    def show(self, image):
+        pass
+
+    def clear(self):
+        raise AssertionError("shared app cleared the launcher screen")
+
+    def close(self):
+        raise AssertionError("shared app closed the launcher screen")
+
+
+class _SharedKeys:
+    def __init__(self, key: str):
+        self.next = key
+
+    def read(self, timeout: float = 0.1):
+        key, self.next = self.next, None
+        return key
+
+    def close(self):
+        raise AssertionError("shared app closed the launcher keyboard")
+
+
+class _NullSound:
+    def play(self, cue):
+        return False
+
+
+_recon_panel = next(p for p in launcher.DASHBOARD if p[3] == "recon")
+_recon_classes = [launcher.APPS[launcher.APP_INDEX[k]][4]
+                  for k in _recon_panel[5]]
+_real_apps_run = apps.run
+try:
+    apps.run = lambda command, timeout=15: ""
+    for cls in _recon_classes:
+        keys = _SharedKeys("esc")
+        app = cls(screen=_SharedScreen(), keys=keys, sound=_NullSound())
+        app.run()
+        check(f"RECON {cls.__name__} opens and exits", keys.next, None)
+finally:
+    apps.run = _real_apps_run
+
+# Only the external Store binary still needs a true display/keyboard handoff.
+store_calls: list[str] = []
+store_ui = object.__new__(launcher.Launcher)
+store_ui.virtual = False
+store_ui.screen = shared_screen
+store_ui.keys = shared_keys
+store_ui.sound = shared_sound
+store_ui.ensure_apt_lists = lambda: store_calls.append("apt")
+store_ui.release = lambda: store_calls.append("release")
+store_ui.acquire = lambda: store_calls.append("acquire")
+real_subprocess_run = launcher.subprocess.run
+try:
+    launcher.subprocess.run = lambda *args, **kwargs: store_calls.append("store")
+    store_ui.launch(launcher.APP_INDEX["store"])
+finally:
+    launcher.subprocess.run = real_subprocess_run
+check("store keeps external handoff",
+      store_calls, ["apt", "release", "store", "acquire"])
 web_ui.status = "12:00 192.168.1.5/24 BAT 90%"
 check("web address clean", web_ui.web_address(),
       "http://192.168.1.5:8080")

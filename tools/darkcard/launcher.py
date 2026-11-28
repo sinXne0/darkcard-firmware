@@ -395,7 +395,13 @@ class Launcher:
 
     # -- resource handoff -------------------------------------------------
     def release(self) -> None:
-        """Give up the framebuffer and keyboard so a child app can own them."""
+        """Give up the framebuffer and keyboard for an external binary.
+
+        DarkCard apps now receive the launcher's already-open resources, so only
+        the official Store binary (a separate process outside this UI) needs a
+        handoff. Reopening /dev/fb_lcd and the grabbed TCA8418 for every tile
+        made panel apps look dead whenever the second open failed.
+        """
         if self.virtual:
             return
         try:
@@ -1706,39 +1712,39 @@ class Launcher:
         if key == "case":
             self.show_case()
             return
-        if key == "store":
-            self.ensure_apt_lists()
-        self.release()
-        try:
-            if cls is not None:
+        if cls is not None:
+            # Share the live LCD and keyboard on both the physical card and a
+            # virtual web session. Apps with injected resources never close
+            # them, so the launcher keeps ownership and can draw the next frame
+            # immediately after the app returns.
+            try:
+                cls(screen=self.screen, keys=self.keys,
+                    sound=self.sound).run()
+            except Exception as exc:
+                debug(f"app {key} failed: "
+                      f"{type(exc).__name__}: {exc}")
                 try:
-                    if self.virtual:
-                        cls(screen=self.screen, keys=self.keys,
-                            sound=self.sound).run()
-                    else:
-                        cls(sound=self.sound).run()
-                except Exception as exc:
-                    debug(f"app {key} failed: "
-                          f"{type(exc).__name__}: {exc}")
-                    try:
-                        self.message(["APP ERROR", str(exc)[:38],
-                                      "OK/ESC BACK"], seconds=5)
-                    except Exception:
-                        pass
-            elif key == "store":
-                if self.virtual:
-                    self.message(["STORE ON DEVICE",
-                                  "Use cardputer to install",
-                                  "apps, then reopen APPS",
-                                  "OK/ESC BACK"], seconds=4)
-                else:
-                    try:
-                        subprocess.run([STORE_BIN], cwd="/usr/share/APPLaunch",
-                                       timeout=3600)
-                    except Exception:
-                        pass
-        finally:
-            self.acquire()
+                    self.message(["APP ERROR", str(exc)[:38],
+                                  "OK/ESC BACK"], seconds=5)
+                except Exception:
+                    pass
+            return
+        if key == "store":
+            if self.virtual:
+                self.message(["STORE ON DEVICE",
+                              "Use cardputer to install",
+                              "apps, then reopen APPS",
+                              "OK/ESC BACK"], seconds=4)
+                return
+            self.ensure_apt_lists()
+            self.release()
+            try:
+                subprocess.run([STORE_BIN], cwd="/usr/share/APPLaunch",
+                               timeout=3600)
+            except Exception:
+                pass
+            finally:
+                self.acquire()
 
     def background_status(self) -> None:
         """Network work must never delay the first frame or a keypress."""
