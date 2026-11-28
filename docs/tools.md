@@ -105,13 +105,15 @@ The **WARDRIVE UPLOAD TOKENS** panel is the first panel in the right-hand
 sidebar, directly under the header; on a narrow screen it appears before the
 keypad. The header **API KEYS** button jumps straight to it, and the header
 badge shows `TOKENS: W/D` (`W`/`D` when WiGLE / WDGoWars credentials are set).
-The panel saves credentials directly to the card.
-WiGLE accepts `username:apitoken` (converted to `Basic <base64>` on the card) or
-a complete `Basic <token>` value; WDGoWars accepts its API key. Both fields are
-password inputs, the page reports only `SET`/`EMPTY`, and no saved token is ever
-echoed to the browser or listed in the evidence file browser. Leaving a field
-blank keeps the value already stored. The wardrive payload's **WIGLE UPLOAD**,
-**WDG UPLOAD** and **UPLOAD BOTH** rows use these tokens.
+The panel saves credentials directly to the card. WiGLE has **two** values on
+<https://wigle.net/account>: enter the API Name and API Token in their own
+fields; the card combines them into HTTP Basic auth. WDGoWars accepts its API
+key. All three fields are password inputs, the page reports only
+`SET`/`EMPTY`, and no saved token is ever echoed to the browser or listed in
+the evidence file browser. Leaving a field blank keeps the value already
+stored. Previously saved single `username:apitoken` / `Basic <token>` values
+are still accepted. The wardrive payload's **WIGLE UPLOAD**, **WDG UPLOAD** and
+**UPLOAD BOTH** rows use these tokens.
 
 The **OPEN KALI TERMINAL (T)** button above the virtual LCD (or the `T`
 shortcut) opens the real on-device Kali shell. It is a PTY running `bash` on

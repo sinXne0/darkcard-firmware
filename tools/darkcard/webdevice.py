@@ -130,8 +130,12 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
   <section class="panel" id="token-panel">
     <div class="legend">WARDRIVE UPLOAD TOKENS // WiGLE + WDGoWars</div>
     <div class="tokenrow">
-      <label for="wigle-token">WiGLE API TOKEN <span id="wigle-state" class="badge">...</span></label>
-      <input id="wigle-token" type="password" autocomplete="off" spellcheck="false" placeholder="username:apitoken or Basic &lt;token&gt;">
+      <label for="wigle-name">WiGLE API NAME <span id="wigle-name-state" class="badge">...</span></label>
+      <input id="wigle-name" type="password" autocomplete="off" spellcheck="false" placeholder="API Name from wigle.net/account">
+    </div>
+    <div class="tokenrow">
+      <label for="wigle-token">WiGLE API TOKEN <span id="wigle-token-state" class="badge">...</span></label>
+      <input id="wigle-token" type="password" autocomplete="off" spellcheck="false" placeholder="API Token from wigle.net/account">
     </div>
     <div class="tokenrow">
       <label for="wdg-key">WDGoWars API KEY <span id="wdg-state" class="badge">...</span></label>
@@ -139,10 +143,13 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
     </div>
     <button id="save-tokens" type="button">SAVE TOKENS TO CARD</button>
     <div id="config-status">Reading saved state...</div>
-    <p class="help">Tokens stay on the card in an owner-only file and are never
-       echoed to this page. Blank fields keep the existing value. Use
-       WIGLE UPLOAD, WDG UPLOAD or UPLOAD BOTH in the wardrive payload.
-       The header API KEYS button jumps back to this panel.</p>
+    <p class="help">WiGLE has two separate values on
+       <b>wigle.net/account</b>: enter the API Name and API Token above. The
+       card combines them into HTTP Basic auth for uploads. Tokens stay on the
+       card in an owner-only file and are never echoed to this page. Blank
+       fields keep the existing value. Use WIGLE UPLOAD, WDG UPLOAD or
+       UPLOAD BOTH in the wardrive payload. The header API KEYS button jumps
+       back to this panel.</p>
   </section>
   <section class="panel">
     <div class="legend">Click a modifier once for a one-shot, or use your keyboard.</div>
@@ -230,7 +237,7 @@ document.getElementById('term').onclick=()=>sendKey('t', []);
 document.getElementById('api-keys').onclick=()=>{
   document.getElementById('token-panel').scrollIntoView(
     {behavior:'smooth',block:'start'});
-  document.getElementById('wigle-token').focus({preventScroll:true});
+  document.getElementById('wigle-name').focus({preventScroll:true});
 };
 
 window.addEventListener('keydown',e=>{
@@ -299,8 +306,10 @@ document.getElementById('observer').onclick=()=>{
 async function loadConfig(){
   try{
     const c=await fetch('/api/config',{cache:'no-store'}).then(r=>r.json());
-    const w=!!c.wigle_token, d=!!c.wdgwars_key;
-    document.getElementById('wigle-state').textContent=w?'SET':'EMPTY';
+    const wn=!!c.wigle_api_name, wt=!!c.wigle_api_token;
+    const d=!!c.wdgwars_key, w=!!c.wigle_ready;
+    document.getElementById('wigle-name-state').textContent=wn?'SET':'EMPTY';
+    document.getElementById('wigle-token-state').textContent=wt?'SET':'EMPTY';
     document.getElementById('wdg-state').textContent=d?'SET':'EMPTY';
     document.getElementById('token-badge').textContent=
       `TOKENS: ${w?'W':'-'}${d?'D':'-'}`;
@@ -310,10 +319,12 @@ async function loadConfig(){
   }
 }
 async function saveTokens(){
-  const wigle=document.getElementById('wigle-token').value.trim();
+  const name=document.getElementById('wigle-name').value.trim();
+  const token=document.getElementById('wigle-token').value.trim();
   const wdg=document.getElementById('wdg-key').value.trim();
   const body={};
-  if(wigle) body.wigle_token=wigle;
+  if(name) body.wigle_api_name=name;
+  if(token) body.wigle_api_token=token;
   if(wdg) body.wdgwars_key=wdg;
   const out=document.getElementById('config-status');
   if(!Object.keys(body).length){out.textContent='ENTER AT LEAST ONE TOKEN';return;}
@@ -324,6 +335,7 @@ async function saveTokens(){
     out.textContent=s.ok?('SAVED '+(s.saved||[]).join(' + ')):
       ('FAILED '+(s.error||r.status));
     if(s.ok){
+      document.getElementById('wigle-name').value='';
       document.getElementById('wigle-token').value='';
       document.getElementById('wdg-key').value='';
     }
@@ -474,7 +486,8 @@ def _log_lines() -> list[str]:
 
 
 WARDROVE_CONFIG = Path("wardrive") / "config.json"
-TOKEN_KEYS = ("wigle_token", "wdgwars_key")
+TOKEN_KEYS = ("wigle_api_name", "wigle_api_token", "wigle_token",
+              "wdgwars_key")
 # The HTTP server is threaded: serialise the read-modify-write cycle so two
 # simultaneous token saves cannot clobber each other or share one temp file.
 _TOKEN_LOCK = threading.RLock()
@@ -505,8 +518,14 @@ def _read_tokens() -> dict:
 def _token_flags() -> dict[str, bool]:
     """Report presence only; never send stored token values to the browser."""
     cfg = _read_tokens()
+    name = bool(str(cfg.get("wigle_api_name") or "").strip())
+    token = bool(str(cfg.get("wigle_api_token") or "").strip())
+    combined = bool(cfg.get("wigle_token") or cfg.get("wigle"))
     return {
-        "wigle_token": bool(cfg.get("wigle_token") or cfg.get("wigle")),
+        "wigle_api_name": name,
+        "wigle_api_token": token,
+        "wigle_token": combined,
+        "wigle_ready": (name and token) or combined,
         "wdgwars_key": bool(cfg.get("wdgwars_key") or cfg.get("wdg_key") or
                             cfg.get("wdg")),
     }
@@ -536,6 +555,14 @@ def _save_tokens(updates: dict[str, str]) -> list[str]:
     with _TOKEN_LOCK:
         cfg = _read_tokens()
         saved: list[str] = []
+        for key in ("wigle_api_name", "wigle_api_token"):
+            value = updates.get(key)
+            if value:
+                value = value.strip()
+                if any(c in value for c in "\r\n"):
+                    raise ValueError("token contains a line break")
+                cfg[key] = value
+                saved.append(key)
         if updates.get("wigle_token"):
             cfg["wigle_token"] = _normalise_wigle(updates["wigle_token"])
             saved.append("wigle_token")

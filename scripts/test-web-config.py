@@ -78,29 +78,47 @@ def raw_post(path: str, headers: dict[str, str], body: bytes) -> tuple[int, byte
 
 
 try:
-    check("config initially empty", get_json("/api/config"),
-          {"wigle_token": False, "wdgwars_key": False})
+    empty_flags = {"wigle_api_name": False, "wigle_api_token": False,
+                   "wigle_token": False, "wigle_ready": False,
+                   "wdgwars_key": False}
+    check("config initially empty", get_json("/api/config"), empty_flags)
 
     status, body = request("/api/config", "POST", {
-        "wigle_token": "user:token", "wdgwars_key": "  abc123  ",
+        "wigle_api_name": "user", "wigle_api_token": "token",
+        "wdgwars_key": "  abc123  ",
         "unrelated": "must not be stored"})
-    check("save both tokens status", status, 200)
+    check("save three token fields status", status, 200)
     saved = json.loads(body)
     check("saved key list", saved["saved"],
-          ["wigle_token", "wdgwars_key"])
-    check("presence flags only", (saved["wigle_token"], saved["wdgwars_key"]),
-          (True, True))
+          ["wigle_api_name", "wigle_api_token", "wdgwars_key"])
+    check("presence flags only",
+          (saved["wigle_api_name"], saved["wigle_api_token"],
+           saved["wigle_ready"], saved["wdgwars_key"]),
+          (True, True, True, True))
     check("no token echoed in response",
-          "user:token" in body.decode() or "abc123" in
-          body.decode(), False)
+          any(value in body.decode() for value in
+              ('"user"', '"token"', '"abc123"')), False)
 
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
-    check("wigle normalised", cfg["wigle_token"], "Basic dXNlcjp0b2tlbg==")
+    check("wigle api name stored", cfg["wigle_api_name"], "user")
+    check("wigle api token stored", cfg["wigle_api_token"], "token")
+    check("no combined legacy written", cfg.get("wigle_token"), None)
     check("wdg key stripped", cfg["wdgwars_key"], "abc123")
     check("unrelated POST key ignored", "unrelated" in cfg, False)
     check("token file owner-only", CONFIG.stat().st_mode & 0o777, 0o600)
     check("GET reflects saved tokens", get_json("/api/config"),
-          {"wigle_token": True, "wdgwars_key": True})
+          {"wigle_api_name": True, "wigle_api_token": True,
+           "wigle_token": False, "wigle_ready": True,
+           "wdgwars_key": True})
+
+    # One half of the WiGLE pair is not a usable credential.
+    CONFIG.write_text(json.dumps({"wigle_api_name": "only-name"}),
+                      encoding="utf-8")
+    check("half WiGLE credential not ready",
+          get_json("/api/config")["wigle_ready"], False)
+    CONFIG.write_text(json.dumps(cfg), encoding="utf-8")
+
+    # Older combined credentials remain accepted for saved configs and API use.
 
     # A full Basic value passes through; a partial update keeps the other key.
     basic_value = "Basic dXNlcjphcGl0b2tlbg=="
@@ -187,14 +205,21 @@ try:
     check("token badge wired",
           'id="token-badge"' in page and "TOKENS:" in page, True)
     check("API KEYS jumps to panel", "scrollIntoView" in page, True)
-    check("password fields", page.count('type="password"'), 2)
+    check("API KEYS focuses WiGLE name",
+          "wigle-name').focus" in page, True)
+    check("two WiGLE boxes plus WDG",
+          all(marker in page for marker in
+              ('id="wigle-name"', 'id="wigle-token"', 'id="wdg-key"',
+               'id="wigle-name-state"', 'id="wigle-token-state"')), True)
+    check("single WiGLE box removed", 'id="wigle-state"' in page, False)
+    check("password fields", page.count('type="password"'), 3)
     check("both upload targets named",
           "WiGLE" in page and "WDGoWars" in page and
           "UPLOAD BOTH" in page, True)
     check("browser never echoes saved tokens",
           any(value in page for value in
-              ("parallel-key", "wdg-only", "dXNlcjphcGl0b2tlbg==",
-               "user:parallel")),
+              ("only-name", "parallel-key", "wdg-only",
+               "dXNlcjphcGl0b2tlbg==", "user:parallel")),
           False)
     check("keypad text entry isolated",
           "/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)" in page, True)
@@ -223,6 +248,12 @@ try:
     check("invalid Basic token rejected",
           request("/api/config", "POST",
                   {"wigle_token": "Basic not-base64"})[0], 400)
+    check("line break in WiGLE name rejected",
+          request("/api/config", "POST",
+                  {"wigle_api_name": "name\nwith-line"})[0], 400)
+    check("line break in WiGLE token rejected",
+          request("/api/config", "POST",
+                  {"wigle_api_token": "secret\nwith-line"})[0], 400)
 
     # A rejected observer-mode POST must close the connection so a pipelined
     # observer toggle cannot be parsed as the next request.

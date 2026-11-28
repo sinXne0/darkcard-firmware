@@ -168,7 +168,7 @@
     {
       "id": "wardrive",
       "name": "Wardrive",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "author": "DarkCard Project",
       "description": "GPS-tagged Wi-Fi wardriver for the GNSS cap and Alfa AWUS036ACS: live status dashboard, verified monitor-mode capture, one atomic WiGLE 1.6 CSV per scan, validated GPS, explicit WiGLE and WDGoWars uploads, and API tokens entered from the device or web UI.",
       "category": "wireless",
@@ -177,15 +177,15 @@
       "files": {
         "README.md": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/README.md",
-          "sha256": "74a6770526e4cb28104aac4d76af4db4da92bc43bf0c404a46eca6f8ebfd023a"
+          "sha256": "09bea7c3a0cb10fdb84637c6ff544598304cce8e054eca5dd76c7c720aeda254"
         },
         "main.py": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/main.py",
-          "sha256": "f8e5961cd0fa2acc5064e6f6b7849c7e82cc1a8da962161831434a3b33dd9e4d"
+          "sha256": "5b91ed056d47e83fd095137760dae895c89daf16b7422459cfb549fff1c1e8f7"
         },
         "payload.json": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/payload.json",
-          "sha256": "bb9162ac8fc70b0538d9dcd6864d6eeddc4f4b48f59f7dcff2a1f4b693a1dc77"
+          "sha256": "ca83be3ef57757c6f2a31f5c17ce67961289f7b23bb2221f2fe4e22fb1c9cbca"
         }
       }
     }

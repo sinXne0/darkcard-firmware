@@ -288,6 +288,20 @@ def _normalise_wigle(value: str) -> str:
     return value
 
 
+def _wigle_credential(cfg: dict) -> str:
+    """Build WiGLE Basic auth from its two API values, with legacy fallback."""
+    name = str(cfg.get("wigle_api_name", "") or "").strip()
+    token = str(cfg.get("wigle_api_token", "") or "").strip()
+    if name and token:
+        import base64
+
+        encoded = base64.b64encode(
+            f"{name}:{token}".encode("utf-8")).decode("ascii")
+        return "Basic " + encoded
+    return _normalise_wigle(
+        str(cfg.get("wigle_token", "") or cfg.get("wigle", "") or ""))
+
+
 def _post_upload(service: str, file_path: Path, cfg: dict) -> tuple[bool, str]:
     wigle_url = "https://api.wigle.net/api/v2/file/upload"
     wdg_url = "https://wdgwars.pl/api/upload-csv"
@@ -313,7 +327,7 @@ def _post_upload(service: str, file_path: Path, cfg: dict) -> tuple[bool, str]:
         "Content-Type": f"multipart/form-data; boundary={boundary}",
     }
     if service == "wigle":
-        token = _normalise_wigle(str(cfg.get("wigle_token", "") or cfg.get("wigle", "") or ""))
+        token = _wigle_credential(cfg)
         if not token:
             return False, f"no wigle key for {file_path.name}"
         headers["Authorization"] = token

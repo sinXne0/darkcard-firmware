@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 # A process may be restarted quickly during one drive. A counter keeps capture
 # and CSV paths unique even when two actions land in the same second.
@@ -85,7 +85,8 @@ def load_config() -> dict:
         return {}
     # Hand-edited or older configs can hold numbers/lists; keep the UI and
     # upload paths from crashing on values that should be strings.
-    for key in ("wigle_token", "wdgwars_key", "wigle", "wdg_key", "wdg"):
+    for key in ("wigle_api_name", "wigle_api_token", "wigle_token",
+                "wdgwars_key", "wigle", "wdg_key", "wdg"):
         if value.get(key) is not None:
             value[key] = str(value[key])
     return value
@@ -669,6 +670,7 @@ def pending_files(target: str) -> list[Path]:
 
 
 def normalise_wigle(value: str) -> str:
+    """Turn a legacy combined credential into an Authorization value."""
     value = value.strip()
     if value.lower().startswith("basic "):
         return value
@@ -679,7 +681,20 @@ def normalise_wigle(value: str) -> str:
 
 
 def wigle_credential(cfg: dict) -> str:
-    return str(cfg.get("wigle_token") or cfg.get("wigle") or "").strip()
+    """Build WiGLE Basic auth from its two separate API values.
+
+    WiGLE issues an API Name and an API Token; they are the Basic username and
+    password. Older configs stored one combined value, which is still accepted
+    so keys saved before an OTA update keep working.
+    """
+    name = str(cfg.get("wigle_api_name") or "").strip()
+    token = str(cfg.get("wigle_api_token") or "").strip()
+    if name and token:
+        encoded = base64.b64encode(
+            f"{name}:{token}".encode("utf-8")).decode("ascii")
+        return "Basic " + encoded
+    return normalise_wigle(
+        str(cfg.get("wigle_token") or cfg.get("wigle") or "").strip())
 
 
 def wdg_credential(cfg: dict) -> str:
@@ -707,7 +722,7 @@ def upload_one(path: Path, target: str, cfg: dict) -> str:
         token = wigle_credential(cfg)
         if not token:
             return "FAIL NO KEY"
-        headers["Authorization"] = normalise_wigle(token)
+        headers["Authorization"] = token
     else:
         key = wdg_credential(cfg)
         if not key:
@@ -849,30 +864,35 @@ def enter_text(api, title: str, current: str = "") -> str | None:
 def api_keys(api) -> None:
     while True:
         cfg = load_config()
-        wigle_current = wigle_credential(cfg)
-        wdg_current = wdg_credential(cfg)
-        wigle = "SET" if wigle_current else "EMPTY"
-        wdg = "SET" if wdg_current else "EMPTY"
+        name = "SET" if str(cfg.get("wigle_api_name") or "").strip() else "EMPTY"
+        token = "SET" if str(cfg.get("wigle_api_token") or "").strip() else "EMPTY"
+        wdg = "SET" if wdg_credential(cfg) else "EMPTY"
         api.screen("WARDRIVE API KEYS", [
-            "1 WIGLE  " + wigle,
-            "2 WDG    " + wdg,
-            "WGLE: user:apitoken",
-            "or Basic <token>",
-            "WDG: 64-hex key",
+            "1 WIGLE NAME " + name,
+            "2 WIGLE TOKEN " + token,
+            "3 WDG       " + wdg,
+            "WiGLE: API Name + Token",
+            "from wigle.net/account",
             "ESC BACK",
-        ], "1/2 EDIT  ESC BACK")
+        ], "1/2/3 EDIT  ESC BACK")
         key = api.read_key(0.15)
         if key in ("esc", "bs"):
             return
+        # Never prefill a stored secret into the on-screen editor.
         if key == "1":
-            value = enter_text(api, "WIGLE TOKEN", wigle_current)
+            value = enter_text(api, "WIGLE API NAME", "")
             if value is not None:
-                cfg["wigle_token"] = normalise_wigle(value)
-                cfg.pop("wigle", None)
+                cfg["wigle_api_name"] = value.strip()
                 save_config(cfg)
-                api.message(["WIGLE TOKEN SAVED"], seconds=2)
+                api.message(["WIGLE API NAME SAVED"], seconds=2)
         elif key == "2":
-            value = enter_text(api, "WDG API KEY", wdg_current)
+            value = enter_text(api, "WIGLE API TOKEN", "")
+            if value is not None:
+                cfg["wigle_api_token"] = value.strip()
+                save_config(cfg)
+                api.message(["WIGLE API TOKEN SAVED"], seconds=2)
+        elif key == "3":
+            value = enter_text(api, "WDG API KEY", "")
             if value is not None:
                 cfg["wdgwars_key"] = value.strip()
                 for legacy in ("wdg_key", "wdg"):
@@ -914,7 +934,7 @@ def test_adapter(api) -> None:
 def token_state() -> str:
     """Show whether upload credentials exist, never the credentials."""
     cfg = load_config()
-    wigle = "SET" if (cfg.get("wigle_token") or cfg.get("wigle")) else "-"
+    wigle = "SET" if wigle_credential(cfg) else "-"
     wdg = "SET" if (cfg.get("wdgwars_key") or cfg.get("wdg_key") or
                     cfg.get("wdg")) else "-"
     return f"KEY W:{wigle:3} D:{wdg:3}"

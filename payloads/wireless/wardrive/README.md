@@ -106,10 +106,16 @@ Menu:
 
 ## API keys
 
-Get a WiGLE API token from <https://api.wigle.net/account/apiToken>. Enter it
-as `username:apitoken` (the payload will Base64-encode it automatically) or as
-a full `Basic <token>` string. Get a WDGoWars key from
-<https://wdgwars.pl/profile/> and paste the 64-character hex key.
+WiGLE issues **two separate values** on <https://wigle.net/account>: an **API
+Name** and an **API Token**. Enter them in their own boxes — device payload menu
+**8 API KEYS** then `1`/`2`, or the web **API KEYS** panel. The payload combines
+them into HTTP Basic auth for uploads. Both halves are required; a single half
+is shown as unset. Get a WDGoWars key from <https://wdgwars.pl/profile/> and
+paste the 64-character hex key.
+
+Older configs that stored one combined `wigle_token` (`username:apitoken` or a
+full `Basic <token>` string) are still accepted, so keys saved before an OTA
+update keep working.
 
 Keys are stored in `/home/kali/.local/share/darkcard/wardrive/config.json`
 (or `$DARKCARD_DATA/wardrive/config.json` when that variable is set) with mode
@@ -120,11 +126,10 @@ upload paths and shown as `SET` in the device UI.
 They can also be saved from the **Virtual Zero web UI** at
 `http://<device-ip>:8080`: the **WARDRIVE UPLOAD TOKENS** panel is the first
 sidebar panel (before the keypad), and the header **API KEYS** button jumps to
-it. It has password fields for WiGLE and WDGoWars. The page only reports `SET`/`EMPTY`, never the
-token itself, and the saved config is excluded from the web file browser. The
-WiGLE field accepts `username:apitoken` or a full `Basic <token>` value; paste
-the WDGoWars key into the other field. Leaving one field blank keeps the token
-already saved on the card.
+it. It has three password fields: WiGLE API Name, WiGLE API Token and WDGoWars
+API key. The page only reports `SET`/`EMPTY`, never the token itself, and the
+saved config is excluded from the web file browser. Leaving a field blank keeps
+the value already saved on the card.
 
 ## Files
 

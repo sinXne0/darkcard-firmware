@@ -85,6 +85,36 @@ def main() -> int:
             wifi_extras.urllib.request.urlopen = saved_urlopen
         check("200 without success marker rejected", ok, False)
 
+        # WiGLE's account page issues an API Name and an API Token separately;
+        # the tools layer must combine them into the Basic auth header.
+        import base64  # noqa: E402
+
+        two_part = {"wigle_api_name": "api-name",
+                    "wigle_api_token": "api-token"}
+        want_auth = "Basic " + base64.b64encode(
+            b"api-name:api-token").decode("ascii")
+        check("tools two-part WiGLE auth",
+              wifi_extras._wigle_credential(two_part), want_auth)
+
+        class SuccessResponse(UploadResponse):
+            def read(self) -> bytes:
+                return b'{"success": true}'
+
+        seen_auth: list[str] = []
+
+        def capture_auth(req, timeout):
+            seen_auth.append(req.headers.get("Authorization", ""))
+            return SuccessResponse()
+
+        saved_urlopen = wifi_extras.urllib.request.urlopen
+        wifi_extras.urllib.request.urlopen = capture_auth
+        try:
+            ok, _msg = wifi_extras._post_upload("wigle", pending, two_part)
+        finally:
+            wifi_extras.urllib.request.urlopen = saved_urlopen
+        check("tools two-part upload accepted", ok, True)
+        check("tools two-part Authorization header", seen_auth[-1], want_auth)
+
         queue = Path(td) / "uploads.jsonl"
         queue.write_text(
             json.dumps({"service": "wigle", "path": str(marked)}) + "\n" +

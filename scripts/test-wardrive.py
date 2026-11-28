@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import io
 import json
@@ -27,7 +28,7 @@ spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.4.0")
+check("version bumped", wd.VERSION, "1.4.1")
 
 work = Path(tempfile.mkdtemp(prefix="darkcard-wardrive-test-"))
 data = work / "wardrive"
@@ -62,6 +63,19 @@ check("device token file owner-only",
       stat.S_IMODE(wd.CONFIG.stat().st_mode), 0o600)
 check("no config temp files left", list(data.glob("config.*.tmp")), [])
 wd.CONFIG.write_text("{}", encoding="utf-8")
+
+# WiGLE issues an API Name and an API Token. They combine into Basic auth, and
+# a saved single combined value still works after an OTA update.
+split = {"wigle_api_name": "api-name", "wigle_api_token": "api-token"}
+want_basic = "Basic " + base64.b64encode(b"api-name:api-token").decode()
+check("two-part WiGLE auth", wd.wigle_credential(split), want_basic)
+check("two-part takes precedence",
+      wd.wigle_credential({**split, "wigle_token": "old:combined"}),
+      want_basic)
+check("partial pair falls back to legacy",
+      wd.wigle_credential({"wigle_api_name": "api-name",
+                           "wigle_token": "legacy:key"}),
+      "Basic " + base64.b64encode(b"legacy:key").decode())
 
 
 def ap(mac: str, ssid: str) -> dict:
@@ -285,6 +299,20 @@ probe.write_text("csv\n", encoding="utf-8")
 wd.urllib.request.urlopen = lambda _req, timeout: Response('{"success": true}')
 check("wigle success", wd.upload_one(probe, "wigle", cfg), "OK")
 check("wigle marker", Path(str(probe) + ".wigle.uploaded").exists(), True)
+
+sent_auth: list[str] = []
+
+
+def capture_auth(req, timeout):
+    sent_auth.append(req.headers.get("Authorization", ""))
+    return Response('{"success": true}')
+
+
+wd.urllib.request.urlopen = capture_auth
+check("two-part upload succeeds",
+      wd.upload_one(probe, "wigle", {**split, "wdgwars_key": "key"}), "OK")
+check("two-part Authorization header", sent_auth[-1], want_basic)
+wd.urllib.request.urlopen = lambda _req, timeout: Response('{"success": true}')
 wd.urllib.request.urlopen = lambda _req, timeout: Response(
     '{"success": false}')
 check("wigle rejection", wd.upload_one(probe, "wigle", cfg), "FAIL REJECTED")
@@ -408,7 +436,8 @@ wd.CONFIG.write_text(json.dumps({"wigle": "user:legacy",
                                  "wdg": "legacy"}), encoding="utf-8")
 check("legacy keys visible", "KEY W:SET D:SET" in
       wd.dashboard_lines(0)[3], True)
-
+wd.CONFIG.write_text(json.dumps(split), encoding="utf-8")
+check("two-part keys visible", "KEY W:SET" in wd.dashboard_lines(0)[3], True)
 
 class SequenceAPI:
     def __init__(self, keys: list[str]) -> None:
@@ -423,6 +452,36 @@ class SequenceAPI:
 
     def read_key(self, *_args) -> str:
         return self.keys.pop(0) if self.keys else "esc"
+
+
+# Device-side key screen edits the two WiGLE values independently and never
+# paints a stored secret back into the text editor.
+saved_enter = wd.enter_text
+wd.CONFIG.write_text("{}", encoding="utf-8")
+entered: list[tuple[str, str]] = []
+
+
+def fake_enter(_api, title: str, current: str = "") -> str:
+    entered.append((title, current))
+    return {"WIGLE API NAME": "name-1", "WIGLE API TOKEN": "token-1",
+            "WDG API KEY": "wdg-1"}[title]
+
+
+wd.enter_text = fake_enter
+key_api = SequenceAPI(["1", "2", "3", "esc"])
+wd.api_keys(key_api)
+check("three separate key editors", [title for title, _ in entered],
+      ["WIGLE API NAME", "WIGLE API TOKEN", "WDG API KEY"])
+check("key editors never prefill secrets", [cur for _, cur in entered],
+      ["", "", ""])
+saved_cfg = json.loads(wd.CONFIG.read_text(encoding="utf-8"))
+check("device saved two-part WiGLE",
+      (saved_cfg["wigle_api_name"], saved_cfg["wigle_api_token"]),
+      ("name-1", "token-1"))
+check("key screen shows both WiGLE fields",
+      "1 WIGLE NAME SET" in key_api.screens[-1] and
+      "2 WIGLE TOKEN SET" in key_api.screens[-1], True)
+wd.enter_text = saved_enter
 
 
 saved_upload = wd.upload
