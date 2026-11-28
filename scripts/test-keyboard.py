@@ -3,6 +3,7 @@
 
 Run with: python3 scripts/test-keyboard.py
 """
+import json
 import struct
 import sys
 import tempfile
@@ -226,6 +227,15 @@ with tempfile.TemporaryDirectory() as td:
     found = storeapps.discover(apps_root, bin_root)
     check("store app discovered", [a["name"] for a in found], ["Compass"])
     check("store app argv", found[0]["argv"], [str(fake)])
+
+# Payload index paths must be relative to each payload directory: install()
+# already creates LOCAL_ROOT/<id>/ before writing the listed files.
+published = json.loads((ROOT / "payloads/index.json").read_text())
+for entry in published["payloads"]:
+    for name, info in entry["files"].items():
+        check(f"{entry['id']} file path relative", name.startswith(entry["id"]), False)
+        check(f"{entry['id']} URL includes id",
+              f"/{entry['id']}/{name}" in info["url"], True)
 
 # Kali terminal capability: full keyboard translation and ANSI rendering.
 check("terminal API", hasattr(payloads.PayloadAPI, "terminal"), True)

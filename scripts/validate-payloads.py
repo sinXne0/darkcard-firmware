@@ -159,9 +159,11 @@ def main() -> int:
         files = {}
         for path in sorted(folder.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
-                relative = path.relative_to(PAYLOAD_DIR).as_posix()
+                # Keys are relative to the payload directory because the
+                # installer creates LOCAL_ROOT/<id>/ before extracting files.
+                relative = path.relative_to(folder).as_posix()
                 files[relative] = {
-                    "url": f"{RAW_BASE}/{relative}",
+                    "url": f"{RAW_BASE}/{folder.name}/{relative}",
                     "sha256": sha256(path),
                 }
         entries.append({
