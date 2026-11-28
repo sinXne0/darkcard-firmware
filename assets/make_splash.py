@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Generate DarkCard's LCD boot splash as a 170x320 RGB565 BITMAPV4HEADER BMP.
 
+When assets/boot.gif is present, its first frame becomes the static fallback
+splash. The animated GIF itself is played by darkcard-boot.service at boot.
 The Cardputer Zero's ST7789 framebuffer is 170x320 in its native orientation
-(even though the user sees 320x170). fb_load blits this BMP before Linux starts.
+(even though the user sees 320x170), so the 320x170 frame is transposed here.
 """
 
 from __future__ import annotations
@@ -11,9 +13,10 @@ import struct
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageSequence
 
 W, H = 170, 320
+BOOT_GIF = Path(__file__).with_name("boot.gif")
 
 MONO_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
 MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
@@ -91,6 +94,20 @@ def render() -> Image.Image:
     return img
 
 
+def render_from_gif(path: Path) -> Image.Image:
+    """Use the first boot-GIF frame as the static fallback splash."""
+    with Image.open(path) as gif:
+        frame = next(ImageSequence.Iterator(gif)).convert("RGBA")
+    canvas = Image.new("RGBA", frame.size, (0, 0, 0, 255))
+    canvas.alpha_composite(frame)
+    image = canvas.convert("RGB")
+    transpose = getattr(Image, "Transpose", Image).TRANSPOSE
+    image = image.transpose(transpose)
+    if image.size != (W, H):
+        image = image.resize((W, H), Image.Resampling.LANCZOS)
+    return image
+
+
 def rgb565(pixel: tuple[int, int, int]) -> bytes:
     r, g, b = pixel
     value = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
@@ -129,8 +146,14 @@ def write_bmp(img: Image.Image, path: Path) -> None:
 def main() -> None:
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "assets/splash.bmp")
     out.parent.mkdir(parents=True, exist_ok=True)
-    write_bmp(render(), out)
-    print(f"wrote {out} ({out.stat().st_size} bytes, {W}x{H} RGB565)")
+    if BOOT_GIF.is_file():
+        image = render_from_gif(BOOT_GIF)
+        source = BOOT_GIF.name
+    else:
+        image = render()
+        source = "generated art"
+    write_bmp(image, out)
+    print(f"wrote {out} from {source} ({out.stat().st_size} bytes, {W}x{H} RGB565)")
 
 
 if __name__ == "__main__":

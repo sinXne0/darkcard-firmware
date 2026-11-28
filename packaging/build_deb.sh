@@ -17,6 +17,8 @@ mkdir -p "$PKG/DEBIAN" "$PKG$SHARE" \
          "$PKG/usr/share/APPLaunch/share/images"
 
 cp "$ROOT/tools/darkcard/"*.py "$PKG$SHARE/"
+install -m644 "$ROOT/assets/boot.gif" "$PKG$SHARE/boot.gif"
+chmod 644 "$PKG$SHARE/boot_animation.py"
 find "$PKG$SHARE" -name '__pycache__' -prune -exec rm -rf {} +
 
 # Generate simple original icons (dark tile + tool glyph) with Pillow.
@@ -104,6 +106,12 @@ exec /usr/bin/python3 /usr/share/APPLaunch/share/darkcard/launcher.py "$@"
 SH
 chmod 755 "$PKG/usr/bin/darkcard-ui"
 
+cat > "$PKG/usr/bin/darkcard-boot" <<'SH'
+#!/bin/sh
+exec /usr/bin/python3 /usr/share/APPLaunch/share/darkcard/boot_animation.py "$@"
+SH
+chmod 755 "$PKG/usr/bin/darkcard-boot"
+
 cat > "$PKG/usr/lib/systemd/user/darkcard-ui.service" <<'UNIT'
 [Unit]
 Description=DarkCard custom UI
@@ -113,8 +121,9 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 WorkingDirectory=/usr/share/APPLaunch/share/darkcard
-ExecStartPre=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/input/by-path/platform-3f804000.i2c-event ] && exit 0; sleep 1; done; exit 0"
+ExecStartPre=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/input/by-path/platform-3f804000.i2c-event ] && exit 0; sleep 1; done; : > /tmp/.darkcard-ui-starting"
 ExecStart=/usr/bin/darkcard-ui
+ExecStopPost=/bin/rm -f /tmp/.darkcard-ui-starting
 Restart=always
 RestartSec=1
 
@@ -122,6 +131,28 @@ RestartSec=1
 WantedBy=default.target
 UNIT
 chmod 644 "$PKG/usr/lib/systemd/user/darkcard-ui.service"
+
+# Animated GIF splash: replaces the vendor's static fb_load splash at boot.
+install -d -m755 "$PKG/etc/systemd/system"
+cat > "$PKG/etc/systemd/system/darkcard-boot.service" <<'UNIT'
+[Unit]
+Description=DarkCard animated LCD boot splash
+DefaultDependencies=no
+After=systemd-udev-trigger.service systemd-udevd.service systemd-modules-load.service
+Before=plymouth-start.service darkcard-ui.service
+ConditionPathExists=/usr/bin/darkcard-boot
+ConditionVirtualization=!container
+IgnoreOnIsolate=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/darkcard-boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
+UNIT
+chmod 644 "$PKG/etc/systemd/system/darkcard-boot.service"
 
 # Installed version marker used by Settings -> OTA UPDATE.
 install -d -m755 "$PKG/etc"
@@ -137,9 +168,31 @@ Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-t
 Section: misc
 Priority: optional
 Description: Original DarkCard field tools for Cardputer Zero
- Keyboard-driven dark 320x170 UI, Wi-Fi and Bluetooth recon, IR tools,
- bus inspection, field utilities, media capture and GitHub OTA updates.
+ Keyboard-driven dark 320x170 UI, animated boot splash, Wi-Fi and Bluetooth
+ recon, IR tools, bus inspection, field utilities, media capture and OTA.
 CTRL
+
+cat > "$PKG/DEBIAN/postinst" <<'SH'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    # The DarkCard GIF player owns the LCD during boot; mask the static splash.
+    systemctl mask fb_load.service >/dev/null 2>&1 || true
+    systemctl enable darkcard-boot.service >/dev/null 2>&1 || true
+fi
+SH
+chmod 755 "$PKG/DEBIAN/postinst"
+
+cat > "$PKG/DEBIAN/postrm" <<'SH'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ]; then
+    systemctl disable darkcard-boot.service >/dev/null 2>&1 || true
+    systemctl unmask fb_load.service >/dev/null 2>&1 || true
+    systemctl enable fb_load.service >/dev/null 2>&1 || true
+fi
+SH
+chmod 755 "$PKG/DEBIAN/postrm"
 
 mkdir -p "$(dirname "$OUT")"
 dpkg-deb --root-owner-group --build "$PKG" "$OUT" >/dev/null

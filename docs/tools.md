@@ -5,6 +5,16 @@ directly to the Cardputer Zero's 320x170 LCD framebuffer and read the 46-key
 TCA8418 keyboard through evdev. They are launched from DarkCard's own custom
 launcher, which replaces the stock APPLaunch grid visually at boot.
 
+## Boot animation
+
+`darkcard-boot.service` plays `assets/boot.gif` (installed as
+`/usr/share/APPLaunch/share/darkcard/boot.gif`) directly to the ST7789
+framebuffer as soon as the panel is available. It masks the vendor static
+`fb_load` splash, loops at least once, and exits when the launcher creates
+`/tmp/.darkcard-ui-starting`. The same GIF's first frame is written to the boot
+partition as the fallback `splash.bmp`, so replacing `assets/boot.gif` and
+installing a new package changes the boot screen without reflashing.
+
 ## Keyboard / navigation
 
 The full 46-key map follows M5's `tca8418_m5stack` device tree and console

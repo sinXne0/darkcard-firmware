@@ -1,9 +1,9 @@
 # DarkCard
 
 Original Kali firmware for the **M5Stack Cardputer Zero** (320x170 LCD, 46-key
-keyboard). It boots DarkCard splash → autologin → a custom dark launcher. No
-stock APPLaunch grid or login prompt. The official cardputer.cc Store stays
-installed and is reachable from a tile.
+keyboard). It boots the DarkCard animated GIF splash → autologin → a custom dark
+launcher. No stock APPLaunch grid or login prompt. The official cardputer.cc
+Store stays installed and is reachable from a tile.
 
 Nothing here is derived from RaspyJack. All DarkCard UI, tools and branding are
 written from scratch.
@@ -49,6 +49,11 @@ partitions and asks for typed confirmation. It erases the card.
 - **Terminal** is a first-class app with its own icon and shortcut `T`.
 - **App Store** downloads new apps; **Apps** launches the ones already installed.
 - Store password, if prompted: `6454`.
+
+The animated boot asset is `assets/boot.gif` (320x170). `darkcard-boot.service`
+plays it on the LCD until the launcher takes over; the vendor static splash is
+masked and only used as a fallback. OTA packages can replace the GIF without
+reflashing.
 
 ## Update over the air (OTA)
 

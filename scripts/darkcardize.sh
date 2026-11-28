@@ -86,12 +86,8 @@ user-session=LXDE
 greeter-session=lightdm-autologin-greeter
 EOF
 
-# Upstream fb_load shows its built-in M5 logo and waits for APPLaunch to exit.
-# We replaced APPLaunch with darkcard-ui, so blit our splash once and exit.
-if [ -f /etc/systemd/system/fb_load.service ]; then
-    sed -i 's|^ExecStart=.*|ExecStart=/usr/sbin/fb_load /boot/firmware/splash.bmp|' \
-        /etc/systemd/system/fb_load.service
-fi
+# The tools package installs darkcard-boot.service (animated GIF) and masks the
+# vendor fb_load splash. The static BMP above remains the fallback splash.
 
 # Our tools plus their runtime dependencies.
 apt-get install -y --no-install-recommends python3-pil python3-numpy

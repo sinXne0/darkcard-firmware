@@ -260,5 +260,20 @@ check("terminal cleared line scrolled", buf.scrollback[-1], "abc")
 check("terminal wrap row 0", "".join(buf.lines[0]).rstrip(), "1234567890")
 check("terminal wrap row 1", "".join(buf.lines[1]).rstrip(), "12")
 
+# Boot animation asset: the user-supplied GIF is packaged and played at boot.
+boot_gif = ROOT / "assets/boot.gif"
+check("boot gif present", boot_gif.is_file(), True)
+from PIL import Image  # noqa: E402
+
+with Image.open(boot_gif) as gif:
+    check("boot gif size", gif.size, (320, 170))
+    check("boot gif animated", getattr(gif, "n_frames", 1) > 1, True)
+boot_source = (ROOT / "tools/darkcard/boot_animation.py").read_text()
+check("boot player reads packaged gif", "boot.gif" in boot_source, True)
+check("boot player waits for launcher", ".darkcard-ui-starting" in boot_source, True)
+build_source = (ROOT / "packaging/build_deb.sh").read_text()
+check("package ships boot gif", "assets/boot.gif" in build_source, True)
+check("package ships boot service", "darkcard-boot.service" in build_source, True)
+
 launcher.time.monotonic = _real_monotonic
 print("all keyboard checks passed")
