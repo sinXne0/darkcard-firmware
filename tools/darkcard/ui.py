@@ -393,6 +393,7 @@ PRIVILEGED = {
     "pinctrl", "arecord", "libcamera-still", "rpicam-still", "ffmpeg",
     "airodump-ng", "aireplay-ng", "airmon-ng", "aircrack-ng", "iwlist",
     "tcpdump", "nmap", "arp-scan", "ethtool", "nc", "ifdown", "ifup",
+    "timedatectl",
 }
 
 

@@ -42,6 +42,18 @@ partitions and asks for typed confirmation. It erases the card.
 
 ### 4. First boot
 
+- On a fresh install the launcher opens a short first-run wizard before the
+  dashboard. `OK` acknowledges authorised use, then it asks for an operator name,
+  a timezone (blank means UTC), an optional 4–8 digit UI PIN, whether to connect
+  to Wi-Fi now or use saved networks, and the OTA channel (stable or beta). The
+  last screen summarises the choices; `OK` finishes and `Esc` steps back. The
+  marker is written to `~/.local/share/darkcard/setup.json` (override with
+  `DARKCARD_DATA`), so it only runs once.
+- If a PIN was chosen, every launcher session — including the virtual web UI —
+  shows a masked PIN prompt before the dashboard. The PIN is stored as a salted
+  PBKDF2 digest, never as plaintext.
+- **Settings → RUN SETUP** replays the wizard when you want to change those
+  choices. The home screen returns as soon as setup finishes.
 - The home screen is a dark Pager-style dashboard with **Events**, **Payloads**,
   **Recon**, **Wired**, **Settings**, **Terminal**, **Apps** and **Store** panels.
 - Navigate panels with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).

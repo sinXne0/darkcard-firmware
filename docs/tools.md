@@ -110,9 +110,12 @@ run a command and `Esc` to return to the launcher. `Fn+Esc` sends a raw ESC to
 programs such as `vi`.
 
 Payloads, Wi‑Fi setup and the Kali terminal work in the virtual session; the
-official **APP STORE** binary and Store apps remain device-only because they
+first-run wizard and optional PIN prompt are mirrored there too. A virtual
+launcher never writes the physical boot-handoff flag or OTA rollback markers.
+The official **APP STORE** binary and Store apps remain device-only because they
 take over the real LCD. The service listens on `0.0.0.0:8080` with **no
-authentication** by design, so only expose it on a network you control.
+authentication** by design, so only expose it on a network you control; if you
+set a UI PIN, the browser session asks for it before showing the dashboard.
 
 ## Wi-Fi tools (authorized networks only)
 
@@ -197,6 +200,31 @@ Four tabs (`H`/`L` to switch):
 
 Output goes to `~/Pictures/darkcard/`.
 
+## First-run setup
+
+A fresh install opens a wizard before the dashboard. It is part of the launcher,
+so the wizard's first frame still triggers the boot GIF handoff and no blocking
+script delays the UI. `OK` moves forward, `Esc` steps back, and the wizard asks
+for:
+
+1. **Authorised-use acknowledgement** — `OK` accepts responsibility for work
+   under the operator's authorised scope.
+2. **Operator name** — free-form text, stored in the setup record.
+3. **Timezone** — a zoneinfo name such as `Europe/Berlin`; blank means `UTC`.
+   It is applied with `sudo -n timedatectl set-timezone`.
+4. **UI PIN** — optional. Choosing *SET PIN* asks twice with masked entry and
+   accepts 4–8 digits. The record keeps only a salted PBKDF2 digest, and every
+   launcher session (LCD or virtual web UI) shows a masked prompt before use.
+5. **Wi-Fi** — skip and rely on saved autoconnect profiles, or explicitly scan
+   and connect. Opening the wizard never scans by itself.
+6. **OTA channel** — stable or beta; saved through `ota.set_channel()`.
+7. **Done** — shows the choices before `OK` writes the completion marker.
+
+State lives in `$DARKCARD_DATA/setup.json` (`~/.local/share/darkcard/setup.json`
+by default) with owner-only permissions. **Settings → RUN SETUP** replays the
+wizard; it reads the existing values first, and returns control to the launcher
+so the wizard or a newly created PIN lock is drawn immediately.
+
 ## Settings
 
 The launcher's **SETTINGS** tile opens:
@@ -213,6 +241,8 @@ The launcher's **SETTINGS** tile opens:
 - **Virtual web UI** — shows the browser address and toggles
   `darkcard-web.service` (`OK` toggle, `1` start, `2` stop, `3`/`R` restart,
   `4` local HTTP self-test and journal).
+- **Run setup** — replays the first-run wizard in place. Existing values are
+  preloaded; completing it with a PIN immediately locks the launcher.
 
 ## Kali Terminal
 

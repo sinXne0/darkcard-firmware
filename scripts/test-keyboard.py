@@ -5,6 +5,7 @@ Run with: python3 scripts/test-keyboard.py
 """
 import importlib.util
 import json
+import os
 import re
 import struct
 import sys
@@ -17,14 +18,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "darkcard"))
 
+# Keep every persistent state write in this test out of the real user's home.
+_SETUP_DATA = tempfile.TemporaryDirectory()
+os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
+
 import apps  # noqa: E402
 import launcher  # noqa: E402
+import onboarding  # noqa: E402
 import ota  # noqa: E402
 import payloads  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
 import webdevice  # noqa: E402
 from ui import KEY_NAMES, Keyboard, PRIVILEGED  # noqa: E402
+
+# Normal host checks assume a configured launcher. The wizard itself is
+# exercised below with a fresh, redirected data directory.
+onboarding.complete({"operator": "host-check", "timezone": "UTC",
+                     "ota_channel": "stable"})
 
 CLOCK = [0.0]
 _real_monotonic = launcher.time.monotonic
@@ -1242,5 +1253,126 @@ check("package repairs home ownership",
 check("package creates Pictures dir",
       "/home/kali/Pictures/darkcard" in build_src, True)
 check("package creates Xauthority", "/home/kali/.Xauthority" in build_src, True)
+
+# First-run onboarding: one-time state, masked PIN, explicit Wi-Fi/OTA choice.
+onboarding_source = Path(onboarding.__file__).read_text()
+check("setup state under data dir", "setup.json" in onboarding_source, True)
+check("setup is a launcher mode", 'if self.mode == "setup":' in launcher_source,
+      True)
+check("setup gates run loop", "self.handle_setup_key(k)" in launcher_source,
+      True)
+check("pin gates run loop", "self.handle_lock_key(k)" in launcher_source, True)
+check("timezone command privileged", "timedatectl" in PRIVILEGED, True)
+check("setup reruns from settings", "RUN SETUP" in launcher.SETTINGS_ITEMS,
+      True)
+check("setup handoff unchanged",
+      launcher_source.index("self.screen.show(self.draw_active())") <
+      launcher_source.index("READY_FLAG.touch(exist_ok=True)"), True)
+check("settings rerun hands back to run loop",
+      "self.start_setup()\n                    return" in launcher_source, True)
+check("virtual sessions skip boot markers",
+      "if first and not self.virtual:" in launcher_source, True)
+check("virtual sessions skip rollback",
+      "if not self.virtual:\n            try:\n                rolled_back = ota.maybe_rollback()"
+      in launcher_source, True)
+
+with tempfile.TemporaryDirectory() as td:
+    os.environ["DARKCARD_DATA"] = td
+    onboarding._data()
+    check("setup starts incomplete", onboarding.is_complete(), False)
+    fresh = launcher.Launcher(screen=ScreenSpy(), keys=FakeKeys([]))
+    check("wizard is initial mode", fresh.mode, "setup")
+
+    def press(name):
+        codes = {"ok": 28, "esc": 1, "bs": 14, "x": 45, "z": 44,
+                 "1": 2, "2": 3, "3": 4, "4": 5,
+                 "o": 24, "p": 25, "u": 16, "t": 20, "c": 46}
+        return (name, 1, codes.get(name, 0))
+
+    events = [press("ok")]                         # acknowledge
+    events += [press(k) for k in "op"] + [press("ok")]  # operator
+    events += [press(k) for k in "utc"] + [press("ok")]  # timezone
+    events += [press("x"), press("ok")]            # SET PIN
+    events += [press(k) for k in "1234"] + [press("ok")]
+    events += [press(k) for k in "1234"] + [press("ok")]
+    events += [press("ok")]                        # skip Wi-Fi scan
+    events += [press("x"), press("ok")]            # beta OTA channel
+    events += [press("ok")]                        # finish
+
+    wizard = launcher.Launcher(screen=ScreenSpy(), keys=FakeKeys(events))
+    frames: list[tuple[str, list[str], str]] = []
+    real_draw_lines = wizard.draw_lines
+    tz_calls: list[list[str]] = []
+    channels: list[str] = []
+    real_run = launcher.run
+    real_set_channel = ota.set_channel
+
+    def spy_lines(title, lines, footer):
+        frames.append((title, list(lines), footer))
+        return real_draw_lines(title, lines, footer)
+
+    def fake_setup_run(command, timeout=15):
+        tz_calls.append(list(command))
+        return ""
+
+    wizard.draw_lines = spy_lines
+    launcher.run = fake_setup_run
+    ota.set_channel = lambda channel: (channels.append(channel), channel)[1]
+    try:
+        for _ in range(80):
+            if wizard.mode != "setup":
+                break
+            wizard.screen.show(wizard.draw_active())
+            key = wizard.read_key(0)
+            if key:
+                wizard.note_key(key)
+                wizard.handle_setup_key(key)
+        else:
+            raise AssertionError("wizard did not reach the dashboard")
+    finally:
+        launcher.run = real_run
+        ota.set_channel = real_set_channel
+
+    state_path = onboarding.path()
+    state = onboarding.load()
+    check("setup state location", state_path, Path(td) / "setup.json")
+    check("setup state private", state_path.stat().st_mode & 0o777, 0o600)
+    check("setup saved once", state["complete"], True)
+    check("setup acknowledgement saved", state["acknowledged"], True)
+    check("operator saved", state["operator"], "op")
+    check("timezone saved", state["timezone"], "UTC")
+    check("timezone applied", tz_calls,
+          [["timedatectl", "set-timezone", "UTC"]])
+    check("wifi choice saved", state["wifi"]["mode"], "saved")
+    check("ota channel chosen", channels, ["beta"])
+    check("ota channel saved", state["ota_channel"], "beta")
+    check("pin stored as digest", onboarding.has_pin(state), True)
+    check("pin verifies", onboarding.check_pin("1234", state), True)
+    check("wrong pin rejected", onboarding.check_pin("0000", state), False)
+    raw_state = state_path.read_text()
+    check("pin not stored plaintext", "1234" not in raw_state, True)
+    check("pin entry masked",
+          any(line.startswith("*") for _title, lines, _footer in frames
+              for line in lines), True)
+    check("pin never echoed",
+          all("1234" not in line for _title, lines, _footer in frames
+              for line in lines), True)
+
+    locked = launcher.Launcher(screen=ScreenSpy(), keys=FakeKeys([]))
+    check("configured pin locks launcher", locked.mode, "lock")
+    for digit in "0000":
+        locked.handle_lock_key(digit)
+    locked.handle_lock_key("ok")
+    check("bad pin rejected", locked.pin_error, "PIN REJECTED")
+    for digit in "1234":
+        locked.handle_lock_key(digit)
+    locked.handle_lock_key("ok")
+    check("pin unlocks launcher", locked.mode, "home")
+    locked.start_setup()
+    check("settings rerun enters wizard", locked.mode, "setup")
+    check("rerun starts at welcome", locked.setup_step, 0)
+
+os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
+onboarding._data()
 
 print("all keyboard checks passed")

@@ -31,6 +31,7 @@ from apps import (  # noqa: E402
     BluetoothRecon, CameraMic, EthernetTools, FieldUtilities, GPIOTools,
     IRToolkit, WifiRecon, WifiTools,
 )
+import onboarding  # noqa: E402
 import ota  # noqa: E402
 import payloads  # noqa: E402
 import storeapps  # noqa: E402
@@ -67,7 +68,7 @@ CASE_ITEMS = [
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "WIFI TOOLS", "SYSTEM INFO",
-    "KEYBOARD TEST", "OTA UPDATE", "VIRTUAL WEB UI", "BACK",
+    "KEYBOARD TEST", "OTA UPDATE", "VIRTUAL WEB UI", "RUN SETUP", "BACK",
 ]
 # Number row plus letters that do not collide with F/X/Z/C navigation.
 SHORTCUTS = {
@@ -121,6 +122,7 @@ class Launcher:
         self.selected = 0
         self.mode = "home"
         self.panel_item = 0
+        self.setting_sel = 0
         self.frame = 0
         self.status = "initialising"
         self.status_at = 0.0
@@ -136,6 +138,245 @@ class Launcher:
         # exactly like APPLaunch's libinput/xkbcommon path does.
         self.last_key = ""
         self.last_key_at = 0.0
+        # First-run setup is part of the launcher, not a blocking pre-script:
+        # the wizard's first screen is a normal frame so the boot GIF handoff
+        # still happens as soon as something is drawn. A configured PIN gates
+        # both the LCD and virtual sessions with the same masked prompt.
+        setup_state = onboarding.load()
+        self.setup_values = self.setup_defaults(setup_state)
+        self.setup_step = 0
+        self.setup_sel = 0
+        self.setup_error = ""
+        self.pin_value = ""
+        self.pin_error = ""
+        if not setup_state.get("complete"):
+            self.mode = "setup"
+        elif onboarding.has_pin(setup_state):
+            self.mode = "lock"
+
+    # -- first-run setup --------------------------------------------------
+    @staticmethod
+    def setup_defaults(state: dict | None = None) -> dict:
+        state = state or {}
+        pin = state.get("pin")
+        wifi = state.get("wifi") if isinstance(state.get("wifi"), dict) else {}
+        return {
+            "operator": str(state.get("operator", "")),
+            "timezone": str(state.get("timezone", "UTC") or "UTC"),
+            "pin": dict(pin) if isinstance(pin, dict) else None,
+            "wifi": {"mode": str(wifi.get("mode", "saved")),
+                     "ssid": str(wifi.get("ssid", ""))},
+            "ota_channel": str(state.get("ota_channel", "stable") or "stable"),
+        }
+
+    def start_setup(self) -> None:
+        """Enter (or re-enter) the wizard from boot or Settings -> RUN SETUP."""
+        self.setup_values = self.setup_defaults(onboarding.load())
+        self.setup_step = 0
+        self.setup_sel = 0
+        self.setup_error = ""
+        self.mode = "setup"
+
+    def apply_timezone(self, zone: str) -> str:
+        """Set the card's timezone through passwordless sudo."""
+        result = run(["timedatectl", "set-timezone", zone], timeout=15)
+        if result.startswith("error:"):
+            raise RuntimeError(result)
+        return result
+
+    def draw_setup(self) -> Image.Image:
+        step = self.setup_step
+        if step == 0:
+            return self.draw_lines("FIRST RUN", [
+                "DARKCARD ZERO // SETUP",
+                "AUTHORISED USE ONLY",
+                "I accept responsibility for",
+                "work under my authorised scope.",
+                "OK ACKNOWLEDGE",
+            ], "OK ACKNOWLEDGE")
+        if step in (1, 2):
+            label = "OPERATOR NAME" if step == 1 else "TIMEZONE"
+            return self.draw_lines("FIRST RUN", [
+                "DARKCARD ZERO // SETUP",
+                label,
+                self.setup_error[:38] or "OK EDIT  ESC BACK",
+            ], "OK EDIT  ESC BACK")
+        if step == 3:
+            title = "SETUP // UI PIN"
+            items = ["NO PIN", "SET PIN"]
+            footer = "FX MOVE OK SELECT ESC BACK"
+        elif step == 4:
+            title = "SETUP // WIFI"
+            items = ["SKIP - SAVED NETWORKS", "SCAN + CONNECT"]
+            footer = "FX MOVE OK SELECT ESC BACK"
+        elif step == 5:
+            title = "SETUP // OTA"
+            items = ["STABLE", "BETA"]
+            footer = "FX MOVE OK SELECT ESC BACK"
+        else:
+            pin = "SET" if onboarding.has_pin(self.setup_values) else "NONE"
+            wifi = self.setup_values.get("wifi") or {}
+            ssid = str(wifi.get("ssid", ""))
+            wifi_text = (f"{wifi.get('mode', 'saved')} {ssid[:12]}").strip()
+            return self.draw_lines("SETUP DONE", [
+                f"OP {self.setup_values.get('operator', '')[:24]}",
+                f"TZ {self.setup_values.get('timezone', 'UTC')[:24]}",
+                f"PIN {pin}  WIFI {wifi_text[:20]}",
+                f"OTA {self.setup_values.get('ota_channel', 'stable')}",
+                "OK FINISH  ESC BACK",
+            ], "OK FINISH  ESC BACK")
+        img = self.draw_menu(title, items, self.setup_sel, footer)
+        if self.setup_error:
+            d = ImageDraw.Draw(img)
+            d.text((8, H - 24), self.setup_error[:42], font=font(8), fill=RED)
+        return img
+
+    def setup_prompt_text(self, step: int) -> None:
+        """Open a text prompt from OK so the first typed key is never lost."""
+        if step == 1:
+            value = self.text_entry("OPERATOR NAME")
+            if value is None:
+                self.setup_step = 0
+                return
+            self.setup_values["operator"] = (value.strip() or "operator")[:32]
+            self.setup_step = 2
+            self.setup_error = ""
+            self.setup_prompt_text(2)
+            return
+        if step == 2:
+            raw = self.text_entry("TIMEZONE (BLANK=UTC)")
+            if raw is None:
+                self.setup_step = 1
+                return
+            zone = onboarding.canonical_timezone(raw or "UTC")
+            if not zone:
+                self.setup_step = 2
+                self.setup_error = "UNKNOWN TIMEZONE"
+                return
+            try:
+                self.apply_timezone(zone)
+            except Exception as exc:
+                self.setup_step = 2
+                self.setup_error = str(exc)[:38] or "TIMEZONE FAILED"
+                return
+            self.setup_values["timezone"] = zone
+            self.setup_step = 3
+            self.setup_sel = 0
+            self.setup_error = ""
+
+    def handle_setup_key(self, key: str) -> None:
+        """Advance the one-time wizard; OK goes forward, Esc goes back."""
+        step = self.setup_step
+        self.setup_error = ""
+        if step == 0:
+            if key in ("ok", "c", "l"):
+                self.setup_prompt_text(1)
+            else:
+                self.setup_error = "OK TO ACKNOWLEDGE"
+            return
+        if step in (1, 2):
+            if key in ("ok", "c", "l"):
+                self.setup_prompt_text(step)
+            elif key in ("esc", "bs", "z"):
+                self.setup_step = step - 1
+            return
+        count = 2
+        idx = menu_index(key, count, self.setup_sel)
+        if idx is not None:
+            self.setup_sel = idx
+            return
+        if key in ("esc", "bs", "z"):
+            self.setup_step = max(0, step - 1)
+            self.setup_sel = 0
+            return
+        if key not in ("ok", "c", "l"):
+            return
+        if step == 3:
+            if self.setup_sel == 0:
+                self.setup_values["pin"] = None
+                self.setup_step = 4
+                self.setup_sel = 0
+                return
+            first = self.text_entry("NEW UI PIN 4-8", mask=True)
+            if first is None:
+                return
+            if not onboarding.valid_pin(first):
+                self.setup_error = "PIN MUST BE 4-8 DIGITS"
+                return
+            again = self.text_entry("CONFIRM UI PIN", mask=True)
+            if again is None:
+                return
+            if first != again:
+                self.setup_error = "PINS DO NOT MATCH"
+                return
+            self.setup_values["pin"] = onboarding.hash_pin(first)
+            self.setup_step = 4
+            self.setup_sel = 0
+            return
+        if step == 4:
+            if self.setup_sel == 0:
+                self.setup_values["wifi"] = {"mode": "saved", "ssid": ""}
+            else:
+                ssid = self.wifi_scan_connect()
+                self.setup_values["wifi"] = {
+                    "mode": "connect" if ssid else "scan",
+                    "ssid": ssid or "",
+                }
+            self.setup_step = 5
+            self.setup_sel = 0
+            return
+        if step == 5:
+            channel = "stable" if self.setup_sel == 0 else "beta"
+            try:
+                ota.set_channel(channel)
+            except Exception as exc:
+                self.setup_error = str(exc)[:38] or "CHANNEL FAILED"
+                return
+            self.setup_values["ota_channel"] = channel
+            self.setup_step = 6
+            self.setup_sel = 0
+            return
+        onboarding.complete(self.setup_values)
+        self.mode = "lock" if onboarding.has_pin(self.setup_values) else "home"
+        self.pin_value = ""
+        self.pin_error = ""
+
+    def draw_lock(self) -> Image.Image:
+        img, d = self.base("UI LOCK")
+        d.text((8, BAR + 12), "UI PIN REQUIRED", font=font(12, bold=True),
+               fill=GREEN)
+        cursor = "_" if (self.frame // 3) % 2 else " "
+        d.text((8, BAR + 36), "*" * len(self.pin_value) + cursor,
+               font=font(14), fill=WHITE)
+        if self.pin_error:
+            d.text((8, BAR + 58), self.pin_error[:38], font=font(9), fill=RED)
+        self.footer(d, "DIGITS PIN  OK UNLOCK  ESC CLEAR")
+        return img
+
+    def handle_lock_key(self, key: str) -> None:
+        """Accept the optional setup PIN without ever echoing it."""
+        if key.isdigit() and len(self.pin_value) < onboarding.PIN_MAX:
+            self.pin_value += key
+            self.pin_error = ""
+            return
+        if key == "bs":
+            self.pin_value = self.pin_value[:-1]
+            self.pin_error = ""
+            return
+        if key == "esc":
+            self.pin_value = ""
+            self.pin_error = ""
+            return
+        if key not in ("ok", "c", "l"):
+            return
+        state = onboarding.load()
+        if onboarding.check_pin(self.pin_value, state):
+            self.mode = "home"
+            self.pin_value = ""
+            self.pin_error = ""
+        else:
+            self.pin_value = ""
+            self.pin_error = "PIN REJECTED"
 
     # -- resource handoff -------------------------------------------------
     def release(self) -> None:
@@ -401,6 +642,10 @@ class Launcher:
                               self.panel_item, "FXZC MOVE  OK OPEN  ESC BACK")
 
     def draw_active(self) -> Image.Image:
+        if self.mode == "setup":
+            return self.draw_setup()
+        if self.mode == "lock":
+            return self.draw_lock()
         if self.mode == "panel":
             return self.draw_panel_menu()
         return self.draw_home()
@@ -749,8 +994,12 @@ class Launcher:
     # -- settings ---------------------------------------------------------
     def draw_settings(self) -> Image.Image:
         img, d = self.base("SETTINGS")
-        for i, item in enumerate(SETTINGS_ITEMS):
-            y = BAR + 10 + i * 17
+        visible = 7
+        start = max(0, min(self.setting_sel - visible + 1,
+                           max(0, len(SETTINGS_ITEMS) - visible)))
+        for offset, item in enumerate(SETTINGS_ITEMS[start:start + visible]):
+            i = start + offset
+            y = BAR + 10 + offset * 17
             if i == self.setting_sel:
                 d.rectangle((5, y - 2, W - 5, y + 14), fill=SELECT)
                 d.rectangle((5, y - 2, W - 5, y + 14), outline=GREEN)
@@ -1116,6 +1365,11 @@ class Launcher:
                     self.show_ota()
                 elif choice == 6:
                     self.show_web_status()
+                elif choice == 7:
+                    # Hand control back to the run loop so the wizard (or the
+                    # PIN lock it may create) actually gets drawn.
+                    self.start_setup()
+                    return
                 else:
                     return
             self.frame += 1
@@ -1203,12 +1457,12 @@ class Launcher:
         self.footer(d, "FX/JK SELECT   OK CONNECT   ESC/Z BACK")
         return img
 
-    def wifi_scan_connect(self) -> None:
+    def wifi_scan_connect(self) -> str | None:
         self.message(["SCANNING WIFI...", "please wait"], seconds=1)
         nets = self.wifi_scan()
         if not nets:
             self.message(["NO NETWORKS FOUND", "try again later"], seconds=3)
-            return
+            return None
         sel = 0
         while True:
             self.screen.show(self.draw_networks(nets, sel))
@@ -1231,7 +1485,7 @@ class Launcher:
                 result = self.connect_wifi(ssid, security, password)
                 self.message([f"CONNECT {ssid[:22]}", result[:80] or "done",
                               "saved / autoconnect on"], seconds=4)
-                return
+                return ssid
             self.frame += 1
 
     def wifi_status(self) -> None:
@@ -1397,6 +1651,12 @@ class Launcher:
                 k = self.read_key(0.15)
                 if k:
                     self.note_key(k)
+                    if self.mode == "setup":
+                        self.handle_setup_key(k)
+                        continue
+                    if self.mode == "lock":
+                        self.handle_lock_key(k)
+                        continue
                     idx = self.shortcut(k)
                     if idx is not None:
                         self.mode = "home"
