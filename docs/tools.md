@@ -72,10 +72,12 @@ the LCD session, but draws into an in-memory screen and reads from a virtual
 key queue, so it never steals the framebuffer or the TCA8418 keypad.
 
 On the card, open **Settings → VIRTUAL WEB UI**. That screen is a switch, not
-just a status page: `OK` toggles the service, `1` starts it, `2` stops it and
-`3`/`R` restarts it. It shows the active address and whether the service is
-`RUNNING`, `STOPPED`, `STARTING` or `STOPPING`. From a computer on the same
-Wi‑Fi / local network, open:
+just a status page: `OK` toggles the service, `1` starts it, `2` stops it,
+`3`/`R` restarts it and `4` runs a local HTTP self-test. It shows the active
+address, whether the service is `RUNNING`, `STOPPED`, `STARTING` or `STOPPING`,
+and whether the page actually answers on port 8080. If the service is active
+but the browser still cannot connect, press `4` to show the last journal lines.
+From a computer on the same Wi‑Fi / local network, open:
 
 ```
 http://<device-ip>:8080
@@ -163,7 +165,8 @@ The launcher's **SETTINGS** tile opens:
 - **Keyboard test** — live echo of every key; shows the last key name, evdev
   code and current Shift/Sym/Fn layer so a full keyboard pass can be checked.
 - **Virtual web UI** — shows the browser address and toggles
-  `darkcard-web.service` (`OK` toggle, `1` start, `2` stop, `3`/`R` restart).
+  `darkcard-web.service` (`OK` toggle, `1` start, `2` stop, `3`/`R` restart,
+  `4` local HTTP self-test and journal).
 
 ## Kali Terminal
 

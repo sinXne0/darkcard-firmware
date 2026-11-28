@@ -594,6 +594,22 @@ class Launcher:
         host = match.group(0).split("/", 1)[0] if match else "device-ip"
         return f"http://{host}:8080"
 
+    def web_http_ok(self) -> bool:
+        """Check the browser server from the card itself."""
+        response = run([
+            "curl", "-fsS", "--max-time", "3",
+            "http://127.0.0.1:8080/api/status",
+        ], timeout=5)
+        return response.replace(" ", "").replace("\n", "").startswith(
+            '{"ok":true')
+
+    def web_logs(self) -> list[str]:
+        """Last few user-unit journal lines, for on-device diagnosis."""
+        raw = run(["journalctl", "--user", "-u", "darkcard-web.service",
+                   "-n", "3", "--no-pager"], timeout=8)
+        lines = [line.strip()[-38:] for line in raw.splitlines() if line.strip()]
+        return lines[-2:] or ["no journal lines"]
+
     def web_service_state(self) -> str:
         """Read the user service state in launcher-friendly words."""
         active = run(["systemctl", "--user", "is-active",
@@ -618,25 +634,38 @@ class Launcher:
             return f"{action.upper()} FAILED {state}"
         if action == "stop" and state != "STOPPED":
             return "STOP FAILED " + state
+        if action in ("start", "restart") and not self.web_http_ok():
+            # systemd reports Type=simple as active before Python binds the
+            # port. Retry once, then make the failure visible instead of
+            # claiming the browser page is ready when it is not.
+            run(["systemctl", "--user", "restart",
+                 "darkcard-web.service"], timeout=10)
+            if not self.web_http_ok():
+                return f"{action.upper()} OK NO HTTP"
         return f"{action.upper()} OK"
 
     def show_web_status(self) -> None:
-        """Settings switch for the virtual Cardputer Zero web service."""
+        """Settings switch plus local HTTP self-test for the web service."""
         run(["systemctl", "--user", "daemon-reload"], timeout=5)
+        state = self.web_service_state()
         result = ""
+        if state == "RUNNING":
+            result = "HTTP OK" if self.web_http_ok() else "HTTP FAIL"
+        detail: list[str] = []
         while True:
             state = self.web_service_state()
             lines = [
                 "VIRTUAL CARDPUTER",
                 self.web_address(),
                 f"WEB SERVICE {state}",
-                "1 START  2 STOP  3 RESTART",
-                "OK TOGGLE",
+                "1 START 2 STOP 3 RESTART",
+                "4 TEST  OK TOGGLE",
             ]
             if result:
                 lines.append(result[:38])
+            lines.extend(detail[:2])
             self.screen.show(self.draw_lines(
-                "VIRTUAL WEB UI", lines, "OK TOGGLE   ESC/Z BACK"))
+                "VIRTUAL WEB UI", lines, "4 TEST  OK TOGGLE  ESC/Z BACK"))
             k = self.read_key(0.15)
             if k:
                 self.note_key(k)
@@ -644,13 +673,20 @@ class Launcher:
                 return
             if k == "1":
                 result = self.web_service_action("start")
+                detail = []
             elif k == "2":
                 result = self.web_service_action("stop")
+                detail = []
             elif k in ("3", "r"):
                 result = self.web_service_action("restart")
+                detail = []
+            elif k == "4":
+                result = "HTTP OK" if self.web_http_ok() else "HTTP FAIL"
+                detail = self.web_logs()
             elif k in ("ok", "c", "l"):
                 result = self.web_service_action(
                     "stop" if state == "RUNNING" else "start")
+                detail = []
             self.frame += 1
 
     def show_settings(self) -> None:

@@ -151,7 +151,7 @@ StartLimitIntervalSec=0
 Type=simple
 WorkingDirectory=/usr/share/APPLaunch/share/darkcard
 Environment=DARKCARD_WEB_PORT=8080
-ExecStart=/usr/bin/darkcard-web
+ExecStart=/usr/bin/darkcard-web --host 0.0.0.0 --port 8080
 Restart=always
 RestartSec=2
 

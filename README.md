@@ -82,8 +82,10 @@ to reconnect each time.
 The device can run a virtual second launcher at `http://<device-ip>:8080`,
 similar in spirit to the WiFi Pineapple's virtual pager. Open
 **Settings → VIRTUAL WEB UI** on the card: `OK` toggles the service, `1` starts
-it, `2` stops it and `3`/`R` restarts it. The screen shows the current address
-and service state. The browser page streams a virtual LCD and sends keypad
+it, `2` stops it, `3`/`R` restarts it and `4` runs a local HTTP self-test. The
+screen shows the current address, service state and whether port 8080 actually
+answers; if the browser cannot connect, press `4` for the last journal lines.
+The browser page streams a virtual LCD and sends keypad
 events into the same launcher code used on the device, so tiles, payloads,
 Wi‑Fi setup and the Kali terminal are available there too. It has an on-screen
 full keypad (SHIFT, SYM, FN, CTRL, ALT and a symbol layer) and also accepts your

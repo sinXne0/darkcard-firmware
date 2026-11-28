@@ -245,28 +245,39 @@ check("web docs", "http://<device-ip>:8080" in
       (ROOT / "README.md").read_text(), True)
 check("web service toggle source",
       "OK TOGGLE" in launcher_source and
-      "def web_service_action" in launcher_source, True)
+      "def web_service_action" in launcher_source and
+      "4 TEST" in launcher_source, True)
+check("web explicit bind", "--host 0.0.0.0 --port 8080" in
+      (ROOT / "packaging/build_deb.sh").read_text(), True)
 
-# The settings screen starts/stops the service on demand.
+# The settings screen starts/stops the service and checks its HTTP endpoint.
 web_run = launcher.run
 web_calls: list[list[str]] = []
-service = {"state": "inactive"}
+service = {"state": "inactive", "http": False}
 
 def fake_web_run(command, timeout=15):
     web_calls.append(command)
+    if command[:1] == ["curl"]:
+        return '{"ok": true, "screen": 1}' if service["http"] else ""
+    if command[:1] == ["journalctl"]:
+        return ""
     if command[:3] == ["systemctl", "--user", "is-active"]:
         return service["state"]
     if command[:2] == ["systemctl", "--user"] and len(command) > 2:
         if command[2] in ("start", "stop", "restart"):
             service["state"] = ("inactive" if command[2] == "stop"
                                 else "active")
+            service["http"] = service["state"] == "active"
     return ""
 
 launcher.run = fake_web_run
 try:
     check("web initial state", web_ui.web_service_state(), "STOPPED")
+    check("web http down", web_ui.web_http_ok(), False)
     check("web start action", web_ui.web_service_action("start"), "START OK")
     check("web running state", web_ui.web_service_state(), "RUNNING")
+    check("web http up", web_ui.web_http_ok(), True)
+    check("web logs fallback", web_ui.web_logs(), ["no journal lines"])
     check("web stop action", web_ui.web_service_action("stop"), "STOP OK")
     check("web stopped state", web_ui.web_service_state(), "STOPPED")
     check("web daemon reload", ["systemctl", "--user", "daemon-reload"]
