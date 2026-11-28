@@ -44,7 +44,9 @@ READY_FLAG = Path("/tmp/.darkcard-ui-starting")
 STATUS_INTERVAL = 8.0
 
 APPS = [
-    ("WIFI", "W", GREEN, "wifi", WifiRecon),
+    # The WIFI tile is a recon/attack section, not an instant scan. Opening it
+    # shows an explicit menu; scanning only happens when the user asks for it.
+    ("WIFI", "W", GREEN, "wifi", WifiTools),
     ("BLUETOOTH", "BT", CYAN, "bluetooth", BluetoothRecon),
     ("IR TOOLKIT", "IR", RED, "ir", IRToolkit),
     ("GPIO / CAP", "IO", AMBER, "io", GPIOTools),

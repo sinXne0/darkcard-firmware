@@ -302,6 +302,17 @@ try:
 finally:
     launcher.run = web_run
 
+# Wi-Fi section: the main tile opens a menu and never auto-scans.
+check("wifi tile opens section menu", launcher.APPS[0][4] is apps.WifiTools,
+      True)
+check("wifi section has recon and attacks",
+      "RECON SCAN" in apps.WifiTools.ITEMS and
+      "CAPTURE HANDSHAKE" in apps.WifiTools.ITEMS and
+      "DEAUTH BURST" in apps.WifiTools.ITEMS, True)
+check("wifi recon is explicit",
+      "WifiRecon(screen=self.screen, keys=self.keys).run()"
+      in Path(apps.__file__).read_text(), True)
+
 # Wi-Fi tools: original menu, passive handshake capture, no injection frames.
 check("wifi tools settings item", "WIFI TOOLS" in launcher.SETTINGS_ITEMS, True)
 check("wifi tools settings action",
@@ -406,6 +417,8 @@ with tempfile.TemporaryDirectory() as td:
         tools = apps.WifiTools(screen=webdevice.WebScreen(),
                                keys=webdevice.WebKeys())
         check("wifi tools menu", tools.view, "menu")
+        check("wifi section does not auto scan",
+              tools.proc is None and tools.networks == [], True)
         tools.on_key("ok")  # adapter status toggle
         tools.selected = 1
         tools.on_key("ok")

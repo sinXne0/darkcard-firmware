@@ -77,7 +77,11 @@ class WifiRecon(App):
             self.networks = []
             self.status = "no Wi-Fi interface (USB adapter?)"
             return
-        iface = ifaces[0]
+        # Passive recon should use the Alfa/USB adapter, not the connected
+        # wlan0 that is carrying the device's own network access.
+        iface = preferred_wifi_adapter()
+        if iface not in ifaces:
+            iface = ifaces[0]
         scan = run(["iw", "dev", iface, "scan"], timeout=18)
         found = []
         cur: dict = {}
@@ -231,12 +235,17 @@ def capture_files() -> list[Path]:
 
 
 class WifiTools(App):
-    """Passive WPA handshake capture for networks you are authorised to test."""
+    """Wi-Fi recon and attack section for authorised networks.
 
-    title = "DARKCARD // WIFI TOOLS"
-    subtitle = "own networks only"
+    Opening this section never scans. Scanning is an explicit menu action so
+    the tile can be used for adapter checks and capture review without
+    putting radios into scan/monitor mode by accident.
+    """
+
+    title = "DARKCARD // WIFI"
+    subtitle = "recon + attacks / authorised only"
     ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "DEAUTH BURST",
-             "CAPTURES", "AUTH NOTE"]
+             "CAPTURES", "AUTH NOTE", "RECON SCAN"]
     SCAN_SECONDS = 10
     CAPTURE_SECONDS = 90
 
@@ -301,6 +310,11 @@ class WifiTools(App):
     def refresh_status(self) -> None:
         info = wifi_info(self.iface)
         self.status = f"{self.iface} {info['mode']} {info['state']}"
+
+    def show_recon(self) -> None:
+        """Explicit passive iw scan; never run on section entry."""
+        WifiRecon(screen=self.screen, keys=self.keys).run()
+        self.refresh_status()
 
     def toggle_monitor(self) -> None:
         if self.proc is not None:
@@ -511,6 +525,8 @@ class WifiTools(App):
                 self.view = "files"
             elif choice == 5:
                 self.view = "auth"
+            elif choice == 6:
+                self.show_recon()
         return True
 
 
