@@ -303,10 +303,13 @@ open). Use them only on networks you own or are authorised to test.
 ## Payloads
 
 The **PAYLOADS** tile on the main menu opens the PR-contributed payload
-manager. It lists published payloads, installs or updates them from GitHub with
-SHA-256 verification, and runs the selected payload. A copy of Kali Terminal is
-also published there as a payload, but the main-menu tile is the direct way in.
-The four wired extraction payloads above are listed here too.
+manager. It lists published payloads by category — **ALL**, **RECON**,
+**WIFI**, **ETH**, **BT**, **TOOLS** and **SHELL**. Press `Tab` for the next
+category and `G` for the previous one; `F/X` move within a category and `OK`,
+`R` or the row number runs the highlighted payload. Published payloads are
+installed or updated from GitHub with SHA-256 verification. A copy of Kali
+Terminal is also published there as a payload, but the main-menu tile is the
+direct way in. The four wired extraction payloads above are listed here too.
 
 ## Official Store
 

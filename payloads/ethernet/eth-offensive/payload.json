@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "author": "DarkCard Project",
   "description": "Wired assessment toolkit on the Cardputer Zero: LAN service map, cleartext watch, ARP map, banner grab, DHCP offer capture and host drift report. Passive by default; every action is explicit.",
-  "entry": "main.py"
+  "entry": "main.py",
+  "category": "ethernet"
 }

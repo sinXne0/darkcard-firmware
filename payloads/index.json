@@ -7,33 +7,17 @@
       "version": "1.0.0",
       "author": "DarkCard Project",
       "description": "ARP man-in-the-middle relay for authorised wired tests: positions the card in-path between a target and the gateway, forwards traffic and captures it for inspection. Explicit start confirmation, runs until Esc, restores forwarding and iptables, and saves evidence.",
+      "category": "ethernet",
+      "path": "ethernet/eth-arp-mitm",
       "entry": "main.py",
       "files": {
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-arp-mitm/main.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-arp-mitm/main.py",
           "sha256": "a68ddf732e9db5837e165628a56fbcd152b09874c409e035c38fd30bd3277c57"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-arp-mitm/payload.json",
-          "sha256": "40895a994d36605007053eb714faaebe57046182c5c094e7cd4e1fb7c4ee99fe"
-        }
-      }
-    },
-    {
-      "id": "eth-defensive",
-      "name": "Eth Defensive",
-      "version": "1.0.0",
-      "author": "DarkCard Project",
-      "description": "Wired blue-team toolkit on the Cardputer Zero: rogue DHCP watch, ARP watch, cleartext hygiene, risky service audit, NIC error counters and packet-loss baseline. All checks are passive or read-only.",
-      "entry": "main.py",
-      "files": {
-        "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-defensive/main.py",
-          "sha256": "600985508e666663054ac6799b58e86d7290ff8f1a445dca6dd949d5362073cb"
-        },
-        "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-defensive/payload.json",
-          "sha256": "454dfd69cde0726427aac7be46c32b5d52dae31122b38e9bc97a6caedffd2bb0"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-arp-mitm/payload.json",
+          "sha256": "e39d4392597f28c783c2933004d3bc03d20ce07ad760a1ffc520755a2ce6325f"
         }
       }
     },
@@ -43,15 +27,17 @@
       "version": "1.0.0",
       "author": "DarkCard Project",
       "description": "Responder-style NetNTLM capture over a wired segment: LLMNR, NBT-NS and MDNS poisoning with optional WPAD forced authentication. Explicit start confirmation, runs until Esc, restores state and saves evidence to the active case.",
+      "category": "ethernet",
+      "path": "ethernet/eth-ntlm-capture",
       "entry": "main.py",
       "files": {
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-ntlm-capture/main.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-ntlm-capture/main.py",
           "sha256": "ebec03788d15083c172a799aa47cf728a782a1059a74355c79193954db94bc8b"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-ntlm-capture/payload.json",
-          "sha256": "e54645bc5b289883974e3003bf1d3a6c653c9d75e1caecada1406f0361d97954"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-ntlm-capture/payload.json",
+          "sha256": "72d084ca2bf821f9da45c50c05995c64e76a4010d436490a3ce92140526f3491"
         }
       }
     },
@@ -61,15 +47,17 @@
       "version": "1.0.0",
       "author": "DarkCard Project",
       "description": "Wired assessment toolkit on the Cardputer Zero: LAN service map, cleartext watch, ARP map, banner grab, DHCP offer capture and host drift report. Passive by default; every action is explicit.",
+      "category": "ethernet",
+      "path": "ethernet/eth-offensive",
       "entry": "main.py",
       "files": {
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-offensive/main.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-offensive/main.py",
           "sha256": "946a660c7013cdea5dfa547ec87eb14cee306d3b19f3c60caa621162f6aea44b"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-offensive/payload.json",
-          "sha256": "60d1f6b15a53c135c7e42d128d1a57e19ff4030533f43c34bce648480fc8b515"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-offensive/payload.json",
+          "sha256": "cd6596c6e0789772a55909902ef3cca3604e757162174e1f6de3b324f8dd1911"
         }
       }
     },
@@ -79,15 +67,17 @@
       "version": "1.0.0",
       "author": "DarkCard Project",
       "description": "Passive wired capture with tshark extraction of cleartext HTTP/FTP credentials, DNS queries, NTLMSSP material and exported HTTP objects. Explicit start confirmation, runs until Esc, and saves every extract to the active case.",
+      "category": "ethernet",
+      "path": "ethernet/eth-pcap-extract",
       "entry": "main.py",
       "files": {
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-pcap-extract/main.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-pcap-extract/main.py",
           "sha256": "854b96e9c788746eaa1e16493b5c2f6d31f48e16d676dab08295fd035c092169"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-pcap-extract/payload.json",
-          "sha256": "d64c48c899943ccd7c44e1fc689e96270ce3834d2b5151bb9ce89d7275f7df9c"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-pcap-extract/payload.json",
+          "sha256": "6764f4acceab945d12fba76ecc07090676df701c00128a9a6bb8ee0ce26fc0f6"
         }
       }
     },
@@ -97,37 +87,41 @@
       "version": "1.0.0",
       "author": "DarkCard Project",
       "description": "Rogue DHCP and DNS portal over a wired segment with a local credential-capture web server. Explicit start confirmation, runs until Esc, restores DHCP and saves every submitted credential to the active case.",
+      "category": "ethernet",
+      "path": "ethernet/eth-rogue-dhcp",
       "entry": "main.py",
       "files": {
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/main.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-rogue-dhcp/main.py",
           "sha256": "d3d96830c2c0cd75836180d12f602e6ba941aa9c2d358f96a541f7cbfd156cc6"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/payload.json",
-          "sha256": "cc30b14854df924e562563e78b58d8d659df8b452c26755f73352610d1013fb3"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-rogue-dhcp/payload.json",
+          "sha256": "9a7ec5ea8dc8135fbb73d688005e54f1262b4cbf2ed47e2c0e98a54bcfaff397"
         },
         "portal.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/portal.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/ethernet/eth-rogue-dhcp/portal.py",
           "sha256": "fb2b3cb9e656b929dce9ea7a9fdd6992c15c252d08c453c9a3a7807e49d39782"
         }
       }
     },
     {
-      "id": "example-info",
-      "name": "Example Info",
+      "id": "eth-defensive",
+      "name": "Eth Defensive",
       "version": "1.0.0",
       "author": "DarkCard Project",
-      "description": "Minimal reference payload: shows device and firmware details.",
+      "description": "Wired blue-team toolkit on the Cardputer Zero: rogue DHCP watch, ARP watch, cleartext hygiene, risky service audit, NIC error counters and packet-loss baseline. All checks are passive or read-only.",
+      "category": "recon",
+      "path": "recon/eth-defensive",
       "entry": "main.py",
       "files": {
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/example-info/main.py",
-          "sha256": "83548fdbb6878cb516a57e324827e75710b6c7a6485a9ac7c54be0a25f517723"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/recon/eth-defensive/main.py",
+          "sha256": "600985508e666663054ac6799b58e86d7290ff8f1a445dca6dd949d5362073cb"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/example-info/payload.json",
-          "sha256": "3fc2e7f23696898996939cc32276b8c9b5830270a885cbb1074c5d545f54b42d"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/recon/eth-defensive/payload.json",
+          "sha256": "71d983be4ef9642c8a91e8bfb311e7137da7cd3452966b650806f836c00de26e"
         }
       }
     },
@@ -137,15 +131,37 @@
       "version": "1.0.0",
       "author": "DarkCard Project",
       "description": "Full-screen Kali bash shell with the complete 46-key keyboard.",
+      "category": "terminal",
+      "path": "terminal/kali-terminal",
       "entry": "main.py",
       "files": {
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/kali-terminal/main.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/terminal/kali-terminal/main.py",
           "sha256": "5c6293ce0e21c614d18e5ecdbd8fb810a59594b57b5edd068ad8ed894e9c0e8d"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/kali-terminal/payload.json",
-          "sha256": "b2c317936d3c8e516fa5b932490133cdbace7099bc95ceecf7a209fa67e5bfba"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/terminal/kali-terminal/payload.json",
+          "sha256": "63a8ae1616c5f1d3aea1fda315bb36c3cac6e9537cb7a587c03c8cd0aab78ff5"
+        }
+      }
+    },
+    {
+      "id": "example-info",
+      "name": "Example Info",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Minimal reference payload: shows device and firmware details.",
+      "category": "utility",
+      "path": "utility/example-info",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/utility/example-info/main.py",
+          "sha256": "83548fdbb6878cb516a57e324827e75710b6c7a6485a9ac7c54be0a25f517723"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/utility/example-info/payload.json",
+          "sha256": "19420d285d5b07d3b50c3562d5316ffb645e0daf96cff70797b36171a3570488"
         }
       }
     },
@@ -155,19 +171,21 @@
       "version": "1.1.0",
       "author": "DarkCard Project",
       "description": "GPS-tagged Wi-Fi wardriver for the GNSS cap and Alfa AWUS036ACS: live GPS/adapter indicators, monitor-mode adapter test, airodump capture, WiGLE 1.6 CSV, WiGLE and WDGoWars upload, on-device API key entry.",
+      "category": "wireless",
+      "path": "wireless/wardrive",
       "entry": "main.py",
       "files": {
         "README.md": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wardrive/README.md",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/README.md",
           "sha256": "129716b7e17dfdab0ee1042ae7f39fbbb0e791c017ac5933f0925fabf2596a2b"
         },
         "main.py": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wardrive/main.py",
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/main.py",
           "sha256": "c2a52d6b6b1801151743f4a1a2bc007a42889d25c23d72102d4befb69eaab84b"
         },
         "payload.json": {
-          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wardrive/payload.json",
-          "sha256": "78d734ec32232edad856b72dce85c6f416250996340b5fe89585cdb4fc9aaab9"
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/payload.json",
+          "sha256": "a756ae04df861f384bc4e8a8afe848e62734a7bc07fd26fe60d0c05b832d2df7"
         }
       }
     }

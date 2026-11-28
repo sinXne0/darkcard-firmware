@@ -854,22 +854,30 @@ class Launcher:
             self.message([f"PAYLOAD ERROR {name[:18]}", str(exc)[:38]], seconds=5)
 
     def show_payloads(self) -> None:
-        """Browse and run PR-contributed payloads from GitHub."""
+        """Browse payloads by category and run them from GitHub or local copy."""
         try:
             entries = payloads.fetch_index().get("payloads", [])
         except Exception as exc:
             debug(f"payload index unavailable: {exc}")
             entries = payloads.discover()
         sel = 0
-        visible = 5
+        visible = 4
         query = ""
         favorites_only = False
+        categories = [key for key, _label in payloads.CATEGORIES]
+        cat_index = 0
 
         while True:
-            shown = payloads.filter_entries(entries, query, favorites_only)
-            lines = [f"PAYLOADS // {len(shown)}"
+            category = categories[cat_index]
+            label = payloads.category_label(category)
+            shown = payloads.filter_entries(entries, query, favorites_only,
+                                            category)
+            if sel >= len(shown):
+                sel = max(0, len(shown) - 1)
+            lines = [f"PAYLOADS/{label} {len(shown)}"
                      + ("/FAV" if favorites_only else "")
-                     + (f" '{query[:10]}'" if query else "")]
+                     + (f" '{query[:8]}'" if query else ""),
+                     f"CAT {label}  TAB/G CHANGE  / FIND"]
             if shown:
                 start = max(0, min(sel - visible + 1, len(shown) - visible))
                 for offset in range(min(visible, len(shown) - start)):
@@ -887,12 +895,12 @@ class Launcher:
                     star = "*" if payloads.is_favorite(pid) else ""
                     marker = ">" if i == sel else " "
                     lines.append(f"{marker}{i + 1} {name[:14]:14} {state}{star}")
-                lines.append("OK/R/# RUN  F FAV  / SEARCH")
+                lines.append("OK/R/# RUN  F FAV  U INSTALL")
             else:
-                lines.append("none published / offline")
+                lines.append("none in this category")
             self.screen.show(self.draw_lines(
-                "PAYLOADS", lines,
-                "FX MOVE OK/R/# RUN U INSTALL F FAV / FIND ESC BACK"))
+                "PAYLOADS", lines[:8],
+                "FX MOVE OK RUN TAB/G CAT / FIND U GET ESC BACK"))
 
             k = self.read_key(0.15)
             if k in ("esc", "bs", "z"):
@@ -901,6 +909,14 @@ class Launcher:
                     sel = 0
                     continue
                 return
+            if k == "tab":
+                cat_index = (cat_index + 1) % len(categories)
+                sel = 0
+                continue
+            if k == "g":
+                cat_index = (cat_index - 1) % len(categories)
+                sel = 0
+                continue
             if not entries:
                 continue
             if k == "f":

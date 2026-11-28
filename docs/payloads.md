@@ -6,13 +6,16 @@ system that ships firmware fixes.
 
 ## Add a payload
 
-Create a directory under `payloads/`:
+Create a directory inside one of the category folders under `payloads/`:
 
 ```text
-payloads/my-payload/
+payloads/<category>/my-payload/
 ├── payload.json
 └── main.py
 ```
+
+The categories are `recon`, `wireless`, `ethernet`, `bluetooth`, `utility` and
+`terminal`. Put the payload in the folder that matches its `category` field.
 
 `payload.json`:
 
@@ -23,13 +26,20 @@ payloads/my-payload/
   "version": "1.0.0",
   "author": "your-handle",
   "description": "One-line description",
+  "category": "recon",
   "entry": "main.py"
 }
 ```
 
-- `id` must match the directory name.
+- `id` must match the payload directory name.
+- `category` must be one of the folders above.
 - `version` must be `MAJOR.MINOR.PATCH`.
 - Bump the version in every PR that changes a payload.
+
+The generated index records both `category` and the source `path`, but devices
+still install payloads flat as `~/.local/share/darkcard/payloads/<id>/`. Moving
+a payload between category folders therefore does not change its installed id
+or break checksums.
 
 `main.py` must define `TITLE` and `run(api)`:
 
@@ -54,10 +64,12 @@ The `api` object provides:
 ## Run payloads on the device
 
 Open **PAYLOADS** from the main menu. The `>` marker shows the selected row;
-`F`/`X` move the selection. Press `OK`, `R`, or the row's number key to run that
-payload directly — if it is missing or outdated, the launcher installs it first
-over Wi‑Fi and verifies its SHA‑256 checksum. `U` installs/updates the selected
-payload without running it. `Esc` returns to the main menu.
+`F`/`X` move the selection. `Tab` cycles through ALL, RECON, WIFI, ETH, BT,
+TOOLS and SHELL; `G` steps back. Press `OK`, `R`, or the row's number key to run
+that payload directly — if it is missing or outdated, the launcher installs it
+first over Wi‑Fi and verifies its SHA‑256 checksum. `U` installs/updates the
+selected payload without running it. `F` toggles a favourite and `V` shows only
+favourites; `/` filters by text. `Esc` returns to the main menu.
 
 If GitHub is unreachable, the launcher falls back to payloads already installed
 on the device, so local payloads stay runnable offline.

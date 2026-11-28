@@ -22,6 +22,7 @@ RAW_BASE = (
     "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads"
 )
 REQUIRED = ("id", "name", "version", "author", "description", "entry")
+CATEGORIES = ("recon", "wireless", "ethernet", "bluetooth", "utility", "terminal")
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 FORBIDDEN_CALLS = {"eval", "exec", "__import__", "compile"}
 FORBIDDEN_MODULES = {"subprocess", "pty", "ctypes"}
@@ -131,11 +132,13 @@ def main() -> int:
         raise SystemExit("payloads/ directory missing")
 
     entries = []
-    for folder in sorted(p for p in PAYLOAD_DIR.iterdir()
-                         if p.is_dir() and not p.name.startswith(".")):
-        manifest_path = folder / "payload.json"
-        if not manifest_path.exists():
-            raise SystemExit(f"{folder.name}: missing payload.json")
+    manifests = sorted(
+        (path for path in PAYLOAD_DIR.rglob("payload.json")
+         if "__pycache__" not in path.parts and not path.name.startswith(".")),
+        key=lambda path: path.relative_to(PAYLOAD_DIR).as_posix(),
+    )
+    for manifest_path in manifests:
+        folder = manifest_path.parent
         manifest = json.loads(manifest_path.read_text())
         for field in REQUIRED:
             if field not in manifest:
@@ -144,6 +147,10 @@ def main() -> int:
             raise SystemExit(f"{folder.name}: id must match directory name")
         if not SEMVER.match(str(manifest["version"])):
             raise SystemExit(f"{folder.name}: version must be X.Y.Z")
+        source_path = folder.relative_to(PAYLOAD_DIR).as_posix()
+        category = str(manifest.get("category", folder.parent.name))
+        if category not in CATEGORIES:
+            raise SystemExit(f"{folder.name}: invalid category {category}")
         entry_path = folder / manifest["entry"]
         if not entry_path.is_file():
             raise SystemExit(f"{folder.name}: entry {manifest['entry']} missing")
@@ -159,11 +166,11 @@ def main() -> int:
         files = {}
         for path in sorted(folder.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
-                # Keys are relative to the payload directory because the
-                # installer creates LOCAL_ROOT/<id>/ before extracting files.
+                # Keys stay relative to the payload directory: install()
+                # creates LOCAL_ROOT/<id>/ before extracting the files.
                 relative = path.relative_to(folder).as_posix()
                 files[relative] = {
-                    "url": f"{RAW_BASE}/{folder.name}/{relative}",
+                    "url": f"{RAW_BASE}/{source_path}/{relative}",
                     "sha256": sha256(path),
                 }
         entries.append({
@@ -172,10 +179,12 @@ def main() -> int:
             "version": manifest["version"],
             "author": manifest["author"],
             "description": manifest["description"],
+            "category": category,
+            "path": source_path,
             "entry": manifest["entry"],
             "files": files,
         })
-        print(f"ok  {manifest['id']} {manifest['version']}")
+        print(f"ok  {manifest['id']} {category} {manifest['version']}")
 
     index = {"schema": 1, "payloads": entries}
     if args.write_index:

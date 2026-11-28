@@ -896,7 +896,10 @@ with tempfile.TemporaryDirectory() as td:
     payload_data.mkdir(parents=True)
 
     def load_eth_payload(payload_id):
-        path = ROOT / "payloads" / payload_id / "main.py"
+        matches = sorted((ROOT / "payloads").glob(f"*/{payload_id}/main.py"))
+        if not matches:
+            raise FileNotFoundError(payload_id)
+        path = matches[0]
         spec = importlib.util.spec_from_file_location(
             f"check_{payload_id.replace('-', '_')}", path)
         module = importlib.util.module_from_spec(spec)
@@ -1007,10 +1010,14 @@ with tempfile.TemporaryDirectory() as td:
 # already creates LOCAL_ROOT/<id>/ before writing the listed files.
 published = json.loads((ROOT / "payloads/index.json").read_text())
 for entry in published["payloads"]:
+    source_path = entry.get("path", entry["id"])
+    check(f"{entry['id']} has category",
+          entry.get("category") in ("recon", "wireless", "ethernet",
+                                    "bluetooth", "utility", "terminal"), True)
     for name, info in entry["files"].items():
         check(f"{entry['id']} file path relative", name.startswith(entry["id"]), False)
-        check(f"{entry['id']} URL includes id",
-              f"/{entry['id']}/{name}" in info["url"], True)
+        check(f"{entry['id']} URL includes source path",
+              f"/{source_path}/{name}" in info["url"], True)
 
 # Payload menu: visible selection, direct run keys, and auto-install on run.
 class FakePayloadModule:
@@ -1022,9 +1029,12 @@ class FakePayloadModule:
 
 
 fake_payloads = [
-    {"id": "example-info", "name": "Example Info", "version": "1.0.0"},
-    {"id": "kali-terminal", "name": "Kali Terminal", "version": "1.0.0"},
-    {"id": "wardrive", "name": "Wardrive", "version": "1.0.0"},
+    {"id": "example-info", "name": "Example Info", "version": "1.0.0",
+     "category": "utility"},
+    {"id": "kali-terminal", "name": "Kali Terminal", "version": "1.0.0",
+     "category": "terminal"},
+    {"id": "wardrive", "name": "Wardrive", "version": "1.0.0",
+     "category": "wireless"},
 ]
 ran_payloads: list[str] = []
 installed_payloads: list[str] = []
@@ -1061,6 +1071,16 @@ try:
     check("payload number runs choice", ran_payloads, ["wardrive"])
     check("payload run auto-installs", installed_payloads,
           ["kali-terminal", "wardrive"])
+    ran_payloads.clear()
+    frames = payload_menu([("tab", 1, 2), ("tab", 1, 2), ("ok", 1, 28)])
+    check("payload category filter", any(
+        "PAYLOADS/WIFI 1" in line
+        for _title, lines, _footer in frames for line in lines), True)
+    check("payload category run", ran_payloads, ["wardrive"])
+    frames = payload_menu([("tab", 1, 2)])
+    check("empty payload category shown", any(
+        "PAYLOADS/RECON 0" in line
+        for _title, lines, _footer in frames for line in lines), True)
     check("payload menu source marker",
           'marker = ">" if i == sel else " "' in launcher_source, True)
     check("payload run verifies install",
@@ -1071,7 +1091,7 @@ finally:
      payloads.load_module) = originals
 
 # Wardrive payload: monitor capture, GNSS, WiGLE-format export and both uploads.
-wardrive = ROOT / "payloads/wardrive"
+wardrive = ROOT / "payloads/wireless/wardrive"
 wardrive_src = (wardrive / "main.py").read_text()
 check("wardrive published",
       any(e["id"] == "wardrive" for e in published["payloads"]), True)

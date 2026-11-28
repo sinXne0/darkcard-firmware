@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "author": "DarkCard Project",
   "description": "Full-screen Kali bash shell with the complete 46-key keyboard.",
-  "entry": "main.py"
+  "entry": "main.py",
+  "category": "terminal"
 }

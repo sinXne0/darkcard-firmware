@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "author": "DarkCard Project",
   "description": "Rogue DHCP and DNS portal over a wired segment with a local credential-capture web server. Explicit start confirmation, runs until Esc, restores DHCP and saves every submitted credential to the active case.",
-  "entry": "main.py"
+  "entry": "main.py",
+  "category": "ethernet"
 }

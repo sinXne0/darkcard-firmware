@@ -34,6 +34,15 @@ DATA = (Path(os.environ.get(
 TIMEOUT = 20
 RECENT_LIMIT = 20
 
+# Categories shown in the PAYLOADS tile. Payloads live in matching folders in
+# the repository, but are installed flat as LOCAL_ROOT/<id>/ so existing ids and
+# checksums stay stable across a folder reorganise.
+CATEGORIES = (
+    ("all", "ALL"), ("recon", "RECON"), ("wireless", "WIFI"),
+    ("ethernet", "ETH"), ("bluetooth", "BT"), ("utility", "TOOLS"),
+    ("terminal", "SHELL"),
+)
+
 # Tools a payload may shell out to. Names are reported only when the payload
 # source mentions them and shutil.which() cannot find them on the device.
 KNOWN_TOOLS = (
@@ -243,14 +252,25 @@ def recent() -> list[str]:
     return list(recent_ids)
 
 
+def category_label(category: str) -> str:
+    """Return the short LCD label for a category id."""
+    for key, label in CATEGORIES:
+        if key == category:
+            return label
+    return str(category).upper()[:4]
+
+
 def filter_entries(entries, query: str = "",
-                   favorites_only: bool = False) -> list[dict]:
-    """Filter index entries by free text and/or favourite state."""
+                   favorites_only: bool = False,
+                   category: str = "all") -> list[dict]:
+    """Filter index entries by category, free text and/or favourite state."""
     needle = str(query).strip().lower()
     favorites = set(_read_state().get("favorites") or []) if favorites_only else set()
     result: list[dict] = []
     for entry in entries or []:
         if not isinstance(entry, dict):
+            continue
+        if category != "all" and str(entry.get("category", "utility")) != category:
             continue
         if favorites_only and str(entry.get("id", "")) not in favorites:
             continue

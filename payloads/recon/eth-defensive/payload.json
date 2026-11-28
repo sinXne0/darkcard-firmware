@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "author": "DarkCard Project",
   "description": "Wired blue-team toolkit on the Cardputer Zero: rogue DHCP watch, ARP watch, cleartext hygiene, risky service audit, NIC error counters and packet-loss baseline. All checks are passive or read-only.",
-  "entry": "main.py"
+  "entry": "main.py",
+  "category": "recon"
 }

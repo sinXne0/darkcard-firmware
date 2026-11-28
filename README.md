@@ -163,7 +163,9 @@ on-device API-key entry. The **Ethernet** tile also launches four separate
 authorised wired extraction payloads — **NTLM Capture**, **PCAP Extract**,
 **Rogue Portal** and **ARP Relay** — each with explicit start confirmation,
 `Esc` to stop, network-state restoration and evidence saved to the active case.
-See [`docs/payloads.md`](docs/payloads.md) for details.
+The **Payloads** tile is organised into **Recon**, **Wireless**, **Ethernet**,
+**Bluetooth**, **Tools** and **Shell** categories; press `Tab`/`G` to change
+category. See [`docs/payloads.md`](docs/payloads.md) for details.
 
 ## Submit a change by pull request
 

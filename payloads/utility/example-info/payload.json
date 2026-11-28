@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "author": "DarkCard Project",
   "description": "Minimal reference payload: shows device and firmware details.",
-  "entry": "main.py"
+  "entry": "main.py",
+  "category": "utility"
 }

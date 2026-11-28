@@ -4,5 +4,6 @@
   "version": "1.0.0",
   "author": "DarkCard Project",
   "description": "Responder-style NetNTLM capture over a wired segment: LLMNR, NBT-NS and MDNS poisoning with optional WPAD forced authentication. Explicit start confirmation, runs until Esc, restores state and saves evidence to the active case.",
-  "entry": "main.py"
+  "entry": "main.py",
+  "category": "ethernet"
 }
