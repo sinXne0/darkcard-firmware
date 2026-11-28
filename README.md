@@ -49,6 +49,9 @@ partitions and asks for typed confirmation. It erases the card.
 - **Terminal** is a first-class app with its own icon and shortcut `T`.
 - **App Store** downloads new apps; **Apps** launches the ones already installed.
 - Store password, if prompted: `6454`.
+- Opening **APP STORE** refreshes apt package indexes when they are missing or
+  older than 12 hours. Keep Wi‑Fi connected for the first download; this is what
+  lets the official Store install dependencies that are not preinstalled.
 
 The animated boot asset is `assets/boot.gif` (320x170). `darkcard-boot.service`
 plays it on the LCD until the launcher takes over; the vendor static splash is

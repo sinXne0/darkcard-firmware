@@ -180,6 +180,15 @@ check("apps main tile", any(a[3] == "apps" for a in launcher.APPS), True)
 check("apps shortcut", launcher.SHORTCUTS.get("a"), 8)
 check("store main tile", any(a[3] == "store" for a in launcher.APPS), True)
 check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
+launcher_source = Path(launcher.__file__).read_text()
+check("store refreshes apt indexes",
+      "def ensure_apt_lists" in launcher_source and
+      "if key == \"store\":" in launcher_source and
+      "self.ensure_apt_lists()" in launcher_source, True)
+check("apt update skips Contents indexes",
+      "Contents-deb::DefaultEnabled=false" in launcher_source, True)
+check("apt update is non-interactive",
+      "\"sudo\", \"-n\", \"/usr/bin/apt-get\"" in launcher_source, True)
 check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True)
 check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
 check("terminal icon glyph", [a[1] for a in launcher.APPS

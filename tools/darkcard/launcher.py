@@ -64,6 +64,16 @@ SHORTCUTS = {
     "a": 8, "p": 9, "u": 10, "g": 11,
 }
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
+# The official Store delegates dependency resolution to apt-get. The shipped
+# image has no package indexes, so a fresh install would fail with
+# "E: Unable to satisfy dependencies" before apt ever sees the network.
+APT_PACKAGES = Path("/var/lib/apt/lists")
+APT_LIST_MAX_AGE = 12 * 3600
+APT_UPDATE = [
+    "sudo", "-n", "/usr/bin/apt-get",
+    "-o", "Acquire::IndexTargets::deb::Contents-deb::DefaultEnabled=false",
+    "-o", "Acquire::Languages=none", "update", "-qq",
+]
 
 
 class Launcher:
@@ -144,6 +154,36 @@ class Launcher:
                 run(["nmcli", "connection", "up", parts[0]], timeout=25)
                 return True
         return False
+
+    # -- App Store prerequisites ------------------------------------------
+    @staticmethod
+    def apt_lists_fresh() -> bool:
+        packages = [p for p in APT_PACKAGES.glob("*_Packages") if p.is_file()]
+        if len(packages) < 4:  # main, contrib, non-free, non-free-firmware
+            return False
+        return time.time() - min(p.stat().st_mtime for p in packages) < APT_LIST_MAX_AGE
+
+    def ensure_apt_lists(self) -> None:
+        """Give the official Store the package indexes it needs for deps."""
+        if self.apt_lists_fresh():
+            return
+        self.screen.show(self.draw_lines(
+            "APP STORE",
+            ["refreshing package", "indexes - please wait", "up to 2 minutes"],
+            "DO NOT POWER OFF",
+        ))
+        try:
+            subprocess.run(APT_UPDATE, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if not self.apt_lists_fresh():
+            self.screen.show(self.draw_lines(
+                "APP STORE",
+                ["index refresh failed", "check wifi and retry"],
+                "OK/ESC: continue",
+            ))
+            time.sleep(1.5)
 
     # -- low-level drawing ------------------------------------------------
     def base(self, title: str) -> tuple[Image.Image, ImageDraw.ImageDraw]:
@@ -695,6 +735,8 @@ class Launcher:
         if key == "update":
             self.show_ota()
             return
+        if key == "store":
+            self.ensure_apt_lists()
         self.release()
         try:
             if cls is not None:
