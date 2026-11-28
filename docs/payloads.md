@@ -51,6 +51,17 @@ The `api` object provides:
 - `api.log(text)` — append to `/home/kali/darkcard-ui.log`
 - `api.terminal()` — hand the LCD/keyboard to a real Kali bash shell
 
+## Run payloads on the device
+
+Open **PAYLOADS** from the main menu. The `>` marker shows the selected row;
+`F`/`X` move the selection. Press `OK`, `R`, or the row's number key to run that
+payload directly — if it is missing or outdated, the launcher installs it first
+over Wi‑Fi and verifies its SHA‑256 checksum. `U` installs/updates the selected
+payload without running it. `Esc` returns to the main menu.
+
+If GitHub is unreachable, the launcher falls back to payloads already installed
+on the device, so local payloads stay runnable offline.
+
 ## Bundled payload: Kali Terminal
 
 `payloads/kali-terminal/` is the first published payload. Its entire `main.py`

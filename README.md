@@ -79,14 +79,14 @@ The **Terminal** tile opens a real interactive Kali `bash` shell on the LCD. It
 uses the full 46-key keyboard, scrolls output and returns to the main menu on
 `Esc`. Plain `Esc` exits; `Fn+Esc` sends a raw ESC to programs such as `vi`.
 
-The **Payloads** tile on the main menu lists community payloads,
-installs/updates them and can run them. Payload files are also SHA-256
-verified. Published payloads include **Kali Terminal** (a full-screen bash
-shell driven by all 46 keys) and **Wardrive**: GPS-tagged 802.11 capture with a
-USB adapter such as the Alfa AWUS036ACS, WiGLE 1.6 CSV export, WiGLE/WDGoWars
-uploads and on-device API-key entry.
-Plain `Esc` returns to the payload menu; `Fn+Esc` sends a raw ESC to programs
-such as `vi`. See [`docs/payloads.md`](docs/payloads.md) for details.
+The **Payloads** tile on the main menu lists community payloads. The `>`
+marker shows the highlighted entry: use `F/X` to move and `OK`, `R` or its
+number key to run it directly. Missing or outdated payloads are downloaded and
+SHA-256 verified automatically when run; `U` installs/updates without running.
+Published payloads include **Kali Terminal** (a full-screen bash shell driven
+by all 46 keys) and **Wardrive**: GPS-tagged 802.11 capture with a USB adapter
+such as the Alfa AWUS036ACS, WiGLE 1.6 CSV export, WiGLE/WDGoWars uploads and
+on-device API-key entry. See [`docs/payloads.md`](docs/payloads.md) for details.
 
 ## Submit a change by pull request
 

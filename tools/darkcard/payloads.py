@@ -72,6 +72,14 @@ def needs_update(entry: dict) -> bool:
     return is_newer(entry.get("version", "0"), installed_version(entry["id"]))
 
 
+def ensure_installed(entry: dict) -> None:
+    """Install or update a payload only when it is missing or outdated."""
+    payload_id = entry["id"]
+    entry_file = LOCAL_ROOT / payload_id / entry.get("entry", "main.py")
+    if not entry_file.is_file() or needs_update(entry):
+        install(entry)
+
+
 def install(entry: dict) -> None:
     """Download and verify every file for one payload."""
     target = LOCAL_ROOT / entry["id"]

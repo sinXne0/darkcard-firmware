@@ -246,6 +246,64 @@ for entry in published["payloads"]:
         check(f"{entry['id']} URL includes id",
               f"/{entry['id']}/{name}" in info["url"], True)
 
+# Payload menu: visible selection, direct run keys, and auto-install on run.
+class FakePayloadModule:
+    def __init__(self, payload_id):
+        self.payload_id = payload_id
+
+    def run(self, api):
+        ran_payloads.append(self.payload_id)
+
+
+fake_payloads = [
+    {"id": "example-info", "name": "Example Info", "version": "1.0.0"},
+    {"id": "kali-terminal", "name": "Kali Terminal", "version": "1.0.0"},
+    {"id": "wardrive", "name": "Wardrive", "version": "1.0.0"},
+]
+ran_payloads: list[str] = []
+installed_payloads: list[str] = []
+originals = (
+    payloads.fetch_index, payloads.ensure_installed,
+    payloads.installed_version, payloads.needs_update, payloads.load_module,
+)
+try:
+    payloads.fetch_index = lambda: {"payloads": fake_payloads}
+    payloads.ensure_installed = lambda entry: installed_payloads.append(entry["id"])
+    payloads.installed_version = lambda payload_id: "1.0.0"
+    payloads.needs_update = lambda entry: False
+    payloads.load_module = lambda payload_id: FakePayloadModule(payload_id)
+
+    def payload_menu(events):
+        frames = []
+        ui = make_launcher(events + [("esc", 1, 1)])
+        ui.screen = type("FakeScreen", (), {
+            "show": lambda self, frame: frames.append(frame),
+        })()
+        ui.draw_lines = lambda title, lines, footer: (title, list(lines), footer)
+        ui.message = lambda lines, seconds=3: None
+        ui.show_payloads()
+        return frames
+
+    frames = payload_menu([("x", 1, 45), ("ok", 1, 28)])
+    check("payload selection marker", any(
+        ">2 Kali Terminal" in line
+        for _title, lines, _footer in frames for line in lines), True)
+    check("payload OK runs selection", ran_payloads, ["kali-terminal"])
+
+    ran_payloads.clear()
+    payload_menu([("3", 1, 4)])
+    check("payload number runs choice", ran_payloads, ["wardrive"])
+    check("payload run auto-installs", installed_payloads,
+          ["kali-terminal", "wardrive"])
+    check("payload menu source marker",
+          'marker = ">" if i == sel else " "' in launcher_source, True)
+    check("payload run verifies install",
+          "payloads.ensure_installed(entry)" in launcher_source, True)
+finally:
+    (payloads.fetch_index, payloads.ensure_installed,
+     payloads.installed_version, payloads.needs_update,
+     payloads.load_module) = originals
+
 # Wardrive payload: monitor capture, GNSS, WiGLE-format export and both uploads.
 wardrive = ROOT / "payloads/wardrive"
 wardrive_src = (wardrive / "main.py").read_text()

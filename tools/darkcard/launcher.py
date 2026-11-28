@@ -402,56 +402,80 @@ class Launcher:
                 return
 
     # -- community payloads -------------------------------------------------
+    def run_payload(self, entry: dict) -> None:
+        """Install/update if needed, then hand the LCD to one payload."""
+        name = str(entry.get("name", entry.get("id", "payload")))
+        try:
+            payloads.ensure_installed(entry)
+        except Exception as exc:
+            self.message(["INSTALL FAILED", str(exc)[:38]], seconds=5)
+            return
+        try:
+            module = payloads.load_module(entry["id"])
+            module.run(payloads.PayloadAPI(self))
+        except Exception as exc:
+            self.message([f"PAYLOAD ERROR {name[:18]}", str(exc)[:38]], seconds=5)
+
     def show_payloads(self) -> None:
         """Browse and run PR-contributed payloads from GitHub."""
         try:
-            index = payloads.fetch_index()
-            entries = index.get("payloads", [])
-        except Exception:
-            entries = []
+            entries = payloads.fetch_index().get("payloads", [])
+        except Exception as exc:
+            debug(f"payload index unavailable: {exc}")
+            entries = payloads.discover()
         sel = 0
+        visible = 5
 
         while True:
-            lines = ["COMMUNITY PAYLOADS"]
+            lines = [f"PAYLOADS // {len(entries)}"]
             if entries:
-                for i, entry in enumerate(entries[:5]):
-                    pid = entry["id"]
-                    version = payloads.installed_version(pid)
+                start = max(0, min(sel - visible + 1, len(entries) - visible))
+                for offset in range(min(visible, len(entries) - start)):
+                    i = start + offset
+                    entry = entries[i]
+                    name = str(entry.get("name", entry["id"]))
+                    version = payloads.installed_version(entry["id"])
                     if payloads.needs_update(entry):
                         state = "UPDATE"
                     elif version:
                         state = "READY"
                     else:
                         state = "GET"
-                    lines.append(f"{i + 1} {entry['name'][:19]:19} {state}")
+                    marker = ">" if i == sel else " "
+                    lines.append(f"{marker}{i + 1} {name[:16]:16} {state}")
+                lines.append("OK/R/# RUN - AUTO-GETS")
             else:
                 lines.append("none published / offline")
             self.screen.show(self.draw_lines(
                 "PAYLOADS", lines,
-                "FX MOVE  OK INSTALL  R RUN  ESC BACK"))
+                "FX MOVE  OK/R/# RUN  U INSTALL  ESC BACK"))
 
             k = self.read_key(0.15)
             if k in ("esc", "bs", "z"):
                 return
-            if entries:
-                idx = menu_index(k, len(entries), sel)
-                if idx is not None:
-                    sel = idx
-                elif k in ("ok", "c", "l"):
-                    entry = entries[sel]
-                    self.message(["INSTALLING...", entry["name"][:38]], seconds=1)
-                    try:
-                        payloads.install(entry)
-                        self.message(["INSTALLED", entry["name"][:38]], seconds=2)
-                    except Exception as exc:
-                        self.message(["FAILED", str(exc)[:38]], seconds=5)
-                elif k == "r":
-                    entry = entries[sel]
-                    try:
-                        module = payloads.load_module(entry["id"])
-                        module.run(payloads.PayloadAPI(self))
-                    except Exception as exc:
-                        self.message(["PAYLOAD ERROR", str(exc)[:38]], seconds=5)
+            if not entries:
+                continue
+            idx = menu_index(k, len(entries), sel)
+            if idx is not None:
+                sel = idx
+                continue
+            if k in ("ok", "c", "l", "r"):
+                self.run_payload(entries[sel])
+            elif k == "u":
+                entry = entries[sel]
+                name = str(entry.get("name", entry["id"]))
+                self.message(["INSTALLING...", name[:38]], seconds=1)
+                try:
+                    payloads.install(entry)
+                    self.message(["INSTALLED", name[:38]], seconds=2)
+                except Exception as exc:
+                    self.message(["FAILED", str(exc)[:38]], seconds=5)
+            elif k and k.isdigit():
+                number = int(k)
+                index = number - 1 if number else 9
+                if 0 <= index < len(entries):
+                    sel = index
+                    self.run_payload(entries[sel])
 
     # -- Kali terminal ------------------------------------------------------
     def show_terminal(self) -> None:
