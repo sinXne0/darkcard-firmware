@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "1.0.15",
-  "package": "darkcard-tools_1.0.15_all.deb",
-  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.15/darkcard-tools_1.0.15_all.deb",
-  "sha256": "5c6e32f500da50b4647c84afa9c0cd816a39b6a753a3c5b2cc7c0193a96ea128",
-  "notes": "Add an OPEN KALI TERMINAL button to the web UI for the real on-card bash PTY, with an end-to-end terminal test"
+  "version": "1.0.16",
+  "package": "darkcard-tools_1.0.16_all.deb",
+  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.16/darkcard-tools_1.0.16_all.deb",
+  "sha256": "717343b8a8aa7149d98fe329cd03e1a5cee216873485d2a531954a20409c863e",
+  "notes": "Add Settings -> WIFI TOOLS with adapter control, passive airodump-ng target scan, WPA handshake capture and saved capture list"
 }
