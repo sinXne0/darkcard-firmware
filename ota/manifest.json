@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "1.0.17",
-  "package": "darkcard-tools_1.0.17_all.deb",
-  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.17/darkcard-tools_1.0.17_all.deb",
-  "sha256": "012af77e42a20345603a1fb5c3cd9937e85d6bab204954013293c9304c2ee6c9",
-  "notes": "Add a double-confirmed, five-frame deauth burst to Settings -> WIFI TOOLS for authorised targets"
+  "version": "1.0.18",
+  "package": "darkcard-tools_1.0.18_all.deb",
+  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.18/darkcard-tools_1.0.18_all.deb",
+  "sha256": "e751f6154c0795c98b4024cb3565c7b3b84355b48694d8eabe24d17aa5950534",
+  "notes": "Faster boot, clearer launcher tiles, smoother UI and frame rendering"
 }
