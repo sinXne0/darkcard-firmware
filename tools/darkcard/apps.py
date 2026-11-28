@@ -21,6 +21,7 @@ from ui import (
 )
 
 HOME = Path(os.environ.get("HOME", "/home/kali"))
+BSSID_RE = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 
 
 def _ensure_dir(path: Path, fallback: Path) -> Path:
@@ -61,45 +62,71 @@ def rows(d, items: list[str], selected: int, start: int = BAR + 6,
 
 # ── Wi-Fi recon ───────────────────────────────────────────────────────────────
 class WifiRecon(App):
+    """Explicit passive recon. Opening this app never starts a scan."""
+
     title = "DARKCARD // WIFI"
     subtitle = "passive"
 
     def __init__(self, screen=None, keys=None, sound=None):
         super().__init__(screen, keys, sound)
-        self.networks: list[tuple[str, str, str, str, str]] | None = None
+        self.networks: list[tuple[str, str, str, str, str]] = []
         self.selected = 0
         self.detail = False
-        self.status = "scanning ..."
+        self.status = "R: SCAN"
+        self._scan_thread: threading.Thread | None = None
+        self._scan_result: tuple[list[dict[str, str]], str, str] | None = None
 
-    def rescan(self):
+    def _scan_worker(self) -> None:
+        self._scan_result = scan_wifi_targets()
+
+    def rescan(self) -> None:
+        if self._scan_thread is not None:
+            return
         self.status = "scanning ..."
         self.sound.play("scan")
-        found, iface, error = scan_wifi_targets()
+        try:
+            self._scan_thread = threading.Thread(
+                target=self._scan_worker, name="darkcard-recon-scan",
+                daemon=True)
+            self._scan_thread.start()
+        except (OSError, RuntimeError) as exc:
+            self._scan_thread = None
+            self.status = f"SCAN FAIL {str(exc)[:20]}"
+            self.sound.play("error")
+
+    def tick(self) -> None:
+        if self._scan_thread is None or self._scan_thread.is_alive():
+            return
+        result = self._scan_result
+        self._scan_thread = None
+        self._scan_result = None
+        if result is None:
+            self.status = "scan failed"
+            self.sound.play("error")
+            return
+        found, iface, error = result
         self.networks = [
             (net["ssid"], net["bssid"], net["sig"], net["chan"], net["sec"])
             for net in found
         ]
+        self.selected = 0
         self.status = (f"{len(self.networks)} networks  [{iface}]"
                        if found else (error or "no networks found"))
-        self.sound.play("done" if self.networks else "error")
-
-    def tick(self):
-        if self.networks is None:
-            self.rescan()
+        self.sound.play("done" if found else "error")
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
         d.text((6, H - 13), self.status, font=font(8), fill=CYAN)
-        if self.networks is None:
+        if self._scan_thread is not None:
             d.text((8, BAR + 20), "scanning ...", font=font(10), fill=WHITE)
             return img
         if self.detail and self.networks:
             ssid, bssid, sig, chan, sec = self.networks[self.selected]
             text_block(d, f"SSID : {ssid}\nBSSID: {bssid}\nSIGNAL: {sig} dBm\nCHAN : {chan}\nAUTH : {sec}\n\nup/down: move\nok/esc: back\nr: rescan",
-                       8, BAR + 10, W - 16, size=9)
+                        8, BAR + 10, W - 16, size=9)
             return img
         if not self.networks:
-            d.text((8, BAR + 20), "no networks found", font=font(10), fill=WHITE)
+            d.text((8, BAR + 20), "press R to scan", font=font(10), fill=WHITE)
             return img
         rows(d, [f"{n[0][:22]:22} {n[2]:>6} ch{n[3]:<3} {n[4]}" for n in self.networks],
              self.selected, end=H - 18, size=8)
@@ -138,79 +165,135 @@ def preferred_wifi_adapter() -> str:
     return names[0] if names else "wlan1"
 
 
+def _channel_from_freq(freq: str) -> str:
+    try:
+        value = int(freq)
+    except ValueError:
+        return "?"
+    if 2407 <= value <= 2484:
+        return str((value - 2407) // 5)
+    if 5000 <= value <= 5895:
+        return str((value - 5000) // 5)
+    if 5955 <= value <= 7115:
+        return str((value - 5950) // 5)
+    return "?"
+
+
 def parse_iw_scan(raw: str) -> list[dict[str, str]]:
     """Parse ``iw dev <iface> scan`` output into target rows.
 
-    This works in managed mode, so target discovery never depends on monitor
-    mode, injection support or an external Alfa adapter.
+    Works in managed mode, with or without an Alfa. BSSIDs are validated so a
+    partial or errored scan never produces junk targets.
     """
     found: list[dict[str, str]] = []
     current: dict[str, str] = {}
+
+    def flush() -> None:
+        nonlocal current
+        if BSSID_RE.fullmatch(current.get("bssid", "")):
+            ssid = current.get("ssid", "").strip().strip('"') or "(hidden)"
+            found.append({
+                "ssid": ssid,
+                "bssid": current["bssid"],
+                "sig": current.get("sig", "?"),
+                "chan": current.get("chan", "?"),
+                "sec": current.get("sec", "open"),
+            })
+        current = {}
+
     for line in raw.splitlines() + ["BSS END"]:
-        line = line.strip()
-        if line.startswith("BSS "):
-            if current.get("bssid"):
-                ssid = current.get("ssid", "").strip().strip('"')
-                found.append({
-                    "ssid": ssid or "(hidden)",
-                    "bssid": current["bssid"],
-                    "sig": current.get("sig", "?"),
-                    "chan": current.get("chan", "?"),
-                    "sec": current.get("sec", "open"),
-                })
-            current = {"bssid": line.split()[1].split("(")[0]}
-        elif line.startswith("SSID:"):
-            current["ssid"] = line[5:].strip()
-        elif line.startswith("signal:"):
-            parts = line.split()
+        text = line.strip()
+        if text.startswith("BSS "):
+            flush()
+            parts = text.split()
             if len(parts) > 1:
-                current["sig"] = parts[1]
-        elif line.startswith("freq:"):
-            try:
-                freq = int(line.split()[1])
-            except (IndexError, ValueError):
-                continue
-            current["chan"] = str(
-                (freq - 2407) // 5 if freq < 5000 else (freq - 5000) // 5)
-        elif "SAE" in line:
+                match = BSSID_RE.search(parts[1].split("(")[0])
+                if match:
+                    current["bssid"] = match.group(0)
+            continue
+        if not current:
+            continue
+        low = text.lower()
+        if low.startswith("freq:"):
+            match = re.search(r"\d+", text)
+            if match:
+                current["chan"] = _channel_from_freq(match.group(0))
+        elif low.startswith("signal:"):
+            match = re.search(r"-?\d+(?:\.\d+)?", text)
+            if match:
+                current["sig"] = match.group(0)
+        elif low.startswith("ssid:"):
+            current["ssid"] = text.split(":", 1)[1].strip()
+        elif "ds parameter set: channel" in low:
+            current["chan"] = text.rsplit(None, 1)[-1]
+        elif "sae" in low or "wpa3" in low:
             current["sec"] = "WPA3"
-        elif "RSN:" in line:
+        elif low.startswith("rsn:") or "wpa2" in low:
             current["sec"] = "WPA2"
-        elif "WPA:" in line:
-            current["sec"] = "WPA"
-    return found[:8]
+        elif low.startswith("wpa:") or "wep" in low:
+            current["sec"] = "WEP" if "wep" in low else "WPA"
+        elif low.startswith("capability:") and "privacy" in low:
+            current.setdefault("sec", "WEP")
+    return found
+
+
+def parse_nmcli_output(raw: str) -> list[dict[str, str]]:
+    """Parse terse ``nmcli device wifi list`` output.
+
+    NetworkManager uses ``:`` by default; some builds honour ``--separator``
+    and emit ``|``. Accept both so the fallback works on either device image.
+    """
+    found: list[dict[str, str]] = []
+    for line in raw.splitlines():
+        text = line.strip()
+        if not text or text.lower().startswith("error:"):
+            continue
+        if "|" in text:
+            parts = [part.strip() for part in text.split("|")]
+            if len(parts) < 5:
+                continue
+            ssid, bssid, chan, sig, sec = parts[:5]
+        else:
+            match = re.match(
+                r"^(.*):(" + BSSID_RE.pattern + r"):([0-9]*):([0-9]*):(.*)$",
+                text)
+            if not match:
+                continue
+            ssid, bssid, chan, sig, sec = (
+                part.strip() for part in match.groups())
+        if not BSSID_RE.fullmatch(bssid):
+            continue
+        try:
+            percent = int(sig)
+        except (TypeError, ValueError):
+            dbm = sig or "?"
+        else:
+            dbm = (str(int(round(percent * 0.6 - 100)))
+                   if 0 < percent <= 100 else (sig or "?"))
+        upper = sec.upper()
+        if "SAE" in upper or "WPA3" in upper:
+            auth = "WPA3"
+        elif "WPA2" in upper:
+            auth = "WPA2"
+        elif "WPA" in upper:
+            auth = "WPA"
+        elif "WEP" in upper:
+            auth = "WEP"
+        else:
+            auth = sec or "open"
+        found.append({
+            "ssid": ssid or "(hidden)", "bssid": bssid,
+            "sig": dbm, "chan": chan or "?", "sec": auth,
+        })
+    return found
 
 
 def parse_nmcli_scan(iface: str) -> list[dict[str, str]]:
     """Fallback target list for radios whose ``iw scan`` returns nothing."""
-    command = ["nmcli", "--terse", "--separator", "|",
-               "-f", "SSID,BSSID,CHAN,SIGNAL,SECURITY",
-               "device", "wifi", "list", "ifname", iface, "--rescan", "yes"]
-    raw = run(command, timeout=20)
-    if command_error(raw):
-        return []
-    found: list[dict[str, str]] = []
-    for line in raw.splitlines():
-        parts = line.split("|")
-        if len(parts) < 5:
-            continue
-        ssid, bssid, chan, sig, sec = (part.strip() for part in parts[:5])
-        if not re.fullmatch(r"[0-9A-Fa-f:]{17}", bssid):
-            continue
-        upper = sec.upper()
-        if "SAE" in upper or "WPA3" in upper:
-            sec = "WPA3"
-        elif "WPA2" in upper:
-            sec = "WPA2"
-        elif "WPA" in upper:
-            sec = "WPA"
-        else:
-            sec = sec or "open"
-        found.append({
-            "ssid": ssid or "(hidden)", "bssid": bssid,
-            "sig": sig or "?", "chan": chan or "?", "sec": sec,
-        })
-    return found[:8]
+    command = ["nmcli", "--terse", "-f",
+               "SSID,BSSID,CHAN,SIGNAL,SECURITY", "device", "wifi", "list",
+               "ifname", iface, "--rescan", "yes"]
+    return parse_nmcli_output(run(command, timeout=20))
 
 
 def wifi_info(iface: str) -> dict[str, str]:
@@ -306,13 +389,27 @@ def release_monitor(iface: str, created: bool, mode_changed: bool) -> None:
         set_wifi_mode(iface, False)
 
 
-def scan_wifi_targets(preferred: str = "") -> tuple[list[dict[str, str]], str, str]:
-    """Passive scan across radios; no Alfa, monitor mode or injection needed.
+def _signal_score(value: str) -> float:
+    match = re.search(r"-?\d+(?:\.\d+)?", str(value))
+    return float(match.group(0)) if match else -999.0
 
-    ``iw`` is tried first. Radios that report nothing or reject the scan fall
-    back to NetworkManager, which often sees APs when a driver's ``iw`` scan
-    is restricted. Every candidate radio is tried, so a busy or unassociated
-    interface cannot hide nearby networks.
+
+def _merge_target(best: dict[str, dict[str, str]], row: dict[str, str]) -> None:
+    key = row["bssid"].lower()
+    previous = best.get(key)
+    if previous is None or _signal_score(row["sig"]) > _signal_score(previous["sig"]):
+        if previous and previous.get("ssid") != "(hidden)":
+            row = dict(row, ssid=previous["ssid"])
+        best[key] = row
+
+
+def scan_wifi_targets(preferred: str = "") -> tuple[list[dict[str, str]], str, str]:
+    """Passive scan across every radio; no Alfa or monitor mode required.
+
+    ``iw`` is tried first on each managed adapter. Radios that report nothing
+    fall back to NetworkManager, which still sees APs when a driver restricts
+    raw scans while associated. Results from all radios are merged and ranked
+    by signal, so a busy Alfa can never hide the built-in adapter's targets.
     """
     ifaces = [n for n in wifi_interfaces() if not n.endswith("mon")]
     if not ifaces:
@@ -322,25 +419,28 @@ def scan_wifi_targets(preferred: str = "") -> tuple[list[dict[str, str]], str, s
         if preferred not in ifaces:
             preferred = ifaces[0]
     ordered = [preferred] + [n for n in ifaces if n != preferred]
-    last_error = ""
+    best: dict[str, dict[str, str]] = {}
+    notes: list[str] = []
+    source = ""
     for iface in ordered:
         if wifi_info(iface)["mode"] == "monitor":
             state = set_wifi_mode(iface, False)
             if state.startswith("MODE FAIL"):
-                last_error = state
-                continue
-        raw = run(["iw", "dev", iface, "scan"], timeout=18)
-        if not command_error(raw):
-            found = parse_iw_scan(raw)
-            if found:
-                return found, iface, ""
-            last_error = "no targets"
+                notes.append(f"{iface}: {state[:18]}")
+        rows = parse_iw_scan(run(["iw", "dev", iface, "scan"], timeout=18))
+        if not rows:
+            rows = parse_nmcli_scan(iface)
+        if rows:
+            source = source or iface
+            for row in rows:
+                _merge_target(best, row)
         else:
-            last_error = raw[:40] or "scan failed"
-        found = parse_nmcli_scan(iface)
-        if found:
-            return found, iface, ""
-    return [], ordered[0], last_error or "no targets"
+            notes.append(f"{iface}: no targets")
+    if not best:
+        return [], source or ordered[0], (notes[-1] if notes else "no targets")
+    found = sorted(best.values(), key=lambda r: _signal_score(r["sig"]),
+                   reverse=True)[:8]
+    return found, source, ""
 
 
 def parse_scan_csv(path: Path) -> list[dict[str, str]]:

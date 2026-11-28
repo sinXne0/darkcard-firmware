@@ -571,6 +571,16 @@ with tempfile.TemporaryDirectory() as td:
         "ssid": "HomeNet", "bssid": "AA:BB:CC:DD:EE:FF", "sig": "-40.00",
         "chan": "6", "sec": "WPA2",
     }])
+    nmcli_expected = [{
+        "ssid": "HomeNet", "bssid": "AA:BB:CC:DD:EE:FF", "sig": "-58",
+        "chan": "6", "sec": "WPA2",
+    }]
+    check("nmcli pipe parse", apps.parse_nmcli_output(NMCLI_SCAN_OUTPUT),
+          nmcli_expected)
+    check("nmcli colon parse", apps.parse_nmcli_output(
+        "HomeNet:AA:BB:CC:DD:EE:FF:6:70:WPA2\n"), nmcli_expected)
+    check("nmcli hidden ssid", apps.parse_nmcli_output(
+        ":AA:BB:CC:DD:EE:FF:11:55:WPA2\n")[0]["ssid"], "(hidden)")
 
     recon_run = apps.run
     recon_keys = webdevice.WebKeys()
@@ -579,13 +589,55 @@ with tempfile.TemporaryDirectory() as td:
             "Interface wlan0\nInterface wlan1\n"
             if command == ["iw", "dev"] else IW_SCAN_OUTPUT)
         recon = apps.WifiRecon(screen=webdevice.WebScreen(), keys=recon_keys)
+        recon.tick()
+        check("recon does not scan on open", recon.status, "R: SCAN")
+        check("recon starts empty", recon.networks, [])
         recon.rescan()
+        check("recon scan status", recon.status, "scanning ...")
+        recon._scan_thread.join(timeout=2)
+        recon.tick()
         check("wifi recon parses shared iw scan",
               recon.networks[0][:2], ("HomeNet", "AA:BB:CC:DD:EE:FF"))
         check("wifi recon status", recon.status, "1 networks  [wlan1]")
     finally:
         apps.run = recon_run
         recon_keys.close()
+
+    merged_calls: list[list[str]] = []
+    apps.run = recon_run
+
+    def merged_run(command, timeout=15):
+        merged_calls.append(command)
+        if command == ["iw", "dev"]:
+            return "Interface wlan1\nInterface wlan0\n"
+        if len(command) == 4 and command[:2] == ["iw", "dev"]:
+            if command[3] == "info":
+                return "type managed\n"
+            if command[3] == "scan":
+                if command[2] == "wlan1":
+                    return ""
+                return IW_SCAN_OUTPUT.replace("(on wlan1)", "(on wlan0)")
+        if command[:1] == ["nmcli"]:
+            return "Cafe:11:22:33:44:55:66:1:60:WPA2\n"
+        return ""
+
+    try:
+        apps.run = merged_run
+        found, iface, error = apps.scan_wifi_targets()
+        check("merged scan targets",
+              [(row["ssid"], row["sig"]) for row in found],
+              [("HomeNet", "-40.00"), ("Cafe", "-64")])
+        check("merged scan source", iface, "wlan1")
+        check("scan tries alfa first",
+              [c for c in merged_calls if len(c) == 4 and c[3] == "scan"],
+              [["iw", "dev", "wlan1", "scan"],
+               ["iw", "dev", "wlan0", "scan"]])
+        check("nmcli fallback command",
+              next(c for c in merged_calls if c[:1] == ["nmcli"]),
+              ["nmcli", "--terse", "-f", "SSID,BSSID,CHAN,SIGNAL,SECURITY",
+               "device", "wifi", "list", "ifname", "wlan1", "--rescan", "yes"])
+    finally:
+        apps.run = recon_run
     log = Path(td) / "hs.log"
     check("handshake missing", apps.handshake_seen(log), False)
     log.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n")

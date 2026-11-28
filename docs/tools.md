@@ -141,11 +141,15 @@ switches it to monitor mode.
 
 - **ADAPTER** — shows `iface mode state`; `OK` toggles managed/monitor mode.
 - **SCAN TARGETS** — runs a passive scan in the background and lists up to
-  eight WPA/WPA2 networks with channel and privacy. It tries every managed
-  radio, starting with the Alfa when present, and falls back to NetworkManager
-  when a built-in radio's `iw scan` sees nothing while associated. It works
-  with or without the Alfa adapter and shows `scanning ...` while it runs. `R`
-  rescans; `OK` selects.
+  eight networks with channel and privacy. It tries every managed radio,
+  starting with the Alfa when present, and falls back to NetworkManager when a
+  radio's `iw scan` sees nothing while associated. Results from all radios are
+  merged, deduplicated by BSSID and ranked by signal, so a busy Alfa cannot
+  hide networks the built-in adapter sees. Both NetworkManager terse formats
+  (`:` and `|`) are accepted. It works with or without the Alfa adapter and
+  shows `scanning ...` while it runs. `R` rescans; `OK` selects. The same
+  scan backs the WIFI recon view: opening it shows `R: SCAN` and never scans
+  until `R` is pressed.
 - **CAPTURE HANDSHAKE** — starts a 90-second passive capture with
   `airodump-ng --bssid ... --channel ...`. It reuses an existing monitor
   adapter, otherwise it creates a temporary `darkcardmon` monitor VIF on the
