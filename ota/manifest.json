@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "1.0.12",
-  "package": "darkcard-tools_1.0.12_all.deb",
-  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.12/darkcard-tools_1.0.12_all.deb",
-  "sha256": "d9ec856efec09b2bb19376830d455135e6581a67e735903301e180dc5c3fe1cc",
-  "notes": "Add a browser-accessible virtual Cardputer Zero at http://<device-ip>:8080 with the same launcher, payloads, terminal and full web keypad"
+  "version": "1.0.13",
+  "package": "darkcard-tools_1.0.13_all.deb",
+  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.13/darkcard-tools_1.0.13_all.deb",
+  "sha256": "4740b6cb2b7ce99dc458be8a94344cef52131bf8a7c441ef45d40b9972a56c53",
+  "notes": "Turn Settings -> VIRTUAL WEB UI into a start/stop/restart switch with live service state"
 }
