@@ -626,7 +626,8 @@ class EthernetTools(App):
     title = "DARKCARD // ETHERNET"
     subtitle = "wired recon / authorised only"
     ITEMS = ["LINK STATUS", "DHCP RENEW", "SNIFF 60S", "HOST DISCOVERY",
-             "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE"]
+             "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE",
+             "OFFENSIVE PL", "DEFENSIVE PL"]
     SNIFF_SECONDS = 60
 
     def __init__(self, screen=None, keys=None):
@@ -781,6 +782,50 @@ class EthernetTools(App):
         except OSError:
             return []
 
+    # PayloadAPI host surface. The wired assessment payloads run inside this
+    # app, so they inherit the physical LCD/keyboard and the virtual web ones.
+    def draw_lines(self, title: str, lines: list[str], footer: str = ""):
+        img, d = base_frame(title)
+        for i, line in enumerate(lines[:8]):
+            d.text((8, BAR + 7 + i * 15), line[:42], font=font(10),
+                   fill=GREEN if i == 0 else WHITE)
+        d.text((6, H - 11), footer[:52], font=font(8), fill=DIM)
+        return img
+
+    def message(self, lines: list[str], seconds: float = 3.0) -> None:
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            self.screen.show(self.draw_lines("DARKCARD", lines,
+                                             "OK/ESC: continue"))
+            if self.keys.read(0.1) in ("ok", "esc", "bs"):
+                break
+
+    def read_key(self, timeout: float = 0.15):
+        return self.keys.read(timeout)
+
+    def run_payload(self, payload_id: str) -> None:
+        """Launch a reviewed wired payload from the Ethernet section."""
+        import payloads
+        try:
+            entries = payloads.fetch_index().get("payloads", [])
+        except Exception:
+            entries = []
+        entry = next((e for e in entries if e.get("id") == payload_id), None)
+        if entry is None:
+            entry = next((e for e in payloads.discover()
+                          if e.get("id") == payload_id), None)
+        if entry is None:
+            self.message([f"{payload_id.upper()} NOT FOUND",
+                          "check payload index / OTA"], seconds=5)
+            return
+        try:
+            payloads.ensure_installed(entry)
+            module = payloads.load_module(payload_id)
+            module.run(payloads.PayloadAPI(self))
+        except Exception as exc:
+            self.message([f"PAYLOAD ERROR {str(exc)[:24]}"], seconds=5)
+        self.refresh_status()
+
     # -- views ------------------------------------------------------------
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
@@ -900,6 +945,10 @@ class EthernetTools(App):
                 self.view = "files"
             elif choice == 7:
                 self.view = "auth"
+            elif choice == 8:
+                self.run_payload("eth-offensive")
+            elif choice == 9:
+                self.run_payload("eth-defensive")
         return True
 
 

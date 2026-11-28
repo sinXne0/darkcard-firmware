@@ -2,6 +2,42 @@
   "schema": 1,
   "payloads": [
     {
+      "id": "eth-defensive",
+      "name": "Eth Defensive",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Wired blue-team toolkit on the Cardputer Zero: rogue DHCP watch, ARP watch, cleartext hygiene, risky service audit, NIC error counters and packet-loss baseline. All checks are passive or read-only.",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-defensive/main.py",
+          "sha256": "600985508e666663054ac6799b58e86d7290ff8f1a445dca6dd949d5362073cb"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-defensive/payload.json",
+          "sha256": "454dfd69cde0726427aac7be46c32b5d52dae31122b38e9bc97a6caedffd2bb0"
+        }
+      }
+    },
+    {
+      "id": "eth-offensive",
+      "name": "Eth Offensive",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Wired assessment toolkit on the Cardputer Zero: LAN service map, cleartext watch, ARP map, banner grab, DHCP offer capture and host drift report. Passive by default; every action is explicit.",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-offensive/main.py",
+          "sha256": "946a660c7013cdea5dfa547ec87eb14cee306d3b19f3c60caa621162f6aea44b"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-offensive/payload.json",
+          "sha256": "60d1f6b15a53c135c7e42d128d1a57e19ff4030533f43c34bce648480fc8b515"
+        }
+      }
+    },
+    {
       "id": "example-info",
       "name": "Example Info",
       "version": "1.0.0",

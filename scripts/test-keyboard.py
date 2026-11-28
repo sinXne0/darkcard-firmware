@@ -533,7 +533,11 @@ apps_source = Path(apps.__file__).read_text()
 check("ethernet menu complete",
       all(item in apps.EthernetTools.ITEMS for item in (
           "LINK STATUS", "DHCP RENEW", "SNIFF 60S", "HOST DISCOVERY",
-          "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE")), True)
+          "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE",
+          "OFFENSIVE PL", "DEFENSIVE PL")), True)
+check("ethernet payload host surface",
+      all(hasattr(apps.EthernetTools, name) for name in
+          ("draw_lines", "message", "read_key", "run_payload")), True)
 check("ethernet tools privileged",
       {"tcpdump", "nmap", "ethtool", "nc", "ifdown", "ifup"} <= PRIVILEGED,
       True)
@@ -676,6 +680,45 @@ with tempfile.TemporaryDirectory() as td:
         apps.subprocess.Popen = old_popen
         apps.run = apps_run
 
+# Both wired payload packs are reachable from the Ethernet section itself.
+ran_eth_payloads: list[tuple[str, object]] = []
+
+
+def fake_eth_payload_load(payload_id):
+    def run(api):
+        ran_eth_payloads.append((payload_id, api))
+        api.screen(payload_id.upper(), ["payload ran"], "OK BACK")
+    return types.SimpleNamespace(run=run)
+
+
+real_eth_payload_calls = (payloads.fetch_index, payloads.ensure_installed,
+                          payloads.load_module)
+payloads.fetch_index = lambda: {"payloads": [
+    {"id": "eth-offensive", "version": "1.0.0"},
+    {"id": "eth-defensive", "version": "1.0.0"}]}
+payloads.ensure_installed = lambda entry: None
+payloads.load_module = fake_eth_payload_load
+try:
+    eth_payload_spy = ScreenSpy()
+    eth_payload_keys = webdevice.WebKeys()
+    eth_payload_app = apps.EthernetTools(screen=eth_payload_spy,
+                                         keys=eth_payload_keys)
+    eth_payload_app.selected = 8
+    eth_payload_app.on_key("ok")
+    eth_payload_app.selected = 9
+    eth_payload_app.on_key("ok")
+    check("eth payloads launched from section",
+          [item[0] for item in ran_eth_payloads],
+          ["eth-offensive", "eth-defensive"])
+    check("eth payload api type",
+          all(isinstance(item[1], payloads.PayloadAPI)
+              for item in ran_eth_payloads), True)
+    check("eth payload screens drawn", len(eth_payload_spy.images) >= 2, True)
+    eth_payload_keys.close()
+finally:
+    (payloads.fetch_index, payloads.ensure_installed,
+     payloads.load_module) = real_eth_payload_calls
+
 # Wi-Fi profiles are saved with autoconnect and rejoined on boot.
 real_run = launcher.run
 wifi_calls: list[list[str]] = []
@@ -717,6 +760,187 @@ with tempfile.TemporaryDirectory() as td:
     found = storeapps.discover(apps_root, bin_root)
     check("store app discovered", [a["name"] for a in found], ["Compass"])
     check("store app argv", found[0]["argv"], [str(fake)])
+
+# Wired payload packs: exercise every action against canned on-device output.
+class EthAPI:
+    def __init__(self, keys=()):
+        self.messages: list[list[str]] = []
+        self.screens: list[tuple[str, list[str]]] = []
+        self.keys = iter(keys)
+
+    def screen(self, title, lines, footer=""):
+        self.screens.append((title, list(lines)))
+
+    def message(self, lines, seconds=3.0):
+        self.messages.append(list(lines))
+
+    def read_key(self, timeout=0.15):
+        return next(self.keys, "esc")
+
+    def log(self, text):
+        pass
+
+    def terminal(self):
+        pass
+
+
+eth_commands: list[str] = []
+eth_server = "10.0.0.1"
+eth_arp_mac = "aa:bb:cc:dd:ee:01"
+
+
+def fake_eth_shell(command, seconds=30):
+    eth_commands.append(command)
+    if "ip -br link show" in command:
+        return "wlan0 UP mode DEFAULT\neth0 UP mode DEFAULT\n"
+    if "ip -4 route show dev" in command:
+        return "10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.42\n"
+    if "ip route show default" in command:
+        return f"default via {eth_server} dev eth0\n"
+    if "nmap -sS" in command:
+        return ("Nmap scan report for gateway.lan (10.0.0.1)\n"
+                "PORT STATE SERVICE\n80/tcp open http\n"
+                "Nmap scan report for 10.0.0.42\n"
+                "22/tcp open ssh\n23/tcp open telnet\n")
+    if "nmap -sn" in command:
+        return ("Nmap scan report for gateway.lan (10.0.0.1)\nHost is up.\n"
+                "Nmap scan report for 10.0.0.42\nHost is up.\n")
+    if "nmap -Pn --open" in command:
+        return "21/tcp open ftp\n22/tcp open ssh\n"
+    if "arp-scan" in command:
+        return (f"{eth_arp_mac}\t10.0.0.1\tRouter\n"
+                "aa:bb:cc:dd:ee:02\t10.0.0.42\tWorkstation\n")
+    if "tcpdump -nn -r" in command and "wc -l" in command:
+        return "7\n"
+    if "tcpdump -nn -vv -r" in command:
+        return f"Server-ID {eth_server}\n"
+    if "tcpdump -nn -r" in command:
+        return ("IP 10.0.0.42.40000 > 10.0.0.1.80: Flags [S]\n"
+                "IP 10.0.0.42.40001 > 10.0.0.1.23: Flags [S]\n"
+                "IP 10.0.0.42.40002 > 10.0.0.1.161: UDP\n")
+    if "ethtool -S" in command:
+        return "rx_errors: 3\nrx_crc_errors: 2\ntx_packets: 100\n"
+    if "ethtool" in command:
+        return "Speed: 1000Mb/s\nDuplex: Full\n"
+    if "nc -w 2" in command:
+        return "220 FTP ready\n"
+    if "ping -c 10" in command:
+        return ("10 packets transmitted, 10 received, 0% packet loss\n"
+                "rtt min/avg/max/mdev = 1.0/2.5/4.0/0.5 ms\n")
+    return ""
+
+
+with tempfile.TemporaryDirectory() as td:
+    payload_data = Path(td) / "darkcard-ethernet"
+    payload_data.mkdir(parents=True)
+
+    def load_eth_payload(payload_id):
+        path = ROOT / "payloads" / payload_id / "main.py"
+        spec = importlib.util.spec_from_file_location(
+            f"check_{payload_id.replace('-', '_')}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.DATA = payload_data
+        module.shell = fake_eth_shell
+        return module
+
+    off = load_eth_payload("eth-offensive")
+    api = EthAPI()
+    off.lan_service_map(api)
+    services = (payload_data / "eth-lan-services.csv").read_text()
+    check("offensive service map saved",
+          "10.0.0.1" in services and "23,open,telnet" in services.replace(" ", ""),
+          True)
+    check("offensive service map summary", api.messages[-1][0],
+          "HOSTS 2 PORTS 3")
+
+    api = EthAPI()
+    off.cleartext_watch(api)
+    check("offensive cleartext capture command",
+          any("-w" in cmd and "cleartext_" in cmd for cmd in eth_commands),
+          True)
+    check("offensive cleartext result", api.messages[-1][0],
+          "CLEARTEXT 7 packets")
+
+    api = EthAPI()
+    off.arp_map(api)
+    check("offensive arp map saved",
+          "aa:bb:cc:dd:ee:01" in
+          (payload_data / "eth-arp-map.csv").read_text(), True)
+
+    eth_commands.clear()
+    api = EthAPI(keys=list("10.0.0.1") + ["ok"])
+    off.banner_grab(api)
+    check("offensive banner grab command",
+          "printf '\\n' | nc -w 2 '10.0.0.1' 21" in eth_commands, True)
+    check("offensive banner saved",
+          "220 FTP ready" in (payload_data / "eth-banners_10.0.0.1.txt").read_text(),
+          True)
+
+    eth_commands.clear()
+    api = EthAPI()
+    off.dhcp_offers(api)
+    check("offensive dhcp capture command",
+          any("-w" in cmd and "dhcp_" in cmd for cmd in eth_commands), True)
+    check("offensive dhcp result", api.messages[-1][0], "DHCP PACKETS 7")
+
+    api = EthAPI()
+    off.drift_report(api)
+    check("offensive drift baseline", api.messages[-1][0], "BASELINE 2 HOSTS")
+    api = EthAPI()
+    off.drift_report(api)
+    check("offensive drift compare", api.messages[-1][0], "NEW 0  GONE 0")
+
+    deff = load_eth_payload("eth-defensive")
+    api = EthAPI()
+    deff.rogue_dhcp(api)
+    check("defensive dhcp baseline", api.messages[-1][0],
+          "BASELINE 1 SERVERS")
+    eth_server = "10.0.0.9"
+    api = EthAPI()
+    deff.rogue_dhcp(api)
+    check("defensive rogue dhcp found", api.messages[-1][0],
+          "SERVERS 1  NEW 1")
+    eth_server = "10.0.0.1"
+
+    api = EthAPI()
+    deff.arp_watch(api)
+    check("defensive arp baseline", api.messages[-1][0],
+          "BASELINE 2 DEVICES")
+    eth_arp_mac = "aa:bb:cc:dd:ee:99"
+    api = EthAPI()
+    deff.arp_watch(api)
+    check("defensive arp change", api.messages[-1][0],
+          "DEVICES 2  NEW 0  CHANGED 1")
+    eth_arp_mac = "aa:bb:cc:dd:ee:01"
+
+    (payload_data / "cleartext_test.pcap").touch()
+    api = EthAPI()
+    deff.cleartext_hygiene(api)
+    check("defensive cleartext audit", api.messages[-1][:3],
+          ["CAPTURE cleartext_test.pcap", "HTTP 1  TELNET 1",
+           "SNMP 1  TOTAL 3"])
+
+    api = EthAPI()
+    deff.service_audit(api)
+    check("defensive service audit", api.messages[-1][0],
+          "RISKY 2 OF 3 OPEN")
+
+    api = EthAPI()
+    deff.link_health(api)
+    check("defensive link health", api.messages[-1][:2],
+          ["eth0 1000Mb/s Full", "NONZERO ERROR COUNTERS 2"])
+
+    api = EthAPI()
+    deff.loss_baseline(api)
+    check("defensive loss baseline", api.messages[-1][:2],
+          ["GW 10.0.0.1", "LOSS 0%  AVG 2.5ms"])
+    api = EthAPI()
+    deff.loss_baseline(api)
+    check("defensive loss previous", api.messages[-1][2], "PREV LOSS 0%")
+
+    check("offensive menu complete", len(off.MENU), 6)
+    check("defensive menu complete", len(deff.MENU), 6)
 
 # Payload index paths must be relative to each payload directory: install()
 # already creates LOCAL_ROOT/<id>/ before writing the listed files.
