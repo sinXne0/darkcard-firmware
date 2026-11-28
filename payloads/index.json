@@ -101,7 +101,7 @@
       "files": {
         "main.py": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/main.py",
-          "sha256": "7332b0543622bbe4e2029bc5b887a2249bee62698a176bbd486a6f1b129e5af7"
+          "sha256": "d3d96830c2c0cd75836180d12f602e6ba941aa9c2d358f96a541f7cbfd156cc6"
         },
         "payload.json": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/payload.json",

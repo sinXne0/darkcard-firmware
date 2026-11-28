@@ -29,6 +29,7 @@ PORTAL = Path(__file__).with_name("portal.py")
 
 IFACE_RE = re.compile(r"^[A-Za-z0-9_.:@-]+$")
 IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+LOGIN_MARKER = '"fields"'
 
 LIVE = {"dnsmasq": 0, "portal": 0, "iface": "", "router": ""}
 
@@ -209,7 +210,7 @@ def live_lines(started: float, portal_log: Path, dns_log: Path) -> list[str]:
         f"RUNNING {int(time.monotonic() - started)}s",
         f"GW {LIVE['router']}  {LIVE['iface']}",
         f"CLIENTS {count_lines(dns_log, 'DHCPACK')}",
-        f"LOGINS {count_lines(portal_log, '\"fields\"')}",
+        f"LOGINS {count_lines(portal_log, LOGIN_MARKER)}",
         "ESC STOP + RESTORE DHCP",
     ]
 
@@ -225,7 +226,7 @@ def save_evidence(api, session: str, started: float, portal_log: Path,
             record_evidence(target)
         except OSError:
             pass
-    logins = count_lines(portal_log, '"fields"')
+    logins = count_lines(portal_log, LOGIN_MARKER)
     summary = {
         "tool": "eth-rogue-dhcp",
         "title": TITLE,
