@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 DATA = Path("/home/kali/.local/share/darkcard/wardrive")
 FILES = DATA / "files"
@@ -38,7 +38,7 @@ HEADER = [
 # Runtime-only state; nothing here is written at import time.
 LIVE = {
     "iface": "", "prefix": "", "csv": "", "running": False,
-    "adapter_test": "", "pid": 0, "note": "",
+    "adapter_test": "", "pid": 0, "note": "", "last_upload": "",
 }
 SEEN: dict[str, dict] = {}
 GPS_LAST: dict[str, float] = {
@@ -811,11 +811,41 @@ def test_adapter(api) -> None:
     api.message([result[:38], "GPS " + gps_indicator()], seconds=6)
 
 
-def menu_lines(selected: int) -> list[str]:
-    lines = []
-    for index, label in enumerate(MENU):
-        marker = ">" if index == selected else " "
-        lines.append(f"{marker}{index + 1} {label}")
+def token_state() -> str:
+    """Show whether upload credentials exist, never the credentials."""
+    cfg = load_config()
+    wigle = "SET" if (cfg.get("wigle_token") or cfg.get("wigle")) else "-"
+    wdg = "SET" if (cfg.get("wdgwars_key") or cfg.get("wdg_key") or
+                    cfg.get("wdg")) else "-"
+    return f"KEY W:{wigle:3} D:{wdg:3}"
+
+
+def menu_cell(index: int, selected: int) -> str:
+    marker = ">" if index == selected else " "
+    return f"{marker}{index + 1} {MENU[index]:<16}"
+
+
+def dashboard_lines(selected: int) -> list[str]:
+    """Live status strip plus a compact two-column action grid.
+
+    PayloadAPI.screen() only allows eight lines of 42 characters and a short
+    footer, so telemetry and all upload actions share one screen. Number keys
+    still jump straight to any action.
+    """
+    iface = LIVE.get("iface") or default_adapter()
+    mode = "LIVE" if LIVE.get("running") else (
+        "ERR" if LIVE.get("note") else "IDLE")
+    lines = [
+        f"{mode:4} {iface[:9]:9} AP {len(SEEN):04d} [{selected + 1}]",
+        f"{gps_indicator():9} {gps_label()[:18]:18}",
+        f"IF {iface[:9]:9} {str(HARDWARE.get('mode') or '?')[:5]:5} "
+        f"{adapter_tag()[:9]:9} F{len(csv_files()):02d}",
+        (token_state() + "  LAST " +
+         str(LIVE.get("last_upload") or "-")[:12])[:42],
+    ]
+    for row in range(4):
+        lines.append(menu_cell(row * 2, selected) +
+                     menu_cell(row * 2 + 1, selected))
     return lines[:8]
 
 
@@ -823,10 +853,11 @@ def status_footer() -> str:
     iface = LIVE.get("iface") or default_adapter()
     files = len(csv_files()) if FILES.exists() else 0
     if LIVE.get("note"):
-        return (f"{gps_indicator():10} {iface[:9]:9} "
-                f"{LIVE['note'][:12]:12} F{files}")
-    return (f"{gps_indicator():10} {iface[:9]:9} {adapter_tag():8} "
-            f"F{files} AP{len(SEEN)}")
+        return (f"{gps_indicator():9} {LIVE['note'][:14]:14} "
+                f"{iface[:9]:9} F{files:02d}")
+    state = "LIVE" if LIVE.get("running") else "IDLE"
+    return (f"{gps_indicator():9} {state:4} {iface[:9]:9} "
+            f"{adapter_tag():8} F{files:02d}")
 
 
 def run(api) -> None:
@@ -836,10 +867,18 @@ def run(api) -> None:
     LIVE["running"] = False
     LIVE["pid"] = 0
     LIVE["note"] = ""
+    LIVE["last_upload"] = ""
     save_state()
 
     def show_upload(text: str) -> None:
         api.message([text[:38]], seconds=1)
+
+    def upload_action(target: str, all_files: bool = False) -> None:
+        label = {"wigle": "WIGLE", "wdg": "WDG", "both": "BOTH"}[target]
+        LIVE["last_upload"] = label + "..."
+        result = upload(target, all_files=all_files, progress=show_upload)
+        LIVE["last_upload"] = result[:24]
+        api.message([result], seconds=6 if all_files else 4)
 
     selected = 0
     last_poll = 0.0
@@ -853,7 +892,7 @@ def run(api) -> None:
                 if LIVE.get("note") and LIVE["note"] != previous_note:
                     api.message([LIVE["note"]], seconds=3)
             last_poll = now
-        api.screen(TITLE, menu_lines(selected), status_footer())
+        api.screen(TITLE, dashboard_lines(selected), status_footer())
         key = api.read_key(0.15)
         if key in ("esc", "bs"):
             if LIVE.get("running"):
@@ -882,13 +921,12 @@ def run(api) -> None:
         elif selected == 3:
             gps_status(api)
         elif selected == 4:
-            api.message([upload("wigle", progress=show_upload)], seconds=4)
+            upload_action("wigle")
         elif selected == 5:
-            api.message([upload("wdg", progress=show_upload)], seconds=4)
+            upload_action("wdg")
         elif selected == 6:
             if LIVE.get("running"):
                 api.message([stop_scan()], seconds=2)
-            api.message([upload("both", all_files=True,
-                                progress=show_upload)], seconds=6)
+            upload_action("both", all_files=True)
         elif selected == 7:
             api_keys(api)

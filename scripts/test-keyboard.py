@@ -324,6 +324,20 @@ check("web service toggle source",
       "4 TEST" in launcher_source, True)
 check("web explicit bind", "--host 0.0.0.0 --port 8080" in
       (ROOT / "packaging/build_deb.sh").read_text(), True)
+check("web config endpoint",
+      'path == "/api/config"' in web_source and
+      "def _token_flags" in web_source and
+      "def _normalise_wigle" in web_source, True)
+check("web token markup",
+      "WARDRIVE UPLOAD TOKENS" in web_source and
+      'type="password"' in web_source and
+      "saveTokens" in web_source, True)
+check("web token file hidden",
+      "def _is_hidden_file" in web_source and
+      "_is_hidden_file(path, root)" in web_source and
+      "_is_hidden_file(candidate, root)" in web_source, True)
+check("web token fields isolated",
+      "/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)" in web_source, True)
 
 # The settings screen starts/stops the service and checks its HTTP endpoint.
 web_run = launcher.run
@@ -1139,6 +1153,13 @@ check("wardrive adapter test source",
       "TEST ADAPTER" in wardrive_src and "def adapter_probe" in wardrive_src,
       True)
 check("wardrive eight rows", "lines[:8]" in wardrive_src, True)
+check("wardrive dashboard", "def dashboard_lines" in wardrive_src and
+      "def token_state" in wardrive_src and
+      "def menu_cell" in wardrive_src, True)
+check("wardrive upload rows",
+      '"WIGLE UPLOAD"' in wardrive_src and '"WDG UPLOAD"' in wardrive_src and
+      '"UPLOAD BOTH"' in wardrive_src, True)
+check("wardrive last upload state", 'LIVE["last_upload"]' in wardrive_src, True)
 check("payload API eight rows",
       "lines[:8]" in Path(payloads.__file__).read_text(), True)
 

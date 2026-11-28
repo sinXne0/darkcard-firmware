@@ -6,9 +6,10 @@ GPS-tagged 802.11 wardriving for the M5Stack Cardputer Zero.
 
 - Puts a selected Wi‑Fi adapter (the Alfa AWUS036ACS will normally be `wlan1`)
   into monitor mode with `iw`.
-- Shows a live **GPS indicator** and a live **adapter indicator** in the footer
-  of the wardrive screen: `GPS:3D/12`, `GPS:SAT8`, `GPS:RX` or `GPS:--`, and
-  `ALFA:OK`, `WIFI:OK`, `IF:MONI` or `IF:?`.
+- Shows a live **status dashboard** while it runs: scan state, adapter, GPS fix
+  and coordinates, access-point count, CSV count, WiGLE/WDGoWars key state and
+  the last upload result. The footer repeats `GPS:3D/12`, `GPS:SAT8`, `GPS:RX`
+  or `GPS:--` and `ALFA:OK`, `WIFI:OK`, `IF:MONI` or `IF:?`.
 - Runs an 8-second **TEST ADAPTER** check that temporarily forces monitor mode,
   captures real beacons with `airodump-ng`, then restores the previous mode.
 - Reads position from the LoRa+GNSS cap on `/dev/ttyS0` through `gpsd` using
@@ -41,10 +42,31 @@ GPS-tagged 802.11 wardriving for the M5Stack Cardputer Zero.
 - **Honest indicators:** starting a scan no longer fakes an adapter `OK` test;
   `ALFA:OK`/`WIFI:OK` only appear after a real beacon capture.
 
+## Runtime dashboard
+
+The running payload fills the LCD with a compact two-column dashboard instead
+of a plain list:
+
+```
+LIVE wlan1     AP 0142 [5]
+GPS:3D/12 51.5123,-0.1235
+IF wlan1     monit ALFA:OK   F03
+KEY W:SET D:SET  LAST WIGLE:2/2 OK
+>5 WIGLE UPLOAD    6 WDG UPLOAD
+ 7 UPLOAD BOTH     8 API KEYS
+```
+
+Line 1 shows `LIVE` / `IDLE` / `ERR`, the selected adapter and the AP count.
+The next lines show GPS state and coordinates, interface mode and adapter tag,
+CSV count, token state (`SET` or `-`) and the last upload result. `>` marks the
+selected action. All eight actions stay visible in four rows; uploads always
+have their own rows so both targets are obvious.
+
 ## Controls
 
-`F/X/Z/C` or `J/K/H/L` move, `OK` runs the highlighted action, number keys
-`1`–`8` jump to an action, `Esc` exits (and stops an active scan).
+`F/X/Z/C` or `J/K/H/L` move through the actions, `OK` runs the highlighted
+action, number keys `1`–`8` jump straight to one, `Esc` exits (and stops an
+active scan).
 
 Menu:
 
@@ -52,9 +74,9 @@ Menu:
 2. Select adapter
 3. **Test adapter** — proves monitor mode and live beacon reception
 4. GPS status — shows fix mode, satellites used and coordinates
-5. Upload latest CSV to WiGLE
-6. Upload latest CSV to WDGoWars
-7. Upload all pending CSVs to both
+5. **WIGLE UPLOAD** — upload latest CSV to WiGLE
+6. **WDG UPLOAD** — upload latest CSV to WDGoWars
+7. **UPLOAD BOTH** — upload all pending CSVs to both services
 8. API keys
 
 ### Reading the indicators
@@ -82,6 +104,14 @@ a full `Basic <token>` string. Get a WDGoWars key from
 Keys are stored in `/home/kali/.local/share/darkcard/wardrive/config.json`
 with mode `0600`, outside the payload install directory so OTA payload updates
 never erase them.
+
+They can also be saved from the **Virtual Zero web UI** at
+`http://<device-ip>:8080`: the **WARDRIVE UPLOAD TOKENS** panel has password
+fields for WiGLE and WDGoWars. The page only reports `SET`/`EMPTY`, never the
+token itself, and the saved config is excluded from the web file browser. The
+WiGLE field accepts `username:apitoken` or a full `Basic <token>` value; paste
+the WDGoWars key into the other field. Leaving one field blank keeps the token
+already saved on the card.
 
 ## Files
 

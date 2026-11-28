@@ -101,6 +101,14 @@ to the blue symbol buttons; `FN` selects function/navigation keys), or just
 type on your computer keyboard. `F/X/Z/C` keep their original Cardputer Zero
 arrow behaviour, `OK` opens/runs and `Esc` goes back.
 
+The **WARDRIVE UPLOAD TOKENS** panel saves credentials directly to the card.
+WiGLE accepts `username:apitoken` (converted to `Basic <base64>` on the card) or
+a complete `Basic <token>` value; WDGoWars accepts its API key. Both fields are
+password inputs, the page reports only `SET`/`EMPTY`, and no saved token is ever
+echoed to the browser or listed in the evidence file browser. Leaving a field
+blank keeps the value already stored. The wardrive payload's **WIGLE UPLOAD**,
+**WDG UPLOAD** and **UPLOAD BOTH** rows use these tokens.
+
 The **OPEN KALI TERMINAL (T)** button above the virtual LCD (or the `T`
 shortcut) opens the real on-device Kali shell. It is a PTY running `bash` on
 the Cardputer itself, not JavaScript in the browser: keystrokes are sent into

@@ -11,6 +11,7 @@ or TCA8418 keyboard.
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import os
@@ -93,6 +94,17 @@ button.term{display:block;width:100%;min-height:38px;margin:8px 0 0;
      padding:2px 0;border-bottom:1px solid rgba(255,255,255,.04)}
 #files a:hover{color:var(--green)}
 #logs{margin:0;white-space:pre-wrap;color:var(--dim)}
+.tokenrow{display:grid;gap:3px;margin:8px 0}
+.tokenrow label{color:var(--cyan);font-size:11px}
+.badge{color:var(--green);border:1px solid var(--line);padding:0 5px;
+       margin-left:6px;font-size:10px}
+input[type=password]{width:100%;padding:6px 8px;color:var(--white);
+       background:#0d0f0d;border:1px solid var(--line);border-radius:2px;
+       font:12px ui-monospace,DejaVu Sans Mono,monospace}
+input[type=password]:focus{outline:none;border-color:var(--green)}
+#save-tokens{width:100%;min-height:32px;margin-top:4px;color:var(--green);
+       border-color:var(--green);background:#182018;letter-spacing:1px}
+#config-status{min-height:16px;margin-top:6px;color:var(--dim);font-size:11px}
 </style>
 </head>
 <body>
@@ -113,6 +125,22 @@ button.term{display:block;width:100%;min-height:38px;margin:8px 0 0;
     <p class="help">Esc returns. OK opens/runs. SHIFT capitalises, CTRL/ALT
        send control prefixes, FN toggles function keys. SYM switches this
        keypad to the blue symbol layer; click SYM again (BASE) to return.</p>
+  </section>
+  <section class="panel">
+    <div class="legend">WARDRIVE UPLOAD TOKENS // WiGLE + WDGoWars</div>
+    <div class="tokenrow">
+      <label for="wigle-token">WiGLE API TOKEN <span id="wigle-state" class="badge">...</span></label>
+      <input id="wigle-token" type="password" autocomplete="off" spellcheck="false" placeholder="username:apitoken or Basic &lt;token&gt;">
+    </div>
+    <div class="tokenrow">
+      <label for="wdg-key">WDGoWars API KEY <span id="wdg-state" class="badge">...</span></label>
+      <input id="wdg-key" type="password" autocomplete="off" spellcheck="false" placeholder="64-character hex key">
+    </div>
+    <button id="save-tokens" type="button">SAVE TOKENS TO CARD</button>
+    <div id="config-status">Reading saved state...</div>
+    <p class="help">Tokens stay on the card in an owner-only file and are never
+       echoed to this page. Blank fields keep the existing value. Use
+       WIGLE UPLOAD, WDG UPLOAD or UPLOAD BOTH in the wardrive payload.</p>
   </section>
   <section class="panel">
     <div class="legend">ACCESS URL / evidence files</div>
@@ -192,6 +220,7 @@ function pressButton(key,kind){
 document.getElementById('term').onclick=()=>sendKey('t', []);
 
 window.addEventListener('keydown',e=>{
+  if(e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   if(['Shift','Control','Alt','Meta','Fn'].includes(e.key)){e.preventDefault();return;}
   let key=NAMED[e.key]; let mods=[];
   if(!key && /^F\d+$/.test(e.key)) key=e.key.toLowerCase();
@@ -244,7 +273,38 @@ document.getElementById('observer').onclick=()=>{
       `OBSERVER: ${observer?'ON':'OFF'}`;
   }).catch(()=>{});
 };
-renderKeys(); poll();
+async function loadConfig(){
+  try{
+    const c=await fetch('/api/config',{cache:'no-store'}).then(r=>r.json());
+    document.getElementById('wigle-state').textContent=c.wigle_token?'SET':'EMPTY';
+    document.getElementById('wdg-state').textContent=c.wdgwars_key?'SET':'EMPTY';
+  }catch(_){
+    document.getElementById('config-status').textContent='token status unavailable';
+  }
+}
+async function saveTokens(){
+  const wigle=document.getElementById('wigle-token').value.trim();
+  const wdg=document.getElementById('wdg-key').value.trim();
+  const body={};
+  if(wigle) body.wigle_token=wigle;
+  if(wdg) body.wdgwars_key=wdg;
+  const out=document.getElementById('config-status');
+  if(!Object.keys(body).length){out.textContent='ENTER AT LEAST ONE TOKEN';return;}
+  try{
+    const r=await fetch('/api/config',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const s=await r.json();
+    out.textContent=s.ok?('SAVED '+(s.saved||[]).join(' + ')):
+      ('FAILED '+(s.error||r.status));
+    if(s.ok){
+      document.getElementById('wigle-token').value='';
+      document.getElementById('wdg-key').value='';
+    }
+  }catch(_){out.textContent='SAVE FAILED';}
+  loadConfig();
+}
+document.getElementById('save-tokens').onclick=saveTokens;
+renderKeys(); poll(); loadConfig();
 </script>
 </body>
 </html>
@@ -349,6 +409,8 @@ def _list_files() -> list[dict[str, str]]:
         for path in root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in FILE_SUFFIXES:
                 continue
+            if _is_hidden_file(path, root):
+                continue
             try:
                 relative = path.relative_to(root).as_posix()
             except ValueError:
@@ -370,6 +432,8 @@ def _safe_file(raw: str) -> Path | None:
         return None
     if not candidate.is_file() or candidate.suffix.lower() not in FILE_SUFFIXES:
         return None
+    if _is_hidden_file(candidate, root):
+        return None
     return candidate
 
 
@@ -380,6 +444,78 @@ def _log_lines() -> list[str]:
         return [line.strip() for line in text.splitlines() if line.strip()][-50:]
     except OSError:
         return []
+
+
+WARDROVE_CONFIG = Path("wardrive") / "config.json"
+TOKEN_KEYS = ("wigle_token", "wdgwars_key")
+
+
+def _wardrive_config() -> Path:
+    return _data_root() / WARDROVE_CONFIG
+
+
+def _is_hidden_file(path: Path, root: Path) -> bool:
+    """Keep the wardrive token file out of the unauthenticated file browser."""
+    try:
+        relative = path.relative_to(root).as_posix()
+    except ValueError:
+        return True
+    return relative == WARDROVE_CONFIG.as_posix()
+
+
+def _read_tokens() -> dict:
+    try:
+        value = json.loads(_wardrive_config().read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _token_flags() -> dict[str, bool]:
+    """Report presence only; never send stored token values to the browser."""
+    cfg = _read_tokens()
+    return {
+        "wigle_token": bool(cfg.get("wigle_token") or cfg.get("wigle")),
+        "wdgwars_key": bool(cfg.get("wdgwars_key") or cfg.get("wdg_key") or
+                            cfg.get("wdg")),
+    }
+
+
+def _normalise_wigle(value: str) -> str:
+    value = value.strip()
+    if value.lower().startswith("basic "):
+        return value
+    if ":" in value:
+        encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+        return "Basic " + encoded
+    return value
+
+
+def _save_tokens(updates: dict[str, str]) -> list[str]:
+    """Merge only supported token keys and preserve unrelated config values."""
+    cfg = _read_tokens()
+    saved: list[str] = []
+    if updates.get("wigle_token"):
+        cfg["wigle_token"] = _normalise_wigle(updates["wigle_token"])
+        saved.append("wigle_token")
+    if updates.get("wdgwars_key"):
+        cfg["wdgwars_key"] = updates["wdgwars_key"].strip()
+        saved.append("wdgwars_key")
+    if not saved:
+        return []
+    path = _wardrive_config()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(str(path) + ".tmp")
+    try:
+        tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    return saved
 
 
 def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
@@ -423,6 +559,9 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
             elif path == "/api/url":
                 body = json.dumps({"url": local_address(self.server.server_port)}).encode()
                 self.reply(200, body, "application/json")
+            elif path == "/api/config":
+                body = json.dumps(_token_flags()).encode("utf-8")
+                self.reply(200, body, "application/json")
             elif path == "/api/files":
                 body = json.dumps({"files": _list_files()}).encode()
                 self.reply(200, body, "application/json")
@@ -459,6 +598,46 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
                 else:
                     state["observer"] = not state["observer"]
                 body = json.dumps({"ok": True, "observer": state["observer"]}).encode()
+                self.reply(200, body, "application/json")
+                return
+            if path == "/api/config":
+                if state["observer"]:
+                    body = json.dumps({"ok": False,
+                                       "error": "observer mode"}).encode()
+                    self.reply(403, body, "application/json")
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    payload = json.loads(
+                        self.rfile.read(length).decode("utf-8"))
+                    if not isinstance(payload, dict):
+                        raise ValueError("invalid config")
+                    updates: dict[str, str] = {}
+                    for key in TOKEN_KEYS:
+                        value = payload.get(key)
+                        if value is None:
+                            continue
+                        if not isinstance(value, str) or len(value) > 256:
+                            raise ValueError("invalid token")
+                        value = value.strip()
+                        if value:
+                            updates[key] = value
+                    if not updates:
+                        raise ValueError("no tokens supplied")
+                except (ValueError, TypeError, UnicodeDecodeError) as exc:
+                    body = json.dumps({"ok": False, "error": str(exc)}).encode()
+                    self.reply(400, body, "application/json")
+                    return
+                try:
+                    saved = _save_tokens(updates)
+                except OSError as exc:
+                    body = json.dumps({"ok": False,
+                                       "error": str(exc)}).encode()
+                    self.reply(500, body, "application/json")
+                    return
+                result = {"ok": True, "saved": saved}
+                result.update(_token_flags())
+                body = json.dumps(result).encode()
                 self.reply(200, body, "application/json")
                 return
             if path != "/api/key":

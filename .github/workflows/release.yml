@@ -34,6 +34,7 @@ jobs:
           python3 scripts/test-field-extras.py >/dev/null
           python3 scripts/test-ota.py >/dev/null
           python3 scripts/test-wardrive.py >/dev/null
+          python3 scripts/test-web-config.py >/dev/null
       - name: Validate payloads and write index
         run: python3 scripts/validate-payloads.py --write-index
       - name: Determine next version

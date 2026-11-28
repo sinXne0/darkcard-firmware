@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import urllib.error
 from pathlib import Path
 
@@ -25,7 +26,7 @@ spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.2.0")
+check("version bumped", wd.VERSION, "1.3.0")
 
 work = Path(tempfile.mkdtemp(prefix="darkcard-wardrive-test-"))
 data = work / "wardrive"
@@ -265,5 +266,69 @@ check("stale PID cleared", wd.LIVE["pid"], 0)
 check("saved state stopped", json.loads(wd.STATE.read_text())["running"],
       False)
 wd.refresh_hardware = saved_refresh
+
+
+# Runtime dashboard: compact telemetry, token state and explicit upload rows.
+wd.LIVE.update({
+    "iface": "wlan1", "running": True, "note": "",
+    "last_upload": "WIGLE:2/2 OK", "adapter_test": "ALFA OK wlan1 12 AP",
+})
+wd.HARDWARE.update({"mode": "monitor"})
+wd.GPS_LAST.update({
+    "mode": 3, "sats": 12, "lat": 51.5123, "lon": -0.1234,
+    "seen": time.monotonic(), "daemon": 1,
+})
+wd.CONFIG.write_text(json.dumps({"wigle_token": "Basic abc",
+                                 "wdgwars_key": "key"}), encoding="utf-8")
+lines = wd.dashboard_lines(4)
+check("dashboard eight lines", len(lines), 8)
+check("dashboard fits 42 columns", max(len(line) for line in lines) <= 42, True)
+check("dashboard scan and AP count",
+      "LIVE" in lines[0] and f"AP {len(wd.SEEN):04d}" in lines[0], True)
+check("dashboard GPS telemetry",
+      "GPS:3D/12" in lines[1] and "51.5123" in lines[1], True)
+check("dashboard adapter telemetry",
+      "IF wlan1" in lines[2] and "ALFA:OK" in lines[2], True)
+check("dashboard token state", "KEY W:SET D:SET" in lines[3], True)
+check("dashboard last upload", "LAST WIGLE:2/2 OK" in lines[3], True)
+joined = " ".join(lines)
+check("dashboard upload rows",
+      "WIGLE UPLOAD" in joined and "WDG UPLOAD" in joined and
+      "UPLOAD BOTH" in joined, True)
+check("dashboard selection marker", lines[6].startswith(">5 "), True)
+check("dashboard footer fits", len(wd.status_footer()) <= 52, True)
+
+wd.CONFIG.write_text("{}", encoding="utf-8")
+check("empty token state", "KEY W:-" in wd.dashboard_lines(0)[3], True)
+
+
+class SequenceAPI:
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = list(keys)
+        self.screens: list[list[str]] = []
+
+    def screen(self, _title, lines, _footer) -> None:
+        self.screens.append(list(lines))
+
+    def message(self, *_args, **_kwargs) -> None:
+        pass
+
+    def read_key(self, *_args) -> str:
+        return self.keys.pop(0) if self.keys else "esc"
+
+
+saved_upload = wd.upload
+wd.upload = lambda _target, all_files=False, progress=None: "WIGLE:1/1 OK"
+api = SequenceAPI(["5", "esc"])
+wd.run(api)
+check("upload result recorded", wd.LIVE["last_upload"], "WIGLE:1/1 OK")
+check("upload result on dashboard",
+      any("LAST WIGLE:1/1 OK" in line for line in api.screens[-1]), True)
+
+api = SequenceAPI(["x", "esc"])
+wd.run(api)
+check("linear menu navigation preserved",
+      any(">2 " in line for line in api.screens[-1]), True)
+wd.upload = saved_upload
 
 print("WARDROVE RELIABILITY CHECKS PASSED")
