@@ -15,13 +15,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "darkcard"))
 
+import apps  # noqa: E402
 import launcher  # noqa: E402
 import ota  # noqa: E402
 import payloads  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
 import webdevice  # noqa: E402
-from ui import KEY_NAMES, Keyboard  # noqa: E402
+from ui import KEY_NAMES, Keyboard, PRIVILEGED  # noqa: E402
 
 CLOCK = [0.0]
 _real_monotonic = launcher.time.monotonic
@@ -297,6 +298,137 @@ try:
     check("web OK toggles on then off", service["state"], "inactive")
 finally:
     launcher.run = web_run
+
+# Wi-Fi tools: original menu, passive handshake capture, no injection frames.
+check("wifi tools settings item", "WIFI TOOLS" in launcher.SETTINGS_ITEMS, True)
+check("wifi tools settings action",
+      "WifiTools(screen=self.screen, keys=self.keys).run()" in launcher_source,
+      True)
+check("airodump privileged", "airodump-ng" in PRIVILEGED, True)
+check("wifi tools passive",
+      "no deauth" in Path(apps.__file__).read_text().lower(), True)
+
+apps_run = apps.run
+apps_calls: list[list[str]] = []
+
+
+def fake_apps_run(command, timeout=15):
+    apps_calls.append(command)
+    if command == ["iw", "dev"]:
+        return "Interface wlan0\nInterface wlan1\nInterface wlan1mon\n"
+    if command == ["iw", "dev", "wlan1", "info"]:
+        return "Interface wlan1\n\ttype monitor\n"
+    if command[:3] == ["ip", "-br", "link"]:
+        return "wlan1 UP mode DEFAULT"
+    return ""
+
+
+apps.run = fake_apps_run
+try:
+    check("preferred wifi adapter", apps.preferred_wifi_adapter(), "wlan1")
+    check("wifi info", apps.wifi_info("wlan1"),
+          {"mode": "monitor", "state": "UP"})
+    apps_calls.clear()
+    check("set monitor", apps.set_wifi_mode("wlan1", True), "MONITOR ON")
+    check("monitor commands", apps_calls, [
+        ["ip", "link", "set", "wlan1", "down"],
+        ["iw", "dev", "wlan1", "set", "monitor", "none"],
+        ["ip", "link", "set", "wlan1", "up"],
+    ])
+finally:
+    apps.run = apps_run
+
+with tempfile.TemporaryDirectory() as td:
+    scan = Path(td) / "scan-01.csv"
+    scan.write_text(
+        "BSSID,First,Last,channel,Speed,Privacy,Cipher,Auth,Power,Beacons,"
+        "IV,IP,IDlen,SSID,Key\n"
+        "AA:BB:CC:DD:EE:FF,a,b,6,54,WPA2,CCMP,PSK,-40,10,0,0.0.0.0,"
+        "8,HomeNet,\n")
+    check("scan csv parse", apps.parse_scan_csv(scan), [{
+        "ssid": "HomeNet", "bssid": "AA:BB:CC:DD:EE:FF",
+        "chan": "6", "sec": "WPA2",
+    }])
+    log = Path(td) / "hs.log"
+    check("handshake missing", apps.handshake_seen(log), False)
+    log.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n")
+    check("handshake found", apps.handshake_seen(log), True)
+
+
+class FakeProc:
+    def __init__(self, command, **kwargs):
+        self.command = command
+        self.result = None
+        self.pid = 999999999
+        self.log = kwargs["stdout"]
+        self.log.write(b"started\n")
+        self.log.flush()
+
+    def poll(self):
+        return self.result
+
+    def terminate(self):
+        self.result = 0
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def fake_tools_run(command, timeout=15):
+    if command == ["iw", "dev"]:
+        return "Interface wlan1\n"
+    if command == ["iw", "dev", "wlan1", "info"]:
+        return "type monitor\n"
+    if command[:3] == ["ip", "-br", "link"]:
+        return "wlan1 UP"
+    return ""
+
+
+with tempfile.TemporaryDirectory() as td:
+    old_dir, old_popen = apps.WIFI_DIR, apps.subprocess.Popen
+    apps.WIFI_DIR = Path(td)
+    apps.subprocess.Popen = FakeProc
+    apps.run = fake_tools_run
+    try:
+        tools = apps.WifiTools(screen=webdevice.WebScreen(),
+                               keys=webdevice.WebKeys())
+        check("wifi tools menu", tools.view, "menu")
+        tools.on_key("ok")  # adapter status toggle
+        tools.selected = 1
+        tools.on_key("ok")
+        check("wifi tools scan view", tools.view, "targets")
+        check("wifi tools passive scan",
+              "--bssid" in tools.proc.command, False)
+        Path(td, "scan-01.csv").write_text(
+            "BSSID,First,Last,channel,Speed,Privacy,Cipher,Auth,Power,Beacons,"
+            "IV,IP,IDlen,SSID,Key\n"
+            "AA:BB:CC:DD:EE:FF,a,b,6,54,WPA2,CCMP,PSK,-40,10,0,0.0.0.0,"
+            "8,HomeNet,\n")
+        tools.proc.result = 0
+        tools.tick()
+        check("wifi tools target found",
+              [n["ssid"] for n in tools.networks], ["HomeNet"])
+        tools.on_key("ok")
+        check("wifi tools target chosen", tools.target["ssid"], "HomeNet")
+        check("wifi tools capture armed", tools.selected, 2)
+        tools.on_key("ok")
+        check("wifi tools capture view", tools.view, "capture")
+        cmd = tools.proc.command
+        check("wifi tools capture bssid",
+              cmd[cmd.index("--bssid") + 1], "AA:BB:CC:DD:EE:FF")
+        check("wifi tools capture channel",
+              cmd[cmd.index("--channel") + 1], "6")
+        tools.proc.log.write(b"WPA handshake: AA:BB:CC:DD:EE:FF\n")
+        tools.proc.log.flush()
+        tools.proc.result = 0
+        tools.tick()
+        check("wifi tools handshake result", tools.status, "HS CAPTURED")
+        check("wifi tools capture done", tools.view, "menu")
+        tools.keys.close()
+    finally:
+        apps.WIFI_DIR = old_dir
+        apps.subprocess.Popen = old_popen
+        apps.run = apps_run
 
 # Wi-Fi profiles are saved with autoconnect and rejoined on boot.
 real_run = launcher.run

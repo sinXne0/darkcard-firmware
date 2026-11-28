@@ -102,6 +102,26 @@ official **APP STORE** binary and Store apps remain device-only because they
 take over the real LCD. The service listens on `0.0.0.0:8080` with **no
 authentication** by design, so only expose it on a network you control.
 
+## Wi-Fi tools (authorized networks only)
+
+**Settings → WIFI TOOLS** is an original DarkCard app for the Alfa AWUS036ACS
+(or another non-`wlan0` adapter). It never takes over the connected `wlan0`.
+
+- **ADAPTER** — shows `iface mode state`; `OK` toggles managed/monitor mode.
+- **SCAN TARGETS** — runs a 10-second `airodump-ng` CSV scan and lists up to
+  eight WPA/WPA2 networks with channel and privacy. `R` rescans; `OK` selects.
+- **CAPTURE HANDSHAKE** — starts a 90-second passive capture with
+  `airodump-ng --bssid ... --channel ...`. The screen counts down and shows
+  `HS CAPTURED` if a WPA handshake appears in the log. `Esc` stops early.
+- **CAPTURES** — lists saved `~/.local/share/darkcard/wifi/hs_*.cap` files and
+  marks those with a handshake in the matching log.
+- **AUTH NOTE** — on-screen reminder of the authorised-use rule.
+
+This is deliberately passive: no deauthentication, injection or WPS attack is
+sent. `airodump-ng`, `iw` and `ip` are added to the privileged-command list so
+the launcher can run them through `sudo -n` without prompting. Only capture on
+networks you own or are explicitly authorised to test.
+
 ## Remembered Wi‑Fi
 
 Networks connected through **Settings → Wi‑Fi scan + connect** are saved as

@@ -28,6 +28,7 @@ from ui import (  # noqa: E402
 
 from apps import (  # noqa: E402
     BluetoothRecon, CameraMic, FieldUtilities, GPIOTools, IRToolkit, WifiRecon,
+    WifiTools,
 )
 import ota  # noqa: E402
 import payloads  # noqa: E402
@@ -54,8 +55,8 @@ APPS = [
     ("SETTINGS", "GE", SOFT, "settings", None),
 ]
 SETTINGS_ITEMS = [
-    "WIFI SCAN + CONNECT", "WIFI STATUS", "SYSTEM INFO", "KEYBOARD TEST",
-    "OTA UPDATE", "VIRTUAL WEB UI", "BACK",
+    "WIFI SCAN + CONNECT", "WIFI STATUS", "WIFI TOOLS", "SYSTEM INFO",
+    "KEYBOARD TEST", "OTA UPDATE", "VIRTUAL WEB UI", "BACK",
 ]
 # Number row plus letters that do not collide with F/X/Z/C navigation.
 SHORTCUTS = {
@@ -708,12 +709,14 @@ class Launcher:
                 elif choice == 1:
                     self.wifi_status()
                 elif choice == 2:
-                    self.show_system_info()
+                    WifiTools(screen=self.screen, keys=self.keys).run()
                 elif choice == 3:
-                    self.keyboard_test()
+                    self.show_system_info()
                 elif choice == 4:
-                    self.show_ota()
+                    self.keyboard_test()
                 elif choice == 5:
+                    self.show_ota()
+                elif choice == 6:
                     self.show_web_status()
                 else:
                     return

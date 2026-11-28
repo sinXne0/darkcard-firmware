@@ -52,8 +52,10 @@ partitions and asks for typed confirmation. It erases the card.
 - Opening **APP STORE** refreshes apt package indexes when they are missing or
   older than 12 hours. Keep Wi‑Fi connected for the first download; this is what
   lets the official Store install dependencies that are not preinstalled.
-- **Settings → VIRTUAL WEB UI** shows the address of the browser-accessible
-  virtual Cardputer Zero (`http://<device-ip>:8080`).
+- **Settings → WIFI TOOLS** opens the Wi‑Fi tools menu (adapter, target scan,
+  passive WPA handshake capture and saved captures).
+- **Settings → VIRTUAL WEB UI** shows the address and start/stop controls for the
+  browser-accessible virtual Cardputer Zero (`http://<device-ip>:8080`).
 
 The animated boot asset is `assets/boot.gif` (320x170). `darkcard-boot.service`
 plays it on the LCD until the launcher takes over; the vendor static splash is
@@ -76,6 +78,18 @@ It:
 Wi-Fi profiles are saved with autoconnect enabled. On boot the launcher enables
 the radio and rejoins a remembered network automatically, so users do not need
 to reconnect each time.
+
+## Wi-Fi tools (authorized networks only)
+
+**Settings → WIFI TOOLS** is an original DarkCard menu for the Alfa/USB adapter.
+It can switch the adapter between managed and monitor mode, run a passive target
+scan, select a WPA network and capture its 4-way handshake with `airodump-ng`,
+then list saved `.cap` files under
+`~/.local/share/darkcard/wifi/`. Use `OK` to run an item, `F/X` to move and
+`Esc` to go back or stop a running capture.
+
+Capture is passive: DarkCard sends no deauthentication or injection frames. Only
+test networks you own or are explicitly authorised to test.
 
 ## Virtual Cardputer Zero (web UI)
 

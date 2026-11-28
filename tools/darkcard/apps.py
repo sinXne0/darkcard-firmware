@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
+import signal
 import struct
 import subprocess
 import time
@@ -20,8 +22,10 @@ from ui import (
 HOME = Path(os.environ.get("HOME", "/home/kali"))
 DATA = HOME / ".local/share/darkcard"
 PICS = HOME / "Pictures/darkcard"
+WIFI_DIR = DATA / "wifi"
 DATA.mkdir(parents=True, exist_ok=True)
 PICS.mkdir(parents=True, exist_ok=True)
+WIFI_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def rows(d, items: list[str], selected: int, start: int = BAR + 6,
@@ -119,6 +123,325 @@ class WifiRecon(App):
             idx = menu_index(key, len(self.networks), self.selected)
             if idx is not None:
                 self.selected = idx
+        return True
+
+
+# ── Wi-Fi tools (authorized networks only) ────────────────────────────────────
+def wifi_interfaces() -> list[str]:
+    out = run(["iw", "dev"], timeout=5)
+    return re.findall(r"Interface\s+(\S+)", out)
+
+
+def preferred_wifi_adapter() -> str:
+    """Prefer the Alfa/USB adapter; never take over the connected wlan0."""
+    names = [n for n in wifi_interfaces() if not n.endswith("mon")]
+    for name in names:
+        if name.startswith("wlan") and name != "wlan0":
+            return name
+    return names[0] if names else "wlan1"
+
+
+def wifi_info(iface: str) -> dict[str, str]:
+    raw = run(["iw", "dev", iface, "info"], timeout=5)
+    match = re.search(r"type\s+(\S+)", raw)
+    link = run(["ip", "-br", "link", "show", "dev", iface], timeout=5)
+    parts = link.split()
+    return {
+        "mode": match.group(1) if match else "?",
+        "state": parts[1] if len(parts) > 1 else "?",
+    }
+
+
+def set_wifi_mode(iface: str, monitor: bool) -> str:
+    if monitor:
+        commands = [
+            ["ip", "link", "set", iface, "down"],
+            ["iw", "dev", iface, "set", "monitor", "none"],
+            ["ip", "link", "set", iface, "up"],
+        ]
+    else:
+        commands = [
+            ["ip", "link", "set", iface, "down"],
+            ["iw", "dev", iface, "set", "type", "managed"],
+            ["ip", "link", "set", iface, "up"],
+        ]
+    for command in commands:
+        result = run(command, timeout=8)
+        if result.startswith("error:"):
+            return f"MODE FAIL {result[7:][:24]}"
+    return "MONITOR ON" if monitor else "MANAGED ON"
+
+
+def parse_scan_csv(path: Path) -> list[dict[str, str]]:
+    found: list[dict[str, str]] = []
+    try:
+        with path.open(newline="", encoding="utf-8", errors="replace") as fh:
+            for row in csv.reader(fh):
+                if len(row) < 14:
+                    continue
+                bssid = row[0].strip()
+                if not re.fullmatch(r"[0-9A-Fa-f:]{17}", bssid):
+                    continue
+                found.append({
+                    "ssid": row[13].strip() or "(hidden)",
+                    "bssid": bssid,
+                    "chan": row[3].strip() or "?",
+                    "sec": row[5].strip() or "?",
+                })
+    except OSError:
+        return []
+    return found[:8]
+
+
+def handshake_seen(log: Path) -> bool:
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "WPA handshake" in text or "WPA HALF" in text
+
+
+def capture_files() -> list[Path]:
+    try:
+        files = [p for p in WIFI_DIR.glob("hs_*")
+                 if p.suffix in (".cap", ".pcap")]
+        return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:8]
+    except OSError:
+        return []
+
+
+class WifiTools(App):
+    """Passive WPA handshake capture for networks you are authorised to test."""
+
+    title = "DARKCARD // WIFI TOOLS"
+    subtitle = "own networks only"
+    ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "CAPTURES",
+             "AUTH NOTE"]
+    SCAN_SECONDS = 10
+    CAPTURE_SECONDS = 90
+
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
+        self.selected = 0
+        self.view = "menu"
+        self.iface = preferred_wifi_adapter()
+        self.networks: list[dict[str, str]] = []
+        self.target_sel = 0
+        self.target: dict[str, str] | None = None
+        self.files: list[Path] = []
+        self.proc: subprocess.Popen | None = None
+        self._log_fh = None
+        self.started = 0.0
+        self.log = WIFI_DIR / "tools.log"
+        self.status = f"{self.iface} {wifi_info(self.iface)['mode']}"
+
+    def _start_proc(self, command: list[str], log: Path) -> bool:
+        self.log = log
+        try:
+            self._log_fh = log.open("ab")
+            self.proc = subprocess.Popen(
+                command, stdout=self._log_fh, stderr=subprocess.STDOUT,
+                start_new_session=True)
+        except (OSError, ValueError) as exc:
+            if self._log_fh is not None:
+                self._log_fh.close()
+                self._log_fh = None
+            self.proc = None
+            self.status = f"START FAIL {str(exc)[:24]}"
+            return False
+        self.started = time.monotonic()
+        return True
+
+    def _stop_proc(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except OSError:
+                    pass
+        if self._log_fh is not None:
+            self._log_fh.close()
+            self._log_fh = None
+
+    def refresh_status(self) -> None:
+        info = wifi_info(self.iface)
+        self.status = f"{self.iface} {info['mode']} {info['state']}"
+
+    def toggle_monitor(self) -> None:
+        if self.proc is not None:
+            self.status = "BUSY: stop capture"
+            return
+        monitor = wifi_info(self.iface)["mode"] != "monitor"
+        self.status = set_wifi_mode(self.iface, monitor)
+        if not self.status.startswith("MODE FAIL"):
+            self.refresh_status()
+
+    def start_scan(self) -> None:
+        if self.proc is not None:
+            return
+        if wifi_info(self.iface)["mode"] != "monitor":
+            state = set_wifi_mode(self.iface, True)
+            if state.startswith("MODE FAIL"):
+                self.status = state
+                return
+        for old in WIFI_DIR.glob("scan-*.csv"):
+            old.unlink(missing_ok=True)
+        prefix = WIFI_DIR / "scan"
+        command = ["sudo", "-n", "airodump-ng", "--output-format", "csv",
+                   "-w", str(prefix), self.iface]
+        log = WIFI_DIR / "scan.log"
+        if self._start_proc(command, log):
+            self.networks = []
+            self.target_sel = 0
+            self.view = "targets"
+            self.status = f"scanning {self.SCAN_SECONDS}s ..."
+
+    def start_capture(self) -> None:
+        if self.proc is not None:
+            return
+        if not self.networks:
+            self.status = "scan targets first"
+            return
+        if wifi_info(self.iface)["mode"] != "monitor":
+            state = set_wifi_mode(self.iface, True)
+            if state.startswith("MODE FAIL"):
+                self.status = state
+                return
+        self.target = self.networks[self.target_sel]
+        stamp = time.strftime("%Y%m%dT%H%M%S")
+        prefix = WIFI_DIR / f"hs_{stamp}"
+        command = ["sudo", "-n", "airodump-ng",
+                   "--bssid", self.target["bssid"],
+                   "--channel", self.target["chan"],
+                   "--write", str(prefix), "--output-format", "pcap",
+                   self.iface]
+        if self._start_proc(command, Path(str(prefix) + ".log")):
+            self.view = "capture"
+            self.status = "waiting for WPA handshake"
+
+    def tick(self) -> None:
+        if self.proc is None:
+            return
+        elapsed = time.monotonic() - self.started
+        if self.view == "targets" and (
+                self.proc.poll() is not None or elapsed >= self.SCAN_SECONDS):
+            self._stop_proc()
+            csv_files = sorted(WIFI_DIR.glob("scan-*.csv"))
+            self.networks = parse_scan_csv(csv_files[-1]) if csv_files else []
+            self.status = (f"{len(self.networks)} targets" if self.networks
+                           else "no WPA targets")
+        elif self.view == "capture" and (
+                self.proc.poll() is not None or elapsed >= self.CAPTURE_SECONDS):
+            self._stop_proc()
+            self.status = ("HS CAPTURED" if handshake_seen(self.log)
+                           else "NO HANDSHAKE")
+            self.view = "menu"
+
+    def draw(self):
+        img, d = base_frame(self.title, self.subtitle)
+        if self.view == "capture":
+            left = max(0, self.CAPTURE_SECONDS -
+                       int(time.monotonic() - self.started))
+            bssid = (self.target or {}).get("bssid", "")
+            d.text((8, BAR + 16), f"CAPTURE  {left:>3}s",
+                   font=font(14, bold=True), fill=GREEN)
+            d.text((8, BAR + 40), bssid, font=font(10), fill=WHITE)
+            d.text((8, H - 13), "waiting for handshake / ESC stops",
+                   font=font(8), fill=CYAN)
+            return img
+        if self.view == "targets":
+            if not self.networks:
+                d.text((8, BAR + 18), self.status, font=font(10), fill=WHITE)
+            else:
+                rows(d, [f"{n['ssid'][:20]:20} ch{n['chan']:<3} {n['sec'][:6]}"
+                         for n in self.networks], self.target_sel,
+                     end=H - 22, size=8)
+            d.text((6, H - 12), self.status, font=font(8), fill=CYAN)
+            return img
+        if self.view == "files":
+            if not self.files:
+                d.text((8, BAR + 18), "no captures yet", font=font(10), fill=WHITE)
+            else:
+                rows(d, [f"{p.name[:24]:24} "
+                         f"{'HS' if handshake_seen(Path(str(p.with_suffix('')) + '.log')) else '--'}"
+                         for p in self.files], self.target_sel,
+                     end=H - 22, size=8)
+            d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
+            return img
+        if self.view == "auth":
+            text_block(d, "Use only on networks you own or are\n"
+                       "authorised to test. Capture is passive:\n"
+                       "no deauth or injection is sent.",
+                       8, BAR + 12, W - 16, size=9)
+            d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
+            return img
+        rows(d, self.ITEMS, self.selected, start=BAR + 8, end=H - 28)
+        d.text((6, H - 21), self.status, font=font(8), fill=CYAN)
+        d.text((6, H - 11), "OK RUN  FX/JK MOVE  ESC BACK",
+               font=font(8), fill=DIM)
+        return img
+
+    def on_key(self, key: str) -> bool:
+        if key in ("esc", "bs", "z", "h") and self.view != "menu":
+            if self.view == "capture":
+                self._stop_proc()
+                self.status = ("HS CAPTURED" if handshake_seen(self.log)
+                               else "CAPTURE STOPPED")
+            self.view = "menu"
+            return True
+        if key in ("esc", "bs", "z", "h"):
+            return False
+        if self.view in ("capture", "auth"):
+            return True
+        if self.view == "files":
+            if self.files:
+                idx = menu_index(key, len(self.files), self.target_sel)
+                if idx is not None:
+                    self.target_sel = idx
+            return True
+        if self.view == "targets":
+            idx = menu_index(key, len(self.networks), self.target_sel)
+            if idx is not None:
+                self.target_sel = idx
+            elif key == "r":
+                self.start_scan()
+            elif key == "ok" and self.networks:
+                self.target = self.networks[self.target_sel]
+                self.selected = 2
+                self.view = "menu"
+                self.status = f"TARGET {self.target['ssid'][:24]}"
+            return True
+        idx = menu_index(key, len(self.ITEMS), self.selected)
+        if idx is not None:
+            self.selected = idx
+        if key == "ok":
+            choice = self.selected
+            if choice == 0:
+                self.toggle_monitor()
+            elif choice == 1:
+                self.start_scan()
+            elif choice == 2:
+                self.start_capture()
+            elif choice == 3:
+                self.files = capture_files()
+                self.target_sel = 0
+                self.view = "files"
+            elif choice == 4:
+                self.view = "auth"
         return True
 
 
