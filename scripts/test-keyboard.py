@@ -8,6 +8,7 @@ import json
 import struct
 import sys
 import tempfile
+import types
 import threading
 from collections import deque
 from pathlib import Path
@@ -469,6 +470,48 @@ with tempfile.TemporaryDirectory() as td:
         apps.WIFI_DIR = old_dir
         apps.subprocess.Popen = old_popen
         apps.run = apps_run
+
+# The wardrive payload is reachable from the Wi-Fi section too, using the
+# same PayloadAPI as the PAYLOADS tile (with this app's screen and keys).
+check("wardrive in wifi section",
+      "WARDRIVE" in apps.WifiTools.ITEMS and
+      "self.run_wardrive()" in Path(apps.__file__).read_text(), True)
+ran: list = []
+fake_wardrive = types.SimpleNamespace(
+    run=lambda api: (ran.append(api),
+                     api.screen("WARDRIVE", ["payload ran"], "OK BACK")))
+real_payload_calls = (payloads.fetch_index, payloads.ensure_installed,
+                      payloads.load_module)
+
+
+class ScreenSpy:
+    def __init__(self):
+        self.images = []
+
+    def show(self, image):
+        self.images.append(image)
+
+    def close(self):
+        pass
+
+
+payloads.fetch_index = lambda: {"payloads": [
+    {"id": "wardrive", "version": "1.1.0"}]}
+payloads.ensure_installed = lambda entry: None
+payloads.load_module = lambda payload_id: fake_wardrive
+try:
+    spy = ScreenSpy()
+    drive_keys = webdevice.WebKeys()
+    drive = apps.WifiTools(screen=spy, keys=drive_keys)
+    drive.selected = 7
+    drive.on_key("ok")
+    check("wardrive payload launched",
+          len(ran) == 1 and isinstance(ran[0], payloads.PayloadAPI), True)
+    check("wardrive payload screen", len(spy.images) >= 1, True)
+    drive_keys.close()
+finally:
+    (payloads.fetch_index, payloads.ensure_installed,
+     payloads.load_module) = real_payload_calls
 
 # Wi-Fi profiles are saved with autoconnect and rejoined on boot.
 real_run = launcher.run

@@ -245,7 +245,7 @@ class WifiTools(App):
     title = "DARKCARD // WIFI"
     subtitle = "recon + attacks / authorised only"
     ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "DEAUTH BURST",
-             "CAPTURES", "AUTH NOTE", "RECON SCAN"]
+             "CAPTURES", "AUTH NOTE", "RECON SCAN", "WARDRIVE"]
     SCAN_SECONDS = 10
     CAPTURE_SECONDS = 90
 
@@ -314,6 +314,51 @@ class WifiTools(App):
     def show_recon(self) -> None:
         """Explicit passive iw scan; never run on section entry."""
         WifiRecon(screen=self.screen, keys=self.keys).run()
+        self.refresh_status()
+
+    # The wardrive payload expects the small PayloadAPI host surface. Providing
+    # it here lets the payload run inside the Wi-Fi section with this app's
+    # screen/keyboard, including the virtual web device's injected ones.
+    def draw_lines(self, title: str, lines: list[str], footer: str = ""):
+        img, d = base_frame(title)
+        for i, line in enumerate(lines[:8]):
+            d.text((8, BAR + 7 + i * 15), line[:42], font=font(10),
+                   fill=GREEN if i == 0 else WHITE)
+        d.text((6, H - 11), footer[:52], font=font(8), fill=DIM)
+        return img
+
+    def message(self, lines: list[str], seconds: float = 3.0) -> None:
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            self.screen.show(self.draw_lines("DARKCARD", lines,
+                                             "OK/ESC: continue"))
+            if self.keys.read(0.1) in ("ok", "esc", "bs"):
+                break
+
+    def read_key(self, timeout: float = 0.15):
+        return self.keys.read(timeout)
+
+    def run_wardrive(self) -> None:
+        """Launch the reviewed wardrive payload from the Wi-Fi section."""
+        import payloads
+        try:
+            entries = payloads.fetch_index().get("payloads", [])
+        except Exception:
+            entries = []
+        entry = next((e for e in entries if e.get("id") == "wardrive"), None)
+        if entry is None:
+            entry = next((e for e in payloads.discover()
+                          if e.get("id") == "wardrive"), None)
+        if entry is None:
+            self.message(["WARDRIVE PAYLOAD NOT FOUND",
+                          "check payload index / OTA"], seconds=5)
+            return
+        try:
+            payloads.ensure_installed(entry)
+            module = payloads.load_module(entry["id"])
+            module.run(payloads.PayloadAPI(self))
+        except Exception as exc:
+            self.message([f"WARDRIVE ERROR {str(exc)[:24]}"], seconds=5)
         self.refresh_status()
 
     def toggle_monitor(self) -> None:
@@ -527,6 +572,8 @@ class WifiTools(App):
                 self.view = "auth"
             elif choice == 6:
                 self.show_recon()
+            elif choice == 7:
+                self.run_wardrive()
         return True
 
 
