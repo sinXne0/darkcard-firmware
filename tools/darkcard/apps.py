@@ -43,8 +43,8 @@ class WifiRecon(App):
     title = "DARKCARD // WIFI"
     subtitle = "passive"
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
         self.networks: list[tuple[str, str, str, str, str]] | None = None
         self.selected = 0
         self.detail = False
@@ -127,8 +127,8 @@ class BluetoothRecon(App):
     title = "DARKCARD // BLUETOOTH"
     subtitle = "LE scan"
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
         self.devices: list[tuple[str, str]] | None = None
         self.selected = 0
         self.detail = False
@@ -186,8 +186,8 @@ class IRToolkit(App):
     subtitle = "tx/rx"
     ITEMS = ["Capture 5s", "Replay last", "Saved signals", "Clear saved"]
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
         self.selected = 0
         self.status = self.find_devices()
         self.store = DATA / "ir.json"
@@ -265,8 +265,8 @@ class GPIOTools(App):
     subtitle = "bus scan"
     TABS = ["I2C", "GPIO", "DEV", "CAP"]
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
         self.tab = 0
         self.scroll = 0
         self.out = ""
@@ -322,8 +322,8 @@ class FieldUtilities(App):
     subtitle = "utils"
     ITEMS = ["Network", "Files", "Notes", "Screenshot"]
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
         self.selected = 0
         self.mode = "menu"
         self.scroll = 0
@@ -431,8 +431,8 @@ class CameraMic(App):
     subtitle = "capture"
     ITEMS = ["Photo", "Audio 5s", "Gallery", "Status"]
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
         self.selected = 0
         self.status = "ready"
 

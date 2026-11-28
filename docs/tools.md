@@ -64,6 +64,31 @@ Republishing is done with `scripts/release-ota.sh` or the automatic merge
 workflow, which bumps the version, builds the package, uploads the release
 asset and commits the checksummed manifest.
 
+## Virtual Cardputer Zero web UI
+
+`darkcard-web.service` starts a second, isolated launcher session for a
+browser. It uses the same launcher code, tiles, payloads and Kali terminal as
+the LCD session, but draws into an in-memory screen and reads from a virtual
+key queue, so it never steals the framebuffer or the TCA8418 keypad.
+
+On the card, open **Settings → VIRTUAL WEB UI** to see the active address. From
+a computer on the same Wi‑Fi / local network, open:
+
+```
+http://<device-ip>:8080
+```
+
+The page streams the virtual LCD as PNG and renders a full on-screen keypad.
+Click a modifier once for a one-shot (`SHIFT` then `Q` gives `Q`; `SYM` switches
+to the blue symbol buttons; `FN` selects function/navigation keys), or just
+type on your computer keyboard. `F/X/Z/C` keep their original Cardputer Zero
+arrow behaviour, `OK` opens/runs and `Esc` goes back.
+
+Payloads, Wi‑Fi setup and the Kali terminal work in the virtual session; the
+official **APP STORE** binary and Store apps remain device-only because they
+take over the real LCD. The service listens on `0.0.0.0:8080` with **no
+authentication** by design, so only expose it on a network you control.
+
 ## Remembered Wi‑Fi
 
 Networks connected through **Settings → Wi‑Fi scan + connect** are saved as
@@ -134,6 +159,8 @@ The launcher's **SETTINGS** tile opens:
 - **System info** — kernel, uptime, memory, framebuffer and keyboard device.
 - **Keyboard test** — live echo of every key; shows the last key name, evdev
   code and current Shift/Sym/Fn layer so a full keyboard pass can be checked.
+- **Virtual web UI** — shows the browser address and whether
+  `darkcard-web.service` is running.
 
 ## Kali Terminal
 

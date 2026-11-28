@@ -132,6 +132,37 @@ WantedBy=default.target
 UNIT
 chmod 644 "$PKG/usr/lib/systemd/user/darkcard-ui.service"
 
+# Virtual Cardputer Zero: a browser-accessible second launcher session. It is a
+# user service so it starts after autologin and needs no framebuffer or keypad.
+cat > "$PKG/usr/bin/darkcard-web" <<'SH'
+#!/bin/sh
+cd /usr/share/APPLaunch/share/darkcard
+exec /usr/bin/python3 /usr/share/APPLaunch/share/darkcard/webdevice.py "$@"
+SH
+chmod 755 "$PKG/usr/bin/darkcard-web"
+
+cat > "$PKG/usr/lib/systemd/user/darkcard-web.service" <<'UNIT'
+[Unit]
+Description=DarkCard virtual Cardputer Zero web UI
+After=network.target darkcard-ui.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/share/APPLaunch/share/darkcard
+Environment=DARKCARD_WEB_PORT=8080
+ExecStart=/usr/bin/darkcard-web
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+UNIT
+chmod 644 "$PKG/usr/lib/systemd/user/darkcard-web.service"
+install -d -m755 "$PKG/home/kali/.config/systemd/user/default.target.wants"
+ln -sfn /usr/lib/systemd/user/darkcard-web.service \
+    "$PKG/home/kali/.config/systemd/user/default.target.wants/darkcard-web.service"
+
 # Animated GIF splash: replaces the vendor's static fb_load splash at boot.
 install -d -m755 "$PKG/etc/systemd/system"
 cat > "$PKG/etc/systemd/system/darkcard-boot.service" <<'UNIT'
@@ -168,8 +199,9 @@ Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-t
 Section: misc
 Priority: optional
 Description: Original DarkCard field tools for Cardputer Zero
- Keyboard-driven dark 320x170 UI, animated boot splash, Wi-Fi and Bluetooth
- recon, IR tools, bus inspection, field utilities, media capture and OTA.
+ Keyboard-driven dark 320x170 UI, animated boot splash, browser-accessible
+ virtual device, Wi-Fi and Bluetooth recon, IR tools, bus inspection, field
+ utilities, media capture, Kali terminal, payloads and OTA.
 CTRL
 
 cat > "$PKG/DEBIAN/postinst" <<'SH'

@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Browser-accessible virtual Cardputer Zero.
+
+Runs a second, isolated DarkCard launcher with an in-memory screen and key
+queue. The web page streams that screen as PNG and sends browser keypad events
+into the same launcher code, so payloads, Wi-Fi setup and the Kali terminal all
+behave exactly like the on-device session without touching the real framebuffer
+or TCA8418 keyboard.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import re
+import sys
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import launcher  # noqa: E402
+from ui import KEY_NAMES  # noqa: E402
+
+PORT = int(os.environ.get("DARKCARD_WEB_PORT", "8080"))
+MODIFIERS = {"shift", "sym", "fn", "ctrl", "alt"}
+KEY_CODES: dict[str, int] = {}
+for _code, _name in KEY_NAMES.items():
+    KEY_CODES.setdefault(_name, _code)
+ALLOWED_KEYS = set(KEY_CODES)
+
+HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DarkCard Virtual Zero</title>
+<style>
+:root{--bg:#0a0b0a;--panel:#121412;--line:#37423a;--green:#8eaa7e;
+      --cyan:#688f89;--white:#c2c4b6;--red:#b05b4c;--dim:#55634f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--white);
+     font:13px/1.4 ui-monospace,DejaVu Sans Mono,monospace;
+     background-image:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 3px)}
+header{display:flex;align-items:baseline;gap:16px;padding:10px 14px;
+       border-bottom:1px solid var(--line);background:var(--panel)}
+h1{margin:0;font-size:15px;letter-spacing:2px;color:var(--green)}
+#status{color:var(--cyan);font-size:11px}
+main{display:grid;grid-template-columns:minmax(320px,960px) 360px;
+     gap:14px;padding:14px;align-items:start}
+@media(max-width:1100px){main{grid-template-columns:1fr}}
+.panel{border:1px solid var(--line);background:var(--panel);padding:10px}
+#lcd{display:block;width:100%;height:auto;image-rendering:pixelated;
+     border:1px solid var(--line);background:#000}
+.help{margin:8px 0 0;color:var(--dim);font-size:11px}
+.keys{display:grid;gap:4px}
+.row{display:grid;grid-template-columns:repeat(12,1fr);gap:4px}
+button{font:11px ui-monospace,monospace;color:var(--white);
+       background:#171a16;border:1px solid var(--line);border-radius:2px;
+       min-height:30px;cursor:pointer}
+button:hover{border-color:var(--green);color:var(--green)}
+button.active{background:#1c241d;border-color:var(--green);color:var(--green)}
+button.wide{grid-column:span 2}
+button.ok{color:var(--green);border-color:var(--dim)}
+.legend{margin-bottom:8px;color:var(--cyan);font-size:11px}
+</style>
+</head>
+<body>
+<header><h1>DARKCARD // VIRTUAL ZERO</h1><span id="status">connecting...</span></header>
+<main>
+  <section class="panel">
+    <img id="lcd" src="/frame.png" alt="Virtual Cardputer Zero LCD" width="960" height="510">
+    <p class="help">Same launcher, payloads and Kali terminal as the device.
+       Physical keyboard also works; F/X/Z/C are the original arrows.</p>
+  </section>
+  <section class="panel">
+    <div class="legend">Click a modifier once for a one-shot, or use your keyboard.</div>
+    <div id="keys" class="keys"></div>
+    <p class="help">Esc returns. OK opens/runs. SHIFT capitalises, CTRL/ALT
+       send control prefixes, FN toggles function keys. SYM switches this
+       keypad to the blue symbol layer; click SYM again (BASE) to return.</p>
+  </section>
+</main>
+<script>
+const ROWS = [
+  [["ESC","esc"],["1","1"],["2","2"],["3","3"],["4","4"],["5","5"],
+   ["6","6"],["7","7"],["8","8"],["9","9"],["0","0"],["BS","bs"]],
+  [["TAB","tab"],["Q","q"],["W","w"],["E","e"],["R","r"],["T","t"],
+   ["Y","y"],["U","u"],["I","i"],["O","o"],["P","p"],["@","@"]],
+  [["CTRL","ctrl","mod"],["A","a"],["S","s"],["D","d"],["F","f"],["G","g"],
+   ["H","h"],["J","j"],["K","k"],["L","l"],["OK","ok","ok"]],
+  [["SHIFT","shift","mod"],["Z","z"],["X","x"],["C","c"],["V","v"],["B","b"],
+   ["N","n"],["M","m"],[",",","],[".","."],["/","/"],["FN","fn","mod"]],
+  [["SYM","sym","mod"],["ALT","alt","mod"],["SPACE","space","wide"]]
+];
+const SYM_ROWS = [
+  [["!","!"],["@","@"],["#","#"],["$","$"],["%","%"],["^","^"],
+   ["&","&"],["*","*"],["(","("],[")",")"],["BS","bs"]],
+  [["`","`"],["~","~"],["_","_"],["-","-"],["+","+"],["=","="],
+   ["[","["],["]","]"],["{","{"],["}","}"],["ESC","esc"]],
+  [["SYM","sym","mod"],[";",";"],[":",":"],["'","'"],["\"","\""],
+   ["<","<"],[">",">"],["\\","\\"],["|","|"],[",",","],["?","?"]],
+  [["BASE","sym","mod"],["FN","fn","mod"],["SHIFT","shift","mod"],
+   ["CTRL","ctrl","mod"],["ALT","alt","mod"],["SPACE","space","wide"],
+   ["OK","ok","ok"]]
+];
+const keypad = document.getElementById('keys');
+const latched = new Set();
+const NAMED = {Enter:'ok',Escape:'esc',Backspace:'bs',Tab:'tab',' ':'space',
+  ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',
+  Delete:'del',Insert:'insert',Home:'home',End:'end',PageUp:'pgup',PageDown:'pgdn'};
+
+function renderKeys(){
+  keypad.innerHTML='';
+  for(const row of (latched.has('sym') ? SYM_ROWS : ROWS)){
+    const div=document.createElement('div'); div.className='row';
+    for(const [label,key,kind] of row){
+      const b=document.createElement('button'); b.textContent=label;
+      b.dataset.key=key; if(kind) b.dataset.kind=kind;
+      if(kind==='mod' && latched.has(key)) b.classList.add('active');
+      if(kind==='ok') b.classList.add('ok');
+      if(label==='SPACE') b.classList.add('wide');
+      b.onclick=()=>pressButton(key,kind);
+      div.appendChild(b);
+    }
+    keypad.appendChild(div);
+  }
+}
+
+function sendKey(key,mods){
+  fetch('/api/key',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({key:key,mods:mods})}).catch(()=>{});
+  latched.clear(); renderKeys();
+}
+
+function pressButton(key,kind){
+  if(kind==='mod'){
+    if(latched.has(key)) latched.delete(key); else latched.add(key);
+    renderKeys(); return;
+  }
+  sendKey(key,[...latched]);
+}
+
+window.addEventListener('keydown',e=>{
+  if(['Shift','Control','Alt','Meta','Fn'].includes(e.key)){e.preventDefault();return;}
+  let key=NAMED[e.key]; let mods=[];
+  if(!key && /^F\d+$/.test(e.key)) key=e.key.toLowerCase();
+  if(!key && e.key.length===1){
+    key=e.key;
+    if(e.shiftKey && /^[a-z]$/i.test(key)){mods.push('shift');key=key.toLowerCase();}
+    if(e.ctrlKey) mods.push('ctrl');
+    if(e.altKey) mods.push('alt');
+    if(e.metaKey) mods.push('fn');
+  }
+  if(!key) return;
+  e.preventDefault(); sendKey(key,mods);
+});
+
+let lastSeq=-1;
+async function poll(){
+  try{
+    const r=await fetch('/api/status',{cache:'no-store'});
+    const s=await r.json();
+    document.getElementById('status').textContent=
+      `v${s.version} // ${s.status} // virtual session`;
+    if(s.screen!==lastSeq){
+      lastSeq=s.screen;
+      document.getElementById('lcd').src='/frame.png?seq='+s.screen+'&t='+Date.now();
+    }
+  }catch(_){document.getElementById('status').textContent='offline';}
+  setTimeout(poll,150);
+}
+renderKeys(); poll();
+</script>
+</body>
+</html>
+"""
+
+class WebScreen:
+    """In-memory replacement for /dev/fb{lcd} that the browser can poll."""
+
+    path = "web://lcd"
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.image = Image.new("RGB", (launcher.W, launcher.H), (10, 11, 10))
+        self.version = 0
+
+    def show(self, image: Image.Image) -> None:
+        with self.lock:
+            self.image = image.convert("RGB")
+            self.version += 1
+
+    def clear(self) -> None:
+        self.show(Image.new("RGB", (launcher.W, launcher.H), (0, 0, 0)))
+
+    def png(self) -> tuple[bytes, int]:
+        with self.lock:
+            buffer = io.BytesIO()
+            self.image.save(buffer, format="PNG")
+            return buffer.getvalue(), self.version
+
+    def close(self) -> None:
+        pass
+
+
+class WebKeys:
+    """Thread-safe key queue that mirrors evdev press/release events."""
+
+    path = "/dev/input/virtual-cardputer"
+    paths = [path]
+    last_code = 0
+
+    def __init__(self) -> None:
+        self.events: deque[tuple[str, int, int]] = deque()
+        self.condition = threading.Condition()
+        self.closed = False
+
+    def push(self, name: str, value: int = 1) -> None:
+        if name not in ALLOWED_KEYS and name not in MODIFIERS:
+            raise ValueError(f"unknown virtual key: {name}")
+        with self.condition:
+            self.events.append((name, value, KEY_CODES.get(name, 0)))
+            self.condition.notify()
+
+    def read_event(self, timeout: float = 0.2) -> tuple[str, int, int] | None:
+        deadline = time.monotonic() + timeout
+        with self.condition:
+            while not self.events:
+                if self.closed:
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self.condition.wait(remaining)
+            event = self.events.popleft()
+            self.last_code = event[2]
+            return event
+
+    def read(self, timeout: float = 0.2) -> str | None:
+        """App-compatible view: next pressed key name (modifiers included)."""
+        deadline = time.monotonic() + timeout
+        while True:
+            event = self.read_event(max(0.0, deadline - time.monotonic()))
+            if event is None:
+                return None
+            name, value, _code = event
+            if value in (1, 2):
+                return name
+
+    def close(self) -> None:
+        with self.condition:
+            self.closed = True
+            self.condition.notify_all()
+
+
+def local_address(port: int) -> str:
+    raw = launcher.run(["ip", "-4", "-brief", "addr"], timeout=4)
+    match = re.search(
+        r"\b(10\.\d+|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)\S*", raw)
+    host = match.group(0).split("/", 1)[0] if match else "device-ip"
+    return f"http://{host}:{port}"
+
+
+def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "DarkCardVirtual/1.0"
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args) -> None:
+            launcher.debug("web " + fmt % args)
+
+        def reply(self, status: int, body: bytes, ctype: str,
+                  extra: dict[str, str] | None = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            if path in ("/", "/index.html"):
+                self.reply(200, HTML.encode("utf-8"),
+                           "text/html; charset=utf-8")
+            elif path == "/frame.png":
+                data, seq = screen.png()
+                self.reply(200, data, "image/png", {"X-Screen-Seq": str(seq)})
+            elif path == "/api/status":
+                body = json.dumps({
+                    "ok": True,
+                    "version": launcher.ota.current_version(),
+                    "screen": screen.version,
+                    "status": ui.status,
+                }).encode("utf-8")
+                self.reply(200, body, "application/json")
+            else:
+                self.reply(404, b"not found", "text/plain")
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            if path != "/api/key":
+                self.reply(404, b"not found", "text/plain")
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                key = payload.get("key")
+                mods = payload.get("mods") or []
+                if key not in ALLOWED_KEYS or not isinstance(mods, list):
+                    raise ValueError("invalid key")
+                if any(mod not in MODIFIERS for mod in mods):
+                    raise ValueError("invalid modifier")
+            except (ValueError, TypeError, UnicodeDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}).encode()
+                self.reply(400, body, "application/json")
+                return
+            for mod in mods:
+                keys.push(mod, 1)
+            keys.push(key, 1)
+            keys.push(key, 0)
+            for mod in reversed(mods):
+                keys.push(mod, 0)
+            body = json.dumps({"ok": True, "key": key, "mods": mods}).encode()
+            self.reply(200, body, "application/json")
+
+    return Handler
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args()
+
+    screen = WebScreen()
+    keys = WebKeys()
+    ui = launcher.Launcher(screen=screen, keys=keys)
+    threading.Thread(target=ui.run, name="virtual-launcher",
+                     daemon=True).start()
+    server = ThreadingHTTPServer((args.host, args.port),
+                                 build_handler(screen, keys, ui))
+    launcher.debug(f"virtual web UI {local_address(args.port)}")
+    print(f"DarkCard virtual Zero: {local_address(args.port)}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        keys.close()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

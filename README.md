@@ -52,6 +52,8 @@ partitions and asks for typed confirmation. It erases the card.
 - Opening **APP STORE** refreshes apt package indexes when they are missing or
   older than 12 hours. Keep Wi‑Fi connected for the first download; this is what
   lets the official Store install dependencies that are not preinstalled.
+- **Settings → VIRTUAL WEB UI** shows the address of the browser-accessible
+  virtual Cardputer Zero (`http://<device-ip>:8080`).
 
 The animated boot asset is `assets/boot.gif` (320x170). `darkcard-boot.service`
 plays it on the LCD until the launcher takes over; the vendor static splash is
@@ -74,6 +76,20 @@ It:
 Wi-Fi profiles are saved with autoconnect enabled. On boot the launcher enables
 the radio and rejoins a remembered network automatically, so users do not need
 to reconnect each time.
+
+## Virtual Cardputer Zero (web UI)
+
+The device also runs a virtual second launcher at `http://<device-ip>:8080`,
+similar in spirit to the WiFi Pineapple's virtual pager. Open
+**Settings → VIRTUAL WEB UI** on the card to see the current address and service
+state. The browser page streams a virtual LCD and sends keypad events into the
+same launcher code used on the device, so tiles, payloads, Wi‑Fi setup and the
+Kali terminal are available there too. It has an on-screen full keypad (SHIFT,
+SYM, FN, CTRL, ALT and a symbol layer) and also accepts your computer keyboard.
+Store apps and the official App Store binary still run on the physical LCD.
+
+The web service has no authentication and listens on the local network only by
+convention; use it on a network you trust.
 
 The **Terminal** tile opens a real interactive Kali `bash` shell on the LCD. It
 uses the full 46-key keyboard, scrolls output and returns to the main menu on

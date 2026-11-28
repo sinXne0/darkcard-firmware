@@ -19,6 +19,7 @@ import ota  # noqa: E402
 import payloads  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
+import webdevice  # noqa: E402
 from ui import KEY_NAMES, Keyboard  # noqa: E402
 
 CLOCK = [0.0]
@@ -195,6 +196,53 @@ check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
 check("terminal icon glyph", [a[1] for a in launcher.APPS
                               if a[3] == "terminal"], [">_"])
 check("tile count", len(launcher.APPS), 12)
+
+# Virtual Cardputer Zero: a second launcher with injected screen and keys.
+check("virtual web settings item",
+      "VIRTUAL WEB UI" in launcher.SETTINGS_ITEMS, True)
+web_screen = webdevice.WebScreen()
+web_keys = webdevice.WebKeys()
+web_ui = launcher.Launcher(screen=web_screen, keys=web_keys)
+check("virtual launcher mode", web_ui.virtual, True)
+owned_screen = web_ui.screen
+web_ui.acquire()
+check("virtual handoff keeps screen", web_ui.screen is owned_screen, True)
+web_keys.push("shift", 1)
+web_keys.push("q", 1)
+web_keys.push("q", 0)
+web_keys.push("shift", 0)
+check("web shift key", web_ui.read_key(0), "q")
+check("web shift state", web_ui.shift, True)
+web_screen.show(web_ui.draw_home())
+web_png, web_seq = web_screen.png()
+check("web frame png", web_png[:4], b"\x89PNG")
+check("web frame sequence", web_seq, 1)
+web_app = launcher.WifiRecon(screen=web_screen, keys=web_keys)
+check("virtual app injection",
+      web_app.screen is web_screen and web_app.keys is web_keys and
+      web_app.owns_resources is False, True)
+web_keys.push("ok", 1)
+check("web app key read", web_app.keys.read(0), "ok")
+web_ui.status = "12:00 192.168.1.5/24 BAT 90%"
+check("web address clean", web_ui.web_address(),
+      "http://192.168.1.5:8080")
+web_source = Path(webdevice.__file__).read_text()
+check("web keypad grid", "const ROWS" in web_source and
+      "SPACE" in web_source, True)
+check("web symbol layer", "const SYM_ROWS" in web_source and
+      '["!","!"]' in web_source, True)
+check("web app read shim", "def read(self, timeout" in web_source, True)
+check("web frame endpoint", 'path == "/frame.png"' in web_source, True)
+check("web key endpoint", 'path != "/api/key"' in web_source, True)
+build_source = (ROOT / "packaging/build_deb.sh").read_text()
+check("web launcher packaged", "$PKG/usr/bin/darkcard-web" in build_source,
+      True)
+check("web service packaged",
+      "$PKG/usr/lib/systemd/user/darkcard-web.service" in build_source, True)
+check("web service enabled",
+      "default.target.wants/darkcard-web.service" in build_source, True)
+check("web docs", "http://<device-ip>:8080" in
+      (ROOT / "README.md").read_text(), True)
 
 # Wi-Fi profiles are saved with autoconnect and rejoined on boot.
 real_run = launcher.run

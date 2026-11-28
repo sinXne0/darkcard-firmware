@@ -371,12 +371,17 @@ class App:
     title = "DarkCard"
     subtitle = "v1.0.0"
 
-    def __init__(self) -> None:
-        self.screen = Screen()
+    def __init__(self, screen=None, keys=None) -> None:
+        # The virtual web launcher injects its own screen and key queue. In that
+        # case the app must not open the framebuffer or TCA8418, and must not
+        # close the shared virtual resources on exit.
+        self.owns_resources = screen is None and keys is None
+        self.screen = screen or Screen()
         try:
-            self.keys = Keyboard()
+            self.keys = keys or Keyboard()
         except Exception:
-            self.screen.close()
+            if self.owns_resources:
+                self.screen.close()
             raise
         self.running = True
         self.last = 0.0
@@ -409,6 +414,7 @@ class App:
                     self.last = time.monotonic()
                 self.tick()
         finally:
-            self.keys.close()
-            self.screen.clear()
-            self.screen.close()
+            if self.owns_resources:
+                self.keys.close()
+                self.screen.clear()
+                self.screen.close()

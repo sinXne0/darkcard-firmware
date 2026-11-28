@@ -55,7 +55,7 @@ APPS = [
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "SYSTEM INFO", "KEYBOARD TEST",
-    "OTA UPDATE", "BACK",
+    "OTA UPDATE", "VIRTUAL WEB UI", "BACK",
 ]
 # Number row plus letters that do not collide with F/X/Z/C navigation.
 SHORTCUTS = {
@@ -77,9 +77,13 @@ APT_UPDATE = [
 
 
 class Launcher:
-    def __init__(self) -> None:
-        self.screen = Screen()
-        self.keys = Keyboard()
+    def __init__(self, screen=None, keys=None) -> None:
+        # The web virtual device injects an in-memory screen and key queue so it
+        # can run the exact same launcher without touching the physical LCD or
+        # stealing the TCA8418 from the on-device session.
+        self.virtual = screen is not None or keys is not None
+        self.screen = screen or Screen()
+        self.keys = keys or Keyboard()
         self.selected = 0
         self.frame = 0
         self.status = "initialising"
@@ -98,6 +102,8 @@ class Launcher:
     # -- resource handoff -------------------------------------------------
     def release(self) -> None:
         """Give up the framebuffer and keyboard so a child app can own them."""
+        if self.virtual:
+            return
         try:
             self.keys.close()
         except Exception:
@@ -108,6 +114,8 @@ class Launcher:
             pass
 
     def acquire(self) -> None:
+        if self.virtual:
+            return
         self.screen = Screen()
         self.keys = Keyboard()
 
@@ -115,7 +123,7 @@ class Launcher:
     def refresh_status(self) -> None:
         ip = run(["ip", "-4", "-brief", "addr"], timeout=4)
         m = re.search(r"\b(10\.\d+|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)\S*", ip)
-        ipaddr = m.group(0) if m else "no ip"
+        ipaddr = m.group(0).split("/", 1)[0] if m else "no ip"
         cap = ""
         for p in Path("/sys/class/power_supply").glob("*/capacity"):
             try:
@@ -518,6 +526,11 @@ class Launcher:
                 sel = idx
             elif k in ("ok", "c", "l"):
                 app = apps[sel]
+                if self.virtual:
+                    self.message([f"{app['name'][:28]}",
+                                  "runs on device LCD only",
+                                  "OK/ESC BACK"], seconds=4)
+                    continue
                 self.message([f"LAUNCH {app['name'][:28]}", "handing over LCD"],
                              seconds=1)
                 error = ""
@@ -572,6 +585,27 @@ class Launcher:
         self.footer(d, "FX/JK MOVE   OK SELECT   ESC/Z BACK")
         return img
 
+    def web_address(self) -> str:
+        if not self.status or "no ip" in self.status or self.status == "initialising":
+            self.refresh_status()
+        match = re.search(
+            r"\b(10\.\d+|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)\S*",
+            self.status)
+        host = match.group(0).split("/", 1)[0] if match else "device-ip"
+        return f"http://{host}:8080"
+
+    def show_web_status(self) -> None:
+        active = run(["systemctl", "--user", "is-active",
+                      "darkcard-web.service"], timeout=5).strip()
+        state = "RUNNING" if active == "active" else "STOPPED"
+        self.message([
+            "VIRTUAL CARDPUTER",
+            self.web_address(),
+            f"WEB SERVICE {state}",
+            "Browser: same UI + keys",
+            "OK/ESC BACK",
+        ], seconds=20)
+
     def show_settings(self) -> None:
         self.setting_sel = 0
         while True:
@@ -596,6 +630,8 @@ class Launcher:
                     self.keyboard_test()
                 elif choice == 4:
                     self.show_ota()
+                elif choice == 5:
+                    self.show_web_status()
                 else:
                     return
             self.frame += 1
@@ -765,15 +801,24 @@ class Launcher:
         try:
             if cls is not None:
                 try:
-                    cls().run()
+                    if self.virtual:
+                        cls(screen=self.screen, keys=self.keys).run()
+                    else:
+                        cls().run()
                 except Exception:
                     pass
             elif key == "store":
-                try:
-                    subprocess.run([STORE_BIN], cwd="/usr/share/APPLaunch",
-                                   timeout=3600)
-                except Exception:
-                    pass
+                if self.virtual:
+                    self.message(["STORE ON DEVICE",
+                                  "Use cardputer to install",
+                                  "apps, then reopen APPS",
+                                  "OK/ESC BACK"], seconds=4)
+                else:
+                    try:
+                        subprocess.run([STORE_BIN], cwd="/usr/share/APPLaunch",
+                                       timeout=3600)
+                    except Exception:
+                        pass
         finally:
             self.acquire()
 
