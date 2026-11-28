@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "1.0.7",
-  "package": "darkcard-tools_1.0.7_all.deb",
-  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.7/darkcard-tools_1.0.7_all.deb",
-  "sha256": "5853eacb9e0371518f68193417847af50fc952a782bb86d08ef149103b1f45fb",
-  "notes": "Automated OTA release from main"
+  "version": "1.0.8",
+  "package": "darkcard-tools_1.0.8_all.deb",
+  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.8/darkcard-tools_1.0.8_all.deb",
+  "sha256": "5989a332b994b13664baa920b06a3e74091c359fb103985aa82bec9835f04b00",
+  "notes": "Refresh apt indexes before opening the official Store so Store downloads can resolve dependencies"
 }
