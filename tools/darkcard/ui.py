@@ -18,6 +18,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
+import sound as ui_sound
+
 from PIL import Image, ImageDraw, ImageFont
 
 try:
@@ -411,11 +413,15 @@ class App:
     title = "DarkCard"
     subtitle = "v1.0.0"
 
-    def __init__(self, screen=None, keys=None) -> None:
+    def __init__(self, screen=None, keys=None, sound=None) -> None:
         # The virtual web launcher injects its own screen and key queue. In that
         # case the app must not open the framebuffer or TCA8418, and must not
         # close the shared virtual resources on exit.
         self.owns_resources = screen is None and keys is None
+        # Injected resources mean a virtual session unless the launcher passes
+        # its own sound player explicitly.
+        self.sound = sound or ui_sound.Sound(
+            virtual=screen is not None or keys is not None)
         self.screen = screen or Screen()
         try:
             self.keys = keys or Keyboard()
@@ -448,6 +454,12 @@ class App:
                     self.last = now
                 key = self.keys.read(0.1)
                 if key is not None:
+                    if key in SEMANTIC.get("back", ()):
+                        self.sound.play("back")
+                    elif key in SEMANTIC.get("ok", ()):
+                        self.sound.play("select")
+                    else:
+                        self.sound.play("nav")
                     if not self.on_key(key):
                         break
                     self.screen.show(self.draw())

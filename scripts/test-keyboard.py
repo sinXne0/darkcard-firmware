@@ -27,6 +27,7 @@ import launcher  # noqa: E402
 import onboarding  # noqa: E402
 import ota  # noqa: E402
 import payloads  # noqa: E402
+import sound  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
 import webdevice  # noqa: E402
@@ -375,14 +376,14 @@ check("wifi section has recon and attacks",
       "CAPTURE HANDSHAKE" in apps.WifiTools.ITEMS and
       "DEAUTH BURST" in apps.WifiTools.ITEMS, True)
 check("wifi recon is explicit",
-      "WifiRecon(screen=self.screen, keys=self.keys).run()"
+      "WifiRecon(screen=self.screen, keys=self.keys, sound=self.sound).run()"
       in Path(apps.__file__).read_text(), True)
 
 # Wi-Fi tools: original menu, passive handshake capture, no injection frames.
 check("wifi tools settings item", "WIFI TOOLS" in launcher.SETTINGS_ITEMS, True)
 check("wifi tools settings action",
-      "WifiTools(screen=self.screen, keys=self.keys).run()" in launcher_source,
-      True)
+      "WifiTools(screen=self.screen, keys=self.keys,\n                              sound=self.sound).run()"
+      in launcher_source, True)
 check("airodump privileged", "airodump-ng" in PRIVILEGED, True)
 check("aireplay privileged", "aireplay-ng" in PRIVILEGED, True)
 check("wifi tools deauth item",
@@ -1377,5 +1378,138 @@ with tempfile.TemporaryDirectory() as td:
 
 os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
 onboarding._data()
+
+# UI sounds: generated WAVs, default-on low volume, full feedback and no
+# hardware access from virtual sessions.
+sound_source = Path(sound.__file__).read_text()
+check("sound settings item", "SOUND" in launcher.SETTINGS_ITEMS, True)
+check("sound default volume", sound.DEFAULT_VOLUME, 55)
+check("sound cues present", all(cue in sound.CUES for cue in (
+    "nav", "select", "back", "error", "pin", "scan", "done", "capture",
+    "capture_done", "ota", "boot")), True)
+check("sound uses quiet aplay",
+      '["aplay", "-q", "-D", "default"' in sound_source, True)
+check("sound never raises from playback",
+      "def play(self, cue: str) -> bool" in sound_source and
+      "except (OSError, ValueError):" in sound_source, True)
+check("boot sound follows first frame",
+      launcher_source.index("self.screen.show(self.draw_active())") <
+      launcher_source.index('self.play_sound("boot")'), True)
+check("pin rejection cue", 'self.play_sound("pin")' in launcher_source, True)
+check("ota success cue", 'self.play_sound("ota")' in launcher_source, True)
+check("launcher key feedback", all(
+      f'self.play_sound("{cue}")' in launcher_source
+      for cue in ("nav", "select", "back")), True)
+check("tool key feedback", all(
+      f'self.sound.play("{cue}")' in ui_source
+      for cue in ("nav", "select", "back")), True)
+check("scan and capture cues", all(
+      f'play("{cue}"' in apps_source
+      for cue in ("scan", "done", "capture", "capture_done")), True)
+
+with tempfile.TemporaryDirectory() as td:
+    os.environ["DARKCARD_DATA"] = td
+    sound._data()
+    check("sound starts enabled", sound.load(),
+          {"enabled": True, "volume": 55})
+    sound.save(sound.load())
+    check("sound state private",
+          sound.path().stat().st_mode & 0o777, 0o600)
+
+    wav = sound.ensure("nav")
+    check("nav wav generated", wav.is_file(), True)
+    check("nav wav header", wav.read_bytes()[:4], b"RIFF")
+    check("nav wav deterministic",
+          sound.ensure("nav").read_bytes() == wav.read_bytes(), True)
+
+    spawned: list = []
+    mixer: list[list[str]] = []
+
+    class FakeSoundPopen:
+        def __init__(self, command, **kwargs):
+            self.command = command
+            self.kwargs = kwargs
+            spawned.append(self)
+
+        def poll(self):
+            return 0
+
+    def fake_sound_run(command, **kwargs):
+        mixer.append(command)
+
+    real_popen, real_sound_run = sound.subprocess.Popen, sound.subprocess.run
+    real_monotonic = sound.time.monotonic
+    clock = [100.0]
+    sound.subprocess.Popen = FakeSoundPopen
+    sound.subprocess.run = fake_sound_run
+    sound.time.monotonic = lambda: clock[0]
+    try:
+        player = sound.Sound()
+        check("sound plays a cue", player.play("nav"), True)
+        check("aplay command", spawned[-1].command,
+              ["aplay", "-q", "-D", "default", str(wav)])
+        check("aplay output detached", spawned[-1].kwargs["stdout"],
+              sound.subprocess.DEVNULL)
+        check("softvol applied", mixer[0],
+              ["amixer", "-q", "-D", "default", "sset", "Master", "55%"])
+        clock[0] += 0.01
+        check("sound debounced", player.play("nav"), False)
+        clock[0] += 1.0
+        check("sound replays after gap", player.play("nav"), True)
+        player.set_enabled(False)
+        check("mute blocks playback", player.play("select"), False)
+        player.set_enabled(True)
+        check("volume clamps high", player.set_volume(90)["volume"], 80)
+        check("volume clamps low", player.set_volume(10)["volume"], 20)
+        check("volume saved", sound.load()["volume"], 20)
+        check("aplay never waited", len(spawned), 2)
+    finally:
+        sound.subprocess.Popen = real_popen
+        sound.subprocess.run = real_sound_run
+        sound.time.monotonic = real_monotonic
+
+    played: list[str] = []
+    key_ui = make_launcher([])
+    key_ui.sound = types.SimpleNamespace(play=played.append)
+    key_ui.note_key("x")
+    key_ui.note_key("ok")
+    key_ui.note_key("esc")
+    check("key feedback mapping", played, ["nav", "select", "back"])
+
+    played.clear()
+    key_ui.mode = "home"
+    for key in ("f", "x", "z", "c"):
+        key_ui.note_key(key)
+    check("original arrows are navigation",
+          played, ["nav", "nav", "nav", "nav"])
+
+    played.clear()
+    key_ui.mode = "setup"
+    key_ui.note_key("c")
+    key_ui.note_key("z")
+    check("wizard confirm and back cues", played, ["select", "back"])
+
+    sound.subprocess.Popen = lambda *a, **kw: (_ for _ in ()).throw(
+        AssertionError("virtual session called aplay"))
+    try:
+        virtual_ui = make_launcher([])
+        virtual_ui.sound = sound.Sound(virtual=True)
+        for key in ("x", "ok", "esc"):
+            virtual_ui.note_key(key)
+        virtual_ui.play_sound("scan")
+        toggle_keys = FakeKeys([("ok", 1, 28), ("esc", 1, 1)])
+        toggle_ui = make_launcher([])
+        toggle_ui.keys = toggle_keys
+        toggle_ui.screen = web_screen
+        toggle_ui.sound = sound.Sound(virtual=True)
+        toggle_ui.show_sound()
+        check("sound toggle works", sound.load()["enabled"], False)
+        check("virtual sessions skip ALSA", True, True)
+    finally:
+        sound.subprocess.Popen = real_popen
+
+os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
+onboarding._data()
+sound._data()
 
 print("all keyboard checks passed")

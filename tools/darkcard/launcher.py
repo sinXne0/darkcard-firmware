@@ -34,6 +34,7 @@ from apps import (  # noqa: E402
 import onboarding  # noqa: E402
 import ota  # noqa: E402
 import payloads  # noqa: E402
+import sound as soundfx  # noqa: E402
 import storeapps  # noqa: E402
 
 BG = (10, 11, 10)
@@ -68,7 +69,8 @@ CASE_ITEMS = [
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "WIFI TOOLS", "SYSTEM INFO",
-    "KEYBOARD TEST", "OTA UPDATE", "VIRTUAL WEB UI", "RUN SETUP", "BACK",
+    "KEYBOARD TEST", "OTA UPDATE", "VIRTUAL WEB UI", "SOUND", "RUN SETUP",
+    "BACK",
 ]
 # Number row plus letters that do not collide with F/X/Z/C navigation.
 SHORTCUTS = {
@@ -119,6 +121,8 @@ class Launcher:
         self.virtual = screen is not None or keys is not None
         self.screen = screen or Screen()
         self.keys = keys or Keyboard()
+        # Virtual sessions run the same feedback code but never touch ALSA.
+        self.sound = soundfx.Sound(virtual=self.virtual)
         self.selected = 0
         self.mode = "home"
         self.panel_item = 0
@@ -345,6 +349,7 @@ class Launcher:
             self.setup_sel = 0
             return
         onboarding.complete(self.setup_values)
+        self.play_sound("done")
         self.mode = "lock" if onboarding.has_pin(self.setup_values) else "home"
         self.pin_value = ""
         self.pin_error = ""
@@ -385,6 +390,7 @@ class Launcher:
         else:
             self.pin_value = ""
             self.pin_error = "PIN REJECTED"
+            self.play_sound("pin")
 
     # -- resource handoff -------------------------------------------------
     def release(self) -> None:
@@ -507,10 +513,33 @@ class Launcher:
             text = f"{text}  KEY:{self.last_key.upper()}"
         d.text((6, H - 11), text[:52], font=font(9), fill=SOFT)
 
+    def play_sound(self, cue: str) -> None:
+        """Emit a cue when a sound player is available (tests may omit one)."""
+        player = getattr(self, "sound", None)
+        if player is not None:
+            player.play(cue)
+
     def note_key(self, key: str) -> None:
         self.last_key = key
         self.last_key_at = time.monotonic()
         debug(f"note_key {key}")
+        # Every ordinary key reaches here once via read_key(); the run loop's
+        # second note_key() call is absorbed by the player's debounce. This
+        # gives full navigation feedback without instrumenting every menu.
+        # F/X/Z/C stay original arrows: on the dashboard and in panel lists the
+        # horizontal keys are navigation, not confirm/back.
+        if key in ("esc", "bs"):
+            self.play_sound("back")
+        elif key in ("ok", "enter"):
+            self.play_sound("select")
+        elif getattr(self, "mode", "home") in ("home", "panel"):
+            self.play_sound("nav")
+        elif key in ("c", "l"):
+            self.play_sound("select")
+        elif key in ("z", "h"):
+            self.play_sound("back")
+        else:
+            self.play_sound("nav")
 
     def reset_modifiers(self) -> None:
         self.sym = self.shift = self.fn = False
@@ -715,6 +744,7 @@ class Launcher:
             notes = manifest.get("notes", "")
             signed = ota.signature_status(manifest)
         except Exception as exc:
+            self.play_sound("error")
             self.message(["OTA CHECK FAILED", str(exc)[:38],
                           f"channel {channel}"], seconds=6)
             return
@@ -747,6 +777,7 @@ class Launcher:
                     self.message([f"CHANNEL {next_channel.upper()}",
                                   "rechecking..."], seconds=2)
                 except Exception as exc:
+                    self.play_sound("error")
                     self.message(["CHANNEL FAILED", str(exc)[:38]], seconds=4)
                 self.show_ota()
                 return
@@ -761,6 +792,7 @@ class Launcher:
                     try:
                         installed = ota.update(manifest)
                     except Exception as exc:
+                        self.play_sound("error")
                         self.message(["OTA FAILED", str(exc)[:38]], seconds=7)
                         return
                 changed: list[str] = []
@@ -769,6 +801,7 @@ class Launcher:
                                   f"{len(payload_updates)} item(s)"], seconds=1)
                     changed = payloads.sync(index)
                 if installed:
+                    self.play_sound("ota")
                     self.screen.show(self.draw_lines(
                         "OTA COMPLETE",
                         [f"installed {installed}", f"payloads {len(changed)}"],
@@ -1345,6 +1378,36 @@ class Launcher:
                     return
             self.frame += 1
 
+    def show_sound(self) -> None:
+        """Settings switch for quiet, generated UI feedback."""
+        while True:
+            state = self.sound.state()
+            enable = "ON" if state["enabled"] else "OFF"
+            self.screen.show(self.draw_lines("SOUND", [
+                "AUDIO FEEDBACK",
+                f"SOUND {enable}",
+                f"VOLUME {state['volume']}% SOFTVOL",
+                "NAV / SCAN / CAPTURE / OTA",
+                "OK TOGGLE  1 VOL-  2 VOL+",
+                "3 TEST  ESC BACK",
+            ], "OK TOGGLE  1/2 VOLUME  3 TEST  ESC BACK"))
+            k = self.read_key(0.15)
+            if k in ("esc", "bs", "z", "h"):
+                return
+            if k in ("ok", "c", "l"):
+                enabled = not state["enabled"]
+                self.sound.set_enabled(enabled)
+                self.play_sound("select" if enabled else "back")
+            elif k in ("1", "voldown"):
+                self.sound.set_volume(state["volume"] - 10)
+                self.play_sound("nav")
+            elif k in ("2", "volup"):
+                self.sound.set_volume(state["volume"] + 10)
+                self.play_sound("nav")
+            elif k == "3":
+                self.play_sound("scan")
+            self.frame += 1
+
     def show_settings(self) -> None:
         self.setting_sel = 0
         while True:
@@ -1364,7 +1427,8 @@ class Launcher:
                 elif choice == 1:
                     self.wifi_status()
                 elif choice == 2:
-                    WifiTools(screen=self.screen, keys=self.keys).run()
+                    WifiTools(screen=self.screen, keys=self.keys,
+                              sound=self.sound).run()
                 elif choice == 3:
                     self.show_system_info()
                 elif choice == 4:
@@ -1374,6 +1438,8 @@ class Launcher:
                 elif choice == 6:
                     self.show_web_status()
                 elif choice == 7:
+                    self.show_sound()
+                elif choice == 8:
                     # Hand control back to the run loop so the wizard (or the
                     # PIN lock it may create) actually gets drawn.
                     self.start_setup(cancelable=True)
@@ -1466,8 +1532,10 @@ class Launcher:
         return img
 
     def wifi_scan_connect(self) -> str | None:
+        self.play_sound("scan")
         self.message(["SCANNING WIFI...", "please wait"], seconds=1)
         nets = self.wifi_scan()
+        self.play_sound("done" if nets else "error")
         if not nets:
             self.message(["NO NETWORKS FOUND", "try again later"], seconds=3)
             return None
@@ -1595,9 +1663,10 @@ class Launcher:
             if cls is not None:
                 try:
                     if self.virtual:
-                        cls(screen=self.screen, keys=self.keys).run()
+                        cls(screen=self.screen, keys=self.keys,
+                            sound=self.sound).run()
                     else:
-                        cls().run()
+                        cls(sound=self.sound).run()
                 except Exception:
                     pass
             elif key == "store":
@@ -1655,6 +1724,7 @@ class Launcher:
                         ota.mark_boot_ok()
                     except Exception as exc:
                         debug(f"ota boot marker failed: {exc}")
+                    self.play_sound("boot")
                     first = False
                 k = self.read_key(0.15)
                 if k:

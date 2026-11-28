@@ -63,8 +63,8 @@ class WifiRecon(App):
     title = "DARKCARD // WIFI"
     subtitle = "passive"
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.networks: list[tuple[str, str, str, str, str]] | None = None
         self.selected = 0
         self.detail = False
@@ -72,11 +72,13 @@ class WifiRecon(App):
 
     def rescan(self):
         self.status = "scanning ..."
+        self.sound.play("scan")
         out = run(["iw", "dev"], timeout=5)
         ifaces = re.findall(r"Interface\s+(\S+)", out)
         if not ifaces:
             self.networks = []
             self.status = "no Wi-Fi interface (USB adapter?)"
+            self.sound.play("error")
             return
         # Passive recon should use the Alfa/USB adapter, not the connected
         # wlan0 that is carrying the device's own network access.
@@ -105,6 +107,7 @@ class WifiRecon(App):
                 cur["sec"] = "WPA2" if "RSN:" in line else "WPA"
         self.networks = found
         self.status = f"{len(found)} networks  [{iface}]"
+        self.sound.play("done" if found else "error")
 
     def tick(self):
         if self.networks is None:
@@ -251,8 +254,8 @@ class WifiTools(App):
     SCAN_SECONDS = 10
     CAPTURE_SECONDS = 90
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.selected = 0
         self.view = "menu"
         self.iface = preferred_wifi_adapter()
@@ -315,7 +318,7 @@ class WifiTools(App):
 
     def show_recon(self) -> None:
         """Explicit passive iw scan; never run on section entry."""
-        WifiRecon(screen=self.screen, keys=self.keys).run()
+        WifiRecon(screen=self.screen, keys=self.keys, sound=self.sound).run()
         self.refresh_status()
 
     # The wardrive payload expects the small PayloadAPI host surface. Providing
@@ -391,6 +394,7 @@ class WifiTools(App):
             self.target_sel = 0
             self.view = "targets"
             self.status = f"scanning {self.SCAN_SECONDS}s ..."
+            self.sound.play("scan")
 
     def start_capture(self) -> None:
         if self.proc is not None:
@@ -414,6 +418,7 @@ class WifiTools(App):
         if self._start_proc(command, Path(str(prefix) + ".log")):
             self.view = "capture"
             self.status = "waiting for WPA handshake"
+            self.sound.play("capture")
 
     def start_pmkid(self) -> None:
         """Queue a bounded PMKID/EAPOL capture as a background job."""
@@ -438,6 +443,7 @@ class WifiTools(App):
             job_id = jobs.start("PMKID CAPTURE", command, timeout=40,
                                 evidence_kind="wifi-capture")
             self.status = f"PMKID JOB {job_id[:8]}"
+            self.sound.play("scan")
         except Exception as exc:
             self.status = f"PMKID FAIL {str(exc)[:28]}"
 
@@ -499,6 +505,7 @@ class WifiTools(App):
             self.networks = parse_scan_csv(csv_files[-1]) if csv_files else []
             self.status = (f"{len(self.networks)} targets" if self.networks
                            else "no WPA targets")
+            self.sound.play("done" if self.networks else "error")
         elif self.view == "capture" and (
                 self.proc.poll() is not None or elapsed >= self.CAPTURE_SECONDS):
             self._stop_proc()
@@ -515,6 +522,7 @@ class WifiTools(App):
                         self.status += f"/SNR {snr}"
             except Exception:
                 pass
+            self.sound.play("capture_done" if captured else "error")
             self.view = "menu"
 
     def draw(self):
@@ -700,8 +708,8 @@ class EthernetTools(App):
              "MDNS", "LLMNR", "LINK TREND"]
     SNIFF_SECONDS = 60
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.iface = ethernet_iface()
         self.selected = 0
         self.view = "menu"
@@ -799,26 +807,31 @@ class EthernetTools(App):
         if self._start_proc(command, Path(str(self.capture) + ".log")):
             self.view = "sniff"
             self.status = f"sniffing {self.iface}"
+            self.sound.play("capture")
 
     def discover_hosts(self) -> None:
         net = subnet_of(self.iface)
         self.status = f"discovering {net}"
+        self.sound.play("scan")
         self.hosts = parse_nmap_hosts(run(["nmap", "-sn", net], timeout=60))
         self.host_sel = 0
         self.target = self.hosts[0] if self.hosts else None
         self.view = "hosts"
         self.status = f"{len(self.hosts)} hosts on {net}"
+        self.sound.play("done" if self.hosts else "error")
 
     def port_scan(self) -> None:
         if not self.target:
             self.status = "discover hosts first"
             return
         ip = self.target["ip"]
+        self.sound.play("scan")
         out = run(["nmap", "-sS", "--top-ports", "100", "-T4", ip], timeout=90)
         self.result_lines = [line.strip()[:42] for line in out.splitlines()
                              if line.strip()][:7] or ["no ports reported"]
         self.view = "result"
         self.status = f"scanned {ip}"
+        self.sound.play("done")
 
     def tcp_test(self) -> None:
         if not self.target:
@@ -830,12 +843,14 @@ class EthernetTools(App):
         # Keep the useful number: a raw ping summary gets truncated on the
         # 320px LCD before the loss percentage is visible.
         loss = f"PACKET LOSS {match.group(1)}%" if match else "ping unavailable"
+        self.sound.play("scan")
         scan = run(["nmap", "-Pn", "--open", "-p", "22,80,443", ip], timeout=30)
         ports = [line.strip()[:42] for line in scan.splitlines()
                  if "/tcp" in line and "open" in line]
         self.result_lines = [loss[:42]] + (ports[:3] or ["no common ports open"])
         self.view = "result"
         self.status = f"tested {ip}"
+        self.sound.play("done")
 
     def renew_dhcp(self) -> None:
         down = run(["ifdown", self.iface], timeout=20)
@@ -995,6 +1010,7 @@ class EthernetTools(App):
             self._stop_proc()
             self.status = f"CAP {self.capture.name}" if self.capture else "stopped"
             self.view = "menu"
+            self.sound.play("done")
 
     def on_key(self, key: str) -> bool:
         if key in ("esc", "bs", "z", "h") and self.view != "menu":
@@ -1076,8 +1092,8 @@ class BluetoothRecon(App):
     title = "DARKCARD // BLUETOOTH"
     subtitle = "LE scan"
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.devices: list[tuple[str, str]] | None = None
         self.selected = 0
         self.detail = False
@@ -1135,8 +1151,8 @@ class IRToolkit(App):
     subtitle = "tx/rx"
     ITEMS = ["Capture 5s", "Replay last", "Saved signals", "Clear saved"]
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.selected = 0
         self.status = self.find_devices()
         self.store = DATA / "ir.json"
@@ -1214,8 +1230,8 @@ class GPIOTools(App):
     subtitle = "bus scan"
     TABS = ["I2C", "GPIO", "DEV", "CAP"]
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.tab = 0
         self.scroll = 0
         self.out = ""
@@ -1271,8 +1287,8 @@ class FieldUtilities(App):
     subtitle = "utils"
     ITEMS = ["Network", "Files", "Notes", "Screenshot"]
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.selected = 0
         self.mode = "menu"
         self.scroll = 0
@@ -1380,8 +1396,8 @@ class CameraMic(App):
     subtitle = "capture"
     ITEMS = ["Photo", "Audio 5s", "Gallery", "Status"]
 
-    def __init__(self, screen=None, keys=None):
-        super().__init__(screen, keys)
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
         self.selected = 0
         self.status = "ready"
 

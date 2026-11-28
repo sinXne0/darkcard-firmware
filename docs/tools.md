@@ -245,6 +245,22 @@ The launcher's **SETTINGS** tile opens:
   `4` local HTTP self-test and journal).
 - **Run setup** — replays the first-run wizard in place. Existing values are
   preloaded; completing it with a PIN immediately locks the launcher.
+- **Sound** — toggles UI feedback (`OK`), adjusts the softvol in 10% steps
+  (`1` down, `2` up) and plays a test cue (`3`).
+
+## UI sounds
+
+Short, low, generated WAVs give feedback without any binary assets from another
+project. The launcher and its tools play distinct cues for navigation,
+selection, back, errors, rejected PINs, scan start/completion, capture
+start/completion, OTA results and boot. Cues are synthesised once with the
+Python standard library and cached under `$DARKCARD_DATA/sounds`; settings live
+in `$DARKCARD_DATA/sound.json` with owner-only permissions. Feedback is enabled
+by default at **55%**, and the player sets the ES8389 `Master` softvol to that
+value before the first cue. Playback is fire-and-forget through
+`aplay -q -D default`; if ALSA or the speaker is unavailable, the UI simply
+stays silent. Virtual web sessions use the same code paths but skip ALSA and
+mixer access entirely.
 
 ## Kali Terminal
 

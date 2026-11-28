@@ -73,6 +73,11 @@ partitions and asks for typed confirmation. It erases the card.
   passive WPA handshake capture and saved captures).
 - **Settings → VIRTUAL WEB UI** shows the address and start/stop controls for the
   browser-accessible virtual Cardputer Zero (`http://<device-ip>:8080`).
+- **Settings → SOUND** toggles the quiet UI feedback. It is on by default at a
+  low 55% softvol; `1`/`2` lower/raise the volume and `3` plays a test cue.
+  Movement, selection, back, scans, captures, OTA results, PIN rejection and
+  boot each have a short generated tone. Virtual browser sessions are silent and
+  never touch the card's ALSA device.
 
 The animated boot asset is `assets/boot.gif` (320x170). `darkcard-boot.service`
 plays it on the LCD until the launcher's first frame is ready, then exits. It no
