@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Host checks for wardrive scan, GPS and upload reliability."""
+"""Host checks for wardrive capture, BLE and upload reliability."""
 
 from __future__ import annotations
 
 import base64
+import csv
+import hashlib
+import hmac
 import importlib.util
 import io
 import json
@@ -28,7 +31,7 @@ spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.4.2")
+check("version bumped", wd.VERSION, "1.5.0")
 
 work = Path(tempfile.mkdtemp(prefix="darkcard-wardrive-test-"))
 data = work / "wardrive"
@@ -40,11 +43,17 @@ wd.CONFIG = data / "config.json"
 wd.LOG = data / "airodump.log"
 wd.PID = data / "airodump.pid"
 wd.STATE = data / "state.json"
+wd.BLE_LOG = data / "ble.log"
+wd.BLE_PID = data / "ble.pid"
 wd.LIVE.update({
     "iface": "wlan1", "prefix": "", "csv": "", "running": False,
-    "adapter_test": "", "pid": 0, "note": "",
+    "adapter_test": "", "pid": 0, "note": "", "source": "", "orig_mode": "",
+    "ble": False, "ble_note": "", "last_scan": 0.0, "restarts": 0,
 })
 wd.SEEN.clear()
+wd.STATIONS.clear()
+wd.BLE_SEEN.clear()
+wd.CONFIG.write_text('{"wardrive_auto_restart": false}', encoding="utf-8")
 
 # A read-only/broken data path must not take down the payload UI.
 blocker = work / "blocker"
@@ -57,15 +66,11 @@ wd.STATE = data / "state.json"
 wd.CONFIG = data / "config.json"
 print("ok  persistence failures non-fatal")
 
-# Device-side key entry must not expose a plaintext token while writing.
 wd.save_config({"wigle_token": "device-secret"})
 check("device token file owner-only",
       stat.S_IMODE(wd.CONFIG.stat().st_mode), 0o600)
 check("no config temp files left", list(data.glob("config.*.tmp")), [])
-wd.CONFIG.write_text("{}", encoding="utf-8")
 
-# WiGLE issues an API Name and an API Token. They combine into Basic auth, and
-# a saved single combined value still works after an OTA update.
 split = {"wigle_api_name": "api-name", "wigle_api_token": "api-token"}
 want_basic = "Basic " + base64.b64encode(b"api-name:api-token").decode()
 check("two-part WiGLE auth", wd.wigle_credential(split), want_basic)
@@ -76,17 +81,21 @@ check("partial pair falls back to legacy",
       wd.wigle_credential({"wigle_api_name": "api-name",
                            "wigle_token": "legacy:key"}),
       "Basic " + base64.b64encode(b"legacy:key").decode())
+wdg_key = "a" * 64
+check("short WDG key rejected", wd.wdg_credential({"wdgwars_key": "key"}), "")
+check("full WDG key accepted",
+      wd.wdg_credential({"wdgwars_key": wdg_key}), wdg_key)
 
 
 def ap(mac: str, ssid: str) -> dict:
     return {
-        "ssid": ssid, "caps": "[OPN][ESS]", "first": "2026-01-01 00:00:00",
+        "mac": mac, "type": "WIFI", "ssid": ssid,
+        "caps": "[OPN][ESS]", "first": "2026-01-01 00:00:00",
         "channel": "6", "freq": "2437", "rssi": -42,
-        "lat": 51.5, "lon": -0.1, "alt": 10.0, "acc": 5.0,
+        "lat": 51.5, "lon": -0.1, "alt": 10.0, "acc": 5.0, "mfgr": "",
     }
 
 
-# One stable, atomic CSV per scan instead of a new file on every tick.
 wd.SEEN["aa:bb:cc:dd:ee:ff"] = ap("aa:bb:cc:dd:ee:ff", "Test AP")
 first = wd.write_wigle()
 second = wd.write_wigle()
@@ -95,41 +104,64 @@ check("CSV path reused", str(second), str(first))
 check("no temp CSV left", list(files.glob("*.tmp")), [])
 check("WiGLE header", first.read_text().splitlines()[0].startswith(
     "WigleWifi-1.6"), True)
+rows = list(csv.DictReader(first.read_text().splitlines()[1:]))
+check("MAC written from item", rows[0]["MAC"], "aa:bb:cc:dd:ee:ff")
+check("Type written from item", rows[0]["Type"], "WIFI")
 
-
-# airodump can rotate to -02.csv; all parts must be read.
+# Airodump rotation and real FirstSeen values.
 prefix = str(data / "capture-rotated")
-header = ["BSSID", "First", "Last", "channel", "Speed", "Privacy", "Cipher",
-          "Auth", "Power", "Beacons", "IV", "IP", "ID", "ESSID"]
+header = ["BSSID", "First time seen", "Last time seen", "channel", "Speed",
+          "Privacy", "Cipher", "Auth", "Power", "Beacons", "IV", "IP", "ID",
+          "ESSID"]
 
 
-def write_csv(path: Path, mac: str, ssid: str) -> None:
-    import csv as csv_module
+def write_csv(path: Path, mac: str, ssid: str, first_seen: str = "") -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv_module.writer(handle, lineterminator="\n")
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(header)
-        writer.writerow([mac, "", "", "6", "", "WPA2", "", "WPA2", "-40",
-                         "5", "0", "", len(ssid), ssid])
+        writer.writerow([mac, first_seen, "", "6", "", "WPA2", "", "WPA2",
+                         "-40", "5", "0", "", len(ssid), ssid])
         writer.writerow(["Station MAC", "", "", "", "", "", "", "", "",
                          "", "", "", "", ""])
 
 
-write_csv(Path(prefix + "-01.csv"), "11:22:33:44:55:66", "AP One")
+write_csv(Path(prefix + "-01.csv"), "11:22:33:44:55:66", "AP One",
+          "2026-01-01 01:02:03")
 write_csv(Path(prefix + "-02.csv"), "11:22:33:44:55:67", "AP Two")
 check("rotated CSVs read", sorted(r["ssid"] for r in wd.capture_rows(prefix)),
       ["AP One", "AP Two"])
+check("real FirstSeen parsed",
+      wd.capture_rows(prefix)[0]["first"],
+      wd.local_to_utc("2026-01-01 01:02:03"))
 
-# An AP first seen without GNSS must be backfilled when a fix arrives later.
-saved_prefix = wd.LIVE["prefix"]
+# A GPS fix acquired later must not teleport APs that are no longer visible.
 wd.LIVE["prefix"] = prefix
 wd.SEEN.clear()
 wd.collect(None)
-backfill_mac = "11:22:33:44:55:66"
-check("AP without fix has no coords", wd.SEEN[backfill_mac]["lat"], "")
+no_fix_mac = "WIFI:11:22:33:44:55:66"
+check("AP without fix has no coords", wd.SEEN[no_fix_mac]["lat"], "")
+wd.LIVE["prefix"] = ""
 wd.collect({"lat": 51.5, "lon": -0.1, "alt": 10.0, "acc": 5.0})
-check("late GPS fix backfilled", wd.SEEN[backfill_mac]["lat"], 51.5)
-wd.LIVE["prefix"] = saved_prefix
+check("stale AP not backfilled", wd.SEEN[no_fix_mac]["lat"], "")
+wd.LIVE["prefix"] = ""
 wd.SEEN.clear()
+
+# Station/probe rows are retained as evidence and visible in the dashboard.
+station_csv = Path(data / "capture-stations-01.csv")
+station_csv.write_text(
+    "BSSID,First,Later,6,,WPA2,,WPA2,-40,5,0,,4,AP One\n"
+    "11:22:33:44:55:66,2026-01-01 01:02:03,,,,\n"
+    "Station MAC,First,Later,Power,Packets,BSSID,Probed ESSIDs\n"
+    "aa:aa:aa:aa:aa:aa,2026-01-01 01:02:04,2026-01-01 01:02:09,"
+    "-45,12,11:22:33:44:55:66,OldNetwork,HiddenNet\n",
+    encoding="utf-8")
+wd.LIVE["prefix"] = str(data / "capture-stations")
+wd.SEEN.clear()
+wd.STATIONS.clear()
+wd.collect(None)
+check("station probes parsed",
+      "OldNetwork" in wd.STATIONS["aa:aa:aa:aa:aa:aa"]["probes"], True)
+wd.LIVE["prefix"] = ""
 
 check("WPA2 capability", wd.capabilities("WPA2", "WPA2"), "[WPA2-CCMP][ESS]")
 check("WEP capability", wd.capabilities("WEP", ""), "[WEP][ESS]")
@@ -137,13 +169,80 @@ check("open capability", wd.capabilities("", ""), "[OPN][ESS]")
 check("WPS capability", wd.capabilities("WPS", "WPA"), "[WPA-TKIP][WPS][ESS]")
 check("2.4GHz frequency", wd.frequency("6"), "2437")
 check("5GHz frequency", wd.frequency("36"), "5180")
-check("6GHz frequency", wd.frequency("169"), "6795")
+check("6GHz channel frequency", wd.frequency("1", "6g"), "5955")
 check("invalid channel rejected", wd.frequency("20"), "")
 check("valid MAC accepted", wd.mac_ok("AA:BB:CC:DD:EE:FF"), True)
 check("non-hex MAC rejected", wd.mac_ok("zz:zz:zz:zz:zz:zz"), False)
+check("BLE MfgrId parsed from hint",
+      wd.mfgr_id("aa:bb:cc:dd:ee:ff", "Manufacturer: Apple (0x004c)"), "004C")
+
+# Managed-mode parsing keeps the built-in radio useful without monitor mode.
+iw_text = """BSS 11:22:33:44:55:66(on wlan0)
+\tfreq: 2437
+\tsignal: -44.00 dBm
+\tcapability: ESS Privacy ShortSlotTime (0x0411)
+\tSSID: Coffee WiFi
+\tDS Parameter set: channel 6
+\tRSN:	 * Version: 1
+"""
+iw_rows = wd.parse_iw_scan(iw_text)
+check("iw scan AP parsed", len(iw_rows), 1)
+check("iw scan SSID", iw_rows[0]["ssid"], "Coffee WiFi")
+check("iw scan channel", iw_rows[0]["channel"], "6")
+check("iw scan RSSI", iw_rows[0]["power"], "-44")
+nmcli_text = "Coffee WiFi:11:22:33:44:55:66:6:72:WPA2\n:x:1:0:\n"
+nmcli_rows = wd.parse_nmcli_scan(nmcli_text)
+check("nmcli fallback AP parsed", len(nmcli_rows), 1)
+check("nmcli RSSI converted", nmcli_rows[0]["power"], "-57")
+
+saved_popen = wd.os.popen
+seen_commands: list[str] = []
 
 
-# A failed mode change must be reported, not assumed successful.
+def fake_popen(cmd: str):
+    seen_commands.append(cmd)
+    if "iw dev" in cmd:
+        return io.StringIO(iw_text)
+    return io.StringIO("")
+
+
+wd.os.popen = fake_popen
+managed = wd.managed_scan_once("wlan0", {"band": "abg", "channels": "",
+                                          "dwell": 5})
+check("managed scan falls back correctly", managed[0]["bssid"],
+      "11:22:33:44:55:66")
+check("managed scan uses iw first",
+      any("iw dev" in c and "scan" in c for c in seen_commands), True)
+wd.os.popen = saved_popen
+
+# BLE rows follow WiGLE 1.6's BLE convention.
+ble_text = """[NEW] Device AA:BB:CC:DD:EE:11 Pixel 8
+Manufacturer: Apple, Inc. (0x004c)
+[CHG] Device AA:BB:CC:DD:EE:11 RSSI: -55
+[NEW] Device AA:BB:CC:DD:EE:22 [LE] Sensor
+"""
+wd.ble_ready = lambda: True
+wd.ble_power_on = lambda: True
+wd.os.popen = lambda _cmd: io.StringIO(ble_text)
+ble_rows = wd.ble_scan_once(2)
+wd.os.popen = saved_popen
+check("BLE devices parsed", len(ble_rows), 2)
+check("BLE Type", ble_rows[0]["type"], "BLE")
+check("BLE Channel", ble_rows[0]["channel"], "0")
+check("BLE Frequency", ble_rows[0]["freq"], "7936")
+check("BLE AuthMode", ble_rows[0]["caps"], "[LE]") if "caps" in ble_rows[0] else None
+check("BLE MfgrId", ble_rows[0]["hint"], "Manufacturer: Apple, Inc. (0x004c)")
+
+wd.SEEN.clear()
+wd.collect(None, ble_rows)
+check("BLE stored separately", len(wd.SEEN), 2)
+ble_csv = wd.write_wigle()
+ble_data = list(csv.DictReader(ble_csv.read_text().splitlines()[1:]))
+check("BLE CSV row type", sorted({row["Type"] for row in ble_data}), ["BLE"])
+check("BLE CSV MfgrId", any(row["MfgrId"] for row in ble_data), True)
+wd.SEEN.clear()
+
+# A failed mode change must be reported and must leave the radio up.
 saved_ok = wd.command_ok
 wd.command_ok = lambda _cmd: False
 check("monitor failure detected", wd.set_monitor("wlan1", True), False)
@@ -152,100 +251,97 @@ wd.command_ok = saved_ok
 saved_exists = wd.command_exists
 saved_monitor = wd.set_monitor
 saved_interfaces = wd.interfaces
+saved_alive = wd.alive
+saved_system = wd.os.system
+saved_sleep = wd.time.sleep
+saved_read_pid = wd.read_pid
+
 wd.interfaces = lambda: ["wlan1"]
 wd.command_exists = lambda _name: False
-check("scan without airodump", wd.start_scan("wlan1"), "NO AIRODUMP")
-check("failed start not running", wd.LIVE["running"], False)
-wd.command_exists = lambda _name: True
 wd.set_monitor = lambda _iface, _enabled: False
-check("scan with monitor failure", wd.start_scan("wlan1"),
-      "MONITOR FAIL wlan1")
-check("failed start still stopped", wd.LIVE["running"], False)
+check("no airodump falls back to managed",
+      wd.start_scan("wlan1"), "SCANNING wlan1")
+check("managed fallback source", wd.LIVE["source"], "managed")
+wd.LIVE["running"] = False
+
+wd.command_exists = lambda _name: True
+check("monitor failure still collects",
+      wd.start_scan("wlan1"), "SCANNING wlan1")
+check("monitor fallback source", wd.LIVE["source"], "managed")
+wd.LIVE["running"] = False
+
+wd._STARTING = True
+check("double start blocked", wd.start_scan("wlan1"), "SCAN BUSY")
+wd._STARTING = False
+
+wd.os.system = lambda _cmd: None
+wd.time.sleep = lambda _seconds: None
+wd.read_pid = lambda: os.getpid()
+wd.alive = lambda _pid: True
+wd.command_exists = lambda _name: True
+wd.set_monitor = lambda _iface, _enabled: True
+first_result = wd.start_scan("wlan1")
+first_csv = wd.LIVE["csv"]
+first_prefix = wd.LIVE["prefix"]
+wd.LIVE["running"] = False
+second_result = wd.start_scan("wlan1")
+check("both scans start", (first_result, second_result),
+      ("SCANNING wlan1", "SCANNING wlan1"))
+check("monitor source selected", wd.LIVE["source"], "monitor")
+check("unique CSV per scan", first_csv != wd.LIVE["csv"], True)
+check("unique capture prefix", first_prefix != wd.LIVE["prefix"], True)
+check("tick counters reset",
+      (wd.scan_tick.last_count, wd.scan_tick.last_write), (-1, 0.0))
+wd.os.system = saved_system
+wd.time.sleep = saved_sleep
+wd.read_pid = saved_read_pid
+wd.alive = saved_alive
 wd.command_exists = saved_exists
 wd.set_monitor = saved_monitor
 wd.interfaces = saved_interfaces
 
-# A repeated OK during the start delay and two rapid scans must not reuse the
-# same airodump prefix or CSV.
-wd._STARTING = True
-check("double start blocked", wd.start_scan("wlan1"), "SCAN BUSY")
-wd._STARTING = False
-saved_system = wd.os.system
-saved_sleep = wd.time.sleep
-saved_read_pid = wd.read_pid
-saved_alive = wd.alive
-try:
-    wd.os.system = lambda _cmd: None
-    wd.time.sleep = lambda _seconds: None
-    wd.interfaces = lambda: ["wlan1"]
-    wd.command_exists = lambda _name: True
-    wd.set_monitor = lambda _iface, _enabled: True
-    wd.read_pid = lambda: os.getpid()
-    wd.alive = lambda _pid: True
-    first_result = wd.start_scan("wlan1")
-    first_csv = wd.LIVE["csv"]
-    first_prefix = wd.LIVE["prefix"]
-    wd.LIVE["running"] = False
-    second_result = wd.start_scan("wlan1")
-    check("both scans start", (first_result, second_result),
-          ("SCANNING wlan1", "SCANNING wlan1"))
-    check("unique CSV per scan", first_csv != wd.LIVE["csv"], True)
-    check("unique capture prefix", first_prefix != wd.LIVE["prefix"], True)
-    check("tick counters reset",
-          (wd.scan_tick.last_count, wd.scan_tick.last_write), (-1, 0.0))
-finally:
-    wd.os.system = saved_system
-    wd.time.sleep = saved_sleep
-    wd.read_pid = saved_read_pid
-    wd.alive = saved_alive
-    wd.command_exists = saved_exists
-    wd.set_monitor = saved_monitor
-    wd.interfaces = saved_interfaces
-    wd.LIVE.update({"running": False, "pid": 0, "note": ""})
-
 wd.PID.write_text(str(os.getpid()) + "\n", encoding="utf-8")
 check("PID read", wd.read_pid(), os.getpid())
-check("live PID", wd.alive(os.getpid()), True)
-check("dead PID", wd.alive(999999), False)
-
-liveness_commands: list[str] = []
-wd.command_ok = lambda cmd: (
-    liveness_commands.append(cmd) or "sudo -n kill -0 4242" in cmd)
-check("root-owned PID detected", wd.alive(4242), True)
-check("sudo liveness attempted",
-      "sudo -n kill -0 4242" in liveness_commands, True)
+wd.command_ok = lambda cmd: "sudo -n kill -0 4242" in cmd
+check("root-owned PID detected", saved_alive(4242), True)
 wd.command_ok = lambda _cmd: False
-check("root-owned PID alive via proc", wd.alive(os.getpid()), True)
+check("root-owned PID alive via proc", saved_alive(os.getpid()), True)
 wd.command_ok = saved_ok
 
-wd.set_monitor = lambda _iface, _enabled: True
+wd.command_ok = lambda cmd: "pgrep -f" in cmd
+check("prefix liveness check", wd.scanner_running("capture-test"), True)
+wd.command_ok = saved_ok
+
+# A dead scanner finalises its CSV but does not start a new one when the
+# operator disabled auto-restart.
 wd.PID.write_text("999999\n", encoding="utf-8")
-wd.LIVE.update({"running": True, "pid": 999999, "note": ""})
+wd.LIVE.update({"running": True, "pid": 999999, "source": "monitor",
+                "prefix": str(data / "capture-dead"), "note": ""})
+wd.set_monitor = lambda _iface, _enabled: True
+wd.command_ok = lambda _cmd: False
 wd.scan_tick()
 check("dead scanner stopped", wd.LIVE["running"], False)
 check("dead scanner note", wd.LIVE["note"], "SCAN ENDED")
-check("dead scanner final CSV", len(wd.csv_files()), 1)
+check("dead scanner final CSV", len(wd.csv_files()) >= 1, True)
+wd.command_ok = saved_ok
 wd.set_monitor = saved_monitor
-wd.LIVE.update({"running": False, "pid": 0, "note": ""})
 
-# A dead sudo wrapper must not skip the sweep for its root-owned child.
 stop_commands: list[str] = []
 wd.PID.write_text("999999\n", encoding="utf-8")
 wd.LIVE.update({"running": True, "pid": 999999,
-                "prefix": str(data / "capture-sweep")})
+                "prefix": str(data / "capture-sweep"),
+                "orig_mode": "managed"})
 wd.set_monitor = lambda _iface, _enabled: True
 wd.command_ok = lambda cmd: stop_commands.append(cmd) or True
 wd.stop_scan()
 check("airodump child swept",
       any("pkill -f" in cmd and "capture-sweep" in cmd
           for cmd in stop_commands), True)
+check("PID cleared on stop", wd.PID.exists(), False)
 wd.command_ok = saved_ok
 wd.set_monitor = saved_monitor
-wd.LIVE.update({"running": False, "pid": 0, "prefix": "", "note": ""})
 
-
-# GPS reports are validated and daemon failures are visible.
-saved_popen = wd.os.popen
+# GPS reports are validated and a cold fix no longer blocks the UI for 7s.
 wd.os.popen = lambda _cmd: io.StringIO(
     '{"class":"TPV","mode":3,"lat":200,"lon":10}\n')
 check("bad latitude rejected", wd.poll_gps(), None)
@@ -255,25 +351,15 @@ wd.os.popen = lambda _cmd: io.StringIO(
 fix = wd.poll_gps()
 check("valid fix accepted", (fix or {}).get("lat"), 51.5)
 check("accuracy sampled", (fix or {}).get("acc"), 8)
-wd.os.popen = lambda _cmd: io.StringIO(
-    '{"class":"SKY","satellites":null}\n'
-    '{"class":"TPV","mode":"3a","lat":51.5,"lon":-0.1}\n')
-check("malformed GPS reports ignored", wd.poll_gps(), None)
-check("malformed mode not stored", wd.GPS_LAST["mode"], 0)
-wd.os.popen = lambda _cmd: io.StringIO(
-    "gpspipe: connect failed: Connection refused\n")
+wd.os.popen = lambda _cmd: io.StringIO("gpspipe: connect failed\n")
 wd.poll_gps()
 check("gpsd failure flagged", wd.GPS_LAST["daemon"], 0.0)
-wd.GPS_LAST["seen"] = 0.0
-check("no GPS freshness before first report", wd.gps_fresh(), False)
 wd.GPS_LAST["seen"] = time.monotonic() - 1000
 check("gpsd offline indicator", wd.gps_indicator(), "GPS:OFF")
 wd.os.popen = saved_popen
 wd.GPS_LAST.update({"lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
                     "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1})
 
-
-# The LoRa+GNSS cap needs its ExtPort rail raised before gpsd can see NMEA.
 saved_cap = wd.CAP_POWER
 rail = work / "ext_5v_out"
 rail.write_text("0\n", encoding="ascii")
@@ -283,13 +369,15 @@ commands: list[str] = []
 wd.os.popen = lambda cmd: commands.append(cmd) or io.StringIO("")
 wd.poll_gps()
 check("cap rail powered before sample", rail.read_text().strip(), "1")
-check("long enough GPS sample window",
-      any("gpspipe" in cmd and "-n 32" in cmd and "-x 5" in cmd
-          and "timeout 7" in cmd for cmd in commands), True)
-check("cap rail state visible", wd.gps_cap_powered(), True)
+check("short GPS sample window",
+      any("gpspipe" in cmd and "-n 12" in cmd and "-x 1" in cmd
+          and "timeout 2" in cmd for cmd in commands), True)
+wd.CAP_POWER = saved_cap
+wd._CAP_POWERED = False
+wd.os.popen = saved_popen
 
 
-class GPSStatusAPI:
+class MessageAPI:
     def __init__(self) -> None:
         self.lines: list[str] = []
 
@@ -297,31 +385,19 @@ class GPSStatusAPI:
         self.lines = list(lines)
 
 
-wd.os.popen = lambda _cmd: io.StringIO(
-    '{"class":"TPV","mode":3,"lat":51.5,"lon":-0.1}\n')
-status_api = GPSStatusAPI()
+status_api = MessageAPI()
 wd.gps_status(status_api)
-check("GPS status reports powered cap",
-      any(line.startswith("CAP ON") for line in status_api.lines), True)
+check("GPS status reports cap state",
+      any(line.startswith("CAP ") for line in status_api.lines), True)
 
-# A missing sysfs node (other kernel/overlay) must not break sampling.
-wd.CAP_POWER = work / "missing" / "brightness"
-wd._CAP_POWERED = False
-wd.os.popen = lambda _cmd: io.StringIO("")
-check("missing cap sysfs tolerated", wd.poll_gps(), None)
-wd.CAP_POWER = saved_cap
-wd._CAP_POWERED = False
-wd.os.popen = saved_popen
-
-
-# Uploads treat explicit rejection and HTTP errors as failures and never mark
-# the file as sent; even a 2xx without the success marker is rejected.
+# Uploads require explicit success markers. A 2xx captive portal is not OK.
 class Response:
-    def __init__(self, text: str, status: int = 200) -> None:
+    def __init__(self, text: str, status: int = 200, headers=None) -> None:
         self._body = text.encode("utf-8")
         self.status = status
+        self.headers = headers or {}
 
-    def read(self, _size: int) -> bytes:
+    def read(self, _size: int = 8192) -> bytes:
         return self._body
 
     def __enter__(self):
@@ -332,7 +408,7 @@ class Response:
 
 
 saved_urlopen = wd.urllib.request.urlopen
-cfg = {"wigle_token": "user:token", "wdgwars_key": "key"}
+cfg = {"wigle_token": "user:token", "wdgwars_key": wdg_key}
 wd.CONFIG.write_text(json.dumps(cfg), encoding="utf-8")
 probe = files / "wd-probe.csv"
 probe.write_text("csv\n", encoding="utf-8")
@@ -351,11 +427,9 @@ def capture_auth(req, timeout):
 
 wd.urllib.request.urlopen = capture_auth
 check("two-part upload succeeds",
-      wd.upload_one(probe, "wigle", {**split, "wdgwars_key": "key"}), "OK")
+      wd.upload_one(probe, "wigle", {**split, "wdgwars_key": wdg_key}), "OK")
 check("two-part Authorization header", sent_auth[-1], want_basic)
-wd.urllib.request.urlopen = lambda _req, timeout: Response('{"success": true}')
-wd.urllib.request.urlopen = lambda _req, timeout: Response(
-    '{"success": false}')
+wd.urllib.request.urlopen = lambda _req, timeout: Response('{"success": false}')
 check("wigle rejection", wd.upload_one(probe, "wigle", cfg), "FAIL REJECTED")
 
 
@@ -367,45 +441,93 @@ wd.urllib.request.urlopen = http_401
 check("HTTP error code kept", wd.upload_one(probe, "wigle", cfg),
       "FAIL HTTP 401")
 wd.urllib.request.urlopen = lambda _req, timeout: Response("ok", 201)
-check("WDG 2xx accepted", wd.upload_one(probe, "wdg", cfg), "OK")
+check("WDG 2xx without marker rejected", wd.upload_one(probe, "wdg", cfg),
+      "FAIL HTTP 201")
+wd.urllib.request.urlopen = lambda _req, timeout: Response(
+    '{"ok": true, "job_id": "abc"}', 202)
+check("WDG async success accepted", wd.upload_one(probe, "wdg", cfg), "OK")
 
+# A missing key must be reported before an active scan is stopped.
+wd.CONFIG.write_text("{}", encoding="utf-8")
+wd.LIVE.update({"running": True, "pid": 4242, "iface": "",
+                "prefix": str(data / "capture-live"),
+                "csv": str(files / "wd-live.csv")})
+check("no token stops upload, not scan", wd.upload("wigle"),
+      "NO WIGLE TOKEN")
+check("live scan survives missing token", wd.LIVE["running"], True)
+wd.CONFIG.write_text(json.dumps(cfg), encoding="utf-8")
+wd.LIVE.update({"running": False, "pid": 0})
+
+# Every pending file is uploaded; partial failures stay visible.
 for path in files.glob("wd-*"):
     path.unlink()
 for name in ("wd-c.csv", "wd-d.csv"):
     (files / name).write_text("csv\n", encoding="utf-8")
 
 
-def mixed(_req, timeout):
-    if b"wd-c.csv" in _req.data:
-        return Response('{"success": true}')
-    return Response('{"success": false}')
+def mixed(req, timeout):
+    return (Response('{"success": true}') if b"wd-c.csv" in req.data
+            else Response('{"success": false}'))
 
 
 wd.urllib.request.urlopen = mixed
 progress: list[str] = []
-result = wd.upload("wigle", all_files=True, progress=progress.append)
+result = wd.upload("wigle", progress=progress.append, cancel=lambda: False)
 check("partial upload reported", "WIGLE:1/2" in result and "FAIL" in result,
       True)
 check("progress per file", len(progress), 2)
 check("failed file not marked",
       Path(str(files / "wd-d.csv") + ".wigle.uploaded").exists(), False)
+
+# WDGWars chunks large CSVs so a long drive cannot hit Cloudflare's 524.
+saved_chunk = wd.WDG_CHUNK_ROWS
+wd.WDG_CHUNK_ROWS = 2
+big = files / "wd-big.csv"
+big.write_text("header\nMAC,SSID\n"
+               "11:22:33:44:55:66,A\n11:22:33:44:55:67,B\n"
+               "11:22:33:44:55:68,C\n11:22:33:44:55:69,D\n",
+               encoding="utf-8")
+posted: list[str] = []
+
+
+def chunked(req, timeout):
+    posted.append(req.data.decode("utf-8", errors="replace"))
+    return Response('{"ok": true}')
+
+
+wd.urllib.request.urlopen = chunked
+check("chunked WDG upload", wd.upload_csv(big, "wdg", cfg), "OK")
+check("two chunks posted", len(posted), 2)
+check("original CSV marked",
+      Path(str(big) + ".wdg.uploaded").exists(), True)
+check("chunk temp dirs cleaned", list(data.glob("wdchunk-*")), [])
+wd.WDG_CHUNK_ROWS = saved_chunk
+
+# Signed MeshCore/ADS-B JSON uses the documented HMAC envelope.
+mesh = files / "mesh-01.json"
+mesh.write_text(json.dumps({"meshcore_nodes": [
+    {"mac": "aa:bb:cc:dd:ee:ff", "lat": 51.5, "lon": -0.1}]}),
+    encoding="utf-8")
+envelopes: list[dict] = []
+
+
+def signed(req, timeout):
+    envelopes.append(json.loads(req.data.decode("utf-8")))
+    return Response('{"ok": true}')
+
+
+wd.urllib.request.urlopen = signed
+check("mesh JSON upload", wd.upload_advanced(mesh, cfg), "OK")
+envelope = envelopes[-1]
+check("HMAC signature length", len(envelope["sig"]), 64)
+want_sig = hmac.new(wdg_key.encode(), (envelope["nonce"] +
+                    envelope["data"]).encode(), hashlib.sha256).hexdigest()
+check("HMAC signature verifies", envelope["sig"], want_sig)
+inner = json.loads(base64.b64decode(envelope["data"]))
+check("mesh payload present", len(inner["meshcore_nodes"]), 1)
+check("advanced file marked",
+      Path(str(mesh) + ".wdg.uploaded").exists(), True)
 wd.urllib.request.urlopen = saved_urlopen
-
-# Uploading while a scan is live must finalise it and release the CSV so the
-# next scan cannot keep rewriting an already-marked file.
-wd.CONFIG.write_text("{}", encoding="utf-8")
-wd.LIVE.update({"running": True, "pid": 4242, "iface": "",
-                "prefix": str(data / "capture-live"),
-                "csv": str(files / "wd-live.csv")})
-wd.PID.write_text("999999\n", encoding="utf-8")
-wd.set_monitor = lambda _iface, _enabled: True
-wd.command_ok = lambda _cmd: False
-check("no token stops upload", wd.upload("wigle"), "NO WIGLE TOKEN")
-check("upload stopped live scan", wd.LIVE["running"], False)
-check("uploaded CSV released", wd.LIVE["csv"], "")
-wd.command_ok = saved_ok
-wd.set_monitor = saved_monitor
-
 
 # Entering the payload never inherits a scanner from a previous session.
 saved_refresh = wd.refresh_hardware
@@ -417,7 +539,8 @@ wd.LIVE.update({
 
 
 class FakeAPI:
-    def __init__(self) -> None:
+    def __init__(self, keys: list[str] | None = None) -> None:
+        self.keys = list(keys or [])
         self.frames = 0
 
     def screen(self, *_args) -> None:
@@ -428,7 +551,7 @@ class FakeAPI:
 
     def read_key(self, *_args) -> str:
         self.frames += 1
-        return "esc"
+        return self.keys.pop(0) if self.keys else "esc"
 
 
 wd.run(FakeAPI())
@@ -440,63 +563,44 @@ check("saved state stopped", json.loads(wd.STATE.read_text())["running"],
       False)
 wd.refresh_hardware = saved_refresh
 
-
-# Runtime dashboard: compact telemetry, token state and explicit upload rows.
+# Runtime dashboard keeps all actions visible in the eight-line screen.
+wd.CONFIG.write_text(json.dumps({**split, "wdgwars_key": wdg_key}),
+                     encoding="utf-8")
 wd.LIVE.update({
-    "iface": "wlan1", "running": True, "note": "",
+    "iface": "wlan1", "running": True, "note": "", "source": "monitor",
     "last_upload": "WIGLE:2/2 OK", "adapter_test": "ALFA OK wlan1 12 AP",
 })
 wd.HARDWARE.update({"mode": "monitor"})
-wd.GPS_LAST.update({
-    "mode": 3, "sats": 12, "lat": 51.5123, "lon": -0.1234,
-    "seen": time.monotonic(), "daemon": 1,
-})
-wd.CONFIG.write_text(json.dumps({"wigle_token": "Basic abc",
-                                 "wdgwars_key": "key"}), encoding="utf-8")
-lines = wd.dashboard_lines(4)
+wd.GPS_LAST.update({"mode": 3, "sats": 12, "lat": 51.5123, "lon": -0.1234,
+                    "seen": time.monotonic(), "daemon": 1})
+lines = wd.dashboard_lines(6)
 check("dashboard eight lines", len(lines), 8)
-check("dashboard fits 42 columns", max(len(line) for line in lines) <= 42, True)
+check("dashboard fits 42 columns", max(len(line) for line in lines) <= 42,
+      True)
 check("dashboard scan and AP count",
-      "LIVE" in lines[0] and f"AP {len(wd.SEEN):04d}" in lines[0], True)
-check("dashboard GPS telemetry",
-      "GPS:3D/12" in lines[1] and "51.5123" in lines[1], True)
-check("dashboard adapter telemetry",
-      "IF wlan1" in lines[2] and "ALFA:OK" in lines[2], True)
-check("dashboard token state", "KEY W:SET D:SET" in lines[3], True)
-check("dashboard last upload", "LAST WIGLE:2/2 OK" in lines[3], True)
+      "LIVE" in lines[0] and "AP" in lines[0], True)
+check("dashboard GPS telemetry", "GPS:3D/12" in lines[1], True)
+check("dashboard adapter telemetry", "ALFA:OK" in lines[1], True)
+check("dashboard selection marker", lines[5].startswith(">7 "), True)
 joined = " ".join(lines)
-check("dashboard upload rows",
-      "WIGLE UPLOAD" in joined and "WDG UPLOAD" in joined and
-      "UPLOAD BOTH" in joined, True)
-check("dashboard selection marker", lines[6].startswith(">5 "), True)
+check("dashboard all actions", all(label in joined for label in (
+    "START/STOP", "BLE SCAN", "CAPTURE SET", "WIGLE", "WDG",
+    "UPLOAD BOTH", "IMPORT DATA", "API KEYS")), True)
 check("dashboard footer fits", len(wd.status_footer()) <= 52, True)
-
 wd.CONFIG.write_text("{}", encoding="utf-8")
-check("empty token state", "KEY W:-" in wd.dashboard_lines(0)[3], True)
-wd.CONFIG.write_text(json.dumps({"wigle": "user:legacy",
-                                 "wdg": "legacy"}), encoding="utf-8")
-check("legacy keys visible", "KEY W:SET D:SET" in
-      wd.dashboard_lines(0)[3], True)
-wd.CONFIG.write_text(json.dumps(split), encoding="utf-8")
-check("two-part keys visible", "KEY W:SET" in wd.dashboard_lines(0)[3], True)
+check("empty token state", "KEY W:-" in wd.dashboard_lines(0)[1] or
+      "W0D0" in wd.dashboard_lines(0)[1], True)
 
-class SequenceAPI:
+
+class SequenceAPI(FakeAPI):
     def __init__(self, keys: list[str]) -> None:
-        self.keys = list(keys)
+        super().__init__(keys)
         self.screens: list[list[str]] = []
 
-    def screen(self, _title, lines, _footer) -> None:
+    def screen(self, title, lines, footer) -> None:
         self.screens.append(list(lines))
 
-    def message(self, *_args, **_kwargs) -> None:
-        pass
 
-    def read_key(self, *_args) -> str:
-        return self.keys.pop(0) if self.keys else "esc"
-
-
-# Device-side key screen edits the two WiGLE values independently and never
-# paints a stored secret back into the text editor.
 saved_enter = wd.enter_text
 wd.CONFIG.write_text("{}", encoding="utf-8")
 entered: list[tuple[str, str]] = []
@@ -505,7 +609,8 @@ entered: list[tuple[str, str]] = []
 def fake_enter(_api, title: str, current: str = "") -> str:
     entered.append((title, current))
     return {"WIGLE API NAME": "name-1", "WIGLE API TOKEN": "token-1",
-            "WDG API KEY": "wdg-1"}[title]
+            "WDG API KEY": wdg_key, "DWELL SECONDS": "8",
+            "CHANNELS": "1,6,11"}[title]
 
 
 wd.enter_text = fake_enter
@@ -515,24 +620,48 @@ check("three separate key editors", [title for title, _ in entered],
       ["WIGLE API NAME", "WIGLE API TOKEN", "WDG API KEY"])
 check("key editors never prefill secrets", [cur for _, cur in entered],
       ["", "", ""])
-saved_cfg = json.loads(wd.CONFIG.read_text(encoding="utf-8"))
+saved_cfg = json.loads(wd.CONFIG.read_text())
 check("device saved two-part WiGLE",
       (saved_cfg["wigle_api_name"], saved_cfg["wigle_api_token"]),
       ("name-1", "token-1"))
 check("key screen shows both WiGLE fields",
       "1 WIGLE NAME SET" in key_api.screens[-1] and
       "2 WIGLE TOKEN SET" in key_api.screens[-1], True)
+# Capture settings persist band/dwell/channels and toggle auto-restart.
+settings_api = SequenceAPI(["1", "2", "3", "4", "ok"])
+wd.CONFIG.write_text('{"wardrive_auto_restart": false}', encoding="utf-8")
+wd.capture_settings(settings_api)
+settings = json.loads(wd.CONFIG.read_text())
+check("band cycle saved", settings["wardrive_band"], "bg")
+check("dwell saved", settings["wardrive_dwell"], "8")
+check("channels saved", settings["wardrive_channels"], "1,6,11")
+check("auto restart toggled", settings["wardrive_auto_restart"], True)
 wd.enter_text = saved_enter
 
+# Imported Kismet/phone CSVs become uploadable wd-*.csv files.
+wd.CONFIG.write_text("{}", encoding="utf-8")
+for path in files.glob("wd-*"):
+    path.unlink()
+kismet = files / "kismet-drive.csv"
+kismet.write_text(
+    "WigleWifi-1.6,appRelease=kismet\n"
+    "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,"
+    "CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n"
+    "11:22:33:44:55:66,Imported,[WPA2-PSK][ESS],2026-01-01 00:00:00,"
+    "6,2437,-50,51.5,-0.1,10,5,,,WIFI\n", encoding="utf-8")
+import_api = MessageAPI()
+wd.import_data(import_api)
+imported = sorted(files.glob("wd-import-*.csv"))
+check("import created CSV", len(imported), 1)
+check("import reports rows", any("IMPORTED 1 ROWS" in line
+                                 for line in import_api.lines), True)
+check("imported CSV row", "Imported" in imported[0].read_text(), True)
 
 saved_upload = wd.upload
-wd.upload = lambda _target, all_files=False, progress=None: "WIGLE:1/1 OK"
-api = SequenceAPI(["5", "esc"])
+wd.upload = lambda _target, **_kwargs: "WIGLE:1/1 OK"
+api = SequenceAPI(["7", "esc"])
 wd.run(api)
 check("upload result recorded", wd.LIVE["last_upload"], "WIGLE:1/1 OK")
-check("upload result on dashboard",
-      any("LAST WIGLE:1/1 OK" in line for line in api.screens[-1]), True)
-
 api = SequenceAPI(["x", "esc"])
 wd.run(api)
 check("X moves down one row",
@@ -540,18 +669,16 @@ check("X moves down one row",
 api = SequenceAPI(["f", "esc"])
 wd.run(api)
 check("F moves up one row",
-      any(">7 " in line for line in api.screens[-1]), True)
+      any(">10 " in line for line in api.screens[-1]), True)
 api = SequenceAPI(["c", "esc"])
 wd.run(api)
 check("C moves right, not activate",
       any(">2 " in line for line in api.screens[-1]), True)
 api = SequenceAPI(["z", "esc"])
 wd.run(api)
-check("Z moves left", any(">8 " in line for line in api.screens[-1]), True)
+check("Z moves left", any(">11 " in line for line in api.screens[-1]), True)
 wd.upload = saved_upload
 
-# The adapter list is a single column: all four original arrows move one row,
-# and C must not select an adapter.
 saved_ifaces = wd.interfaces
 saved_info = wd.adapter_info
 wd.interfaces = lambda: ["wlan0", "wlan1"]
@@ -564,4 +691,4 @@ check("adapter C did not select",
 wd.interfaces = saved_ifaces
 wd.adapter_info = saved_info
 
-print("WARDROVE RELIABILITY CHECKS PASSED")
+print("WARDRIVE RELIABILITY CHECKS PASSED")

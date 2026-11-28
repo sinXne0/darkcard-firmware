@@ -115,6 +115,46 @@ def main() -> int:
         check("tools two-part upload accepted", ok, True)
         check("tools two-part Authorization header", seen_auth[-1], want_auth)
 
+        class BodyResponse(UploadResponse):
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+        saved_urlopen = wifi_extras.urllib.request.urlopen
+        wifi_extras.urllib.request.urlopen = \
+            lambda _req, timeout: BodyResponse(b'{"ok": true}')
+        try:
+            ok, _msg = wifi_extras._post_upload(
+                "wdg", pending, {"wdgwars_key": "a" * 64})
+        finally:
+            wifi_extras.urllib.request.urlopen = saved_urlopen
+        check("tools WDG explicit success accepted", ok, True)
+
+        wifi_extras.urllib.request.urlopen = \
+            lambda _req, timeout: BodyResponse(b"<html>maintenance</html>")
+        try:
+            ok, _msg = wifi_extras._post_upload(
+                "wdg", pending, {"wdgwars_key": "a" * 64})
+        finally:
+            wifi_extras.urllib.request.urlopen = saved_urlopen
+        check("tools WDG 2xx without marker rejected", ok, False)
+
+        posted_keys: list[str] = []
+
+        def never_called(req, timeout):
+            posted_keys.append(req.headers.get("X-API-Key", ""))
+            return BodyResponse(b'{"ok": true}')
+
+        wifi_extras.urllib.request.urlopen = never_called
+        try:
+            ok, _msg = wifi_extras._post_upload(
+                "wdg", pending, {"wdgwars_key": "short"})
+        finally:
+            wifi_extras.urllib.request.urlopen = saved_urlopen
+        check("tools short WDG key rejected", (ok, posted_keys), (False, []))
+
         queue = Path(td) / "uploads.jsonl"
         queue.write_text(
             json.dumps({"service": "wigle", "path": str(marked)}) + "\n" +

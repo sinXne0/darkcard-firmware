@@ -1,97 +1,124 @@
 # Wardrive payload
 
-GPS-tagged 802.11 wardriving for the M5Stack Cardputer Zero.
+GPS-tagged Wi-Fi, Bluetooth LE and auxiliary wardriving for the M5Stack Cardputer
+Zero. Version 1.5.0 works with or without an Alfa adapter.
 
 ## What it does
 
-- Puts a selected Wi‑Fi adapter (the Alfa AWUS036ACS will normally be `wlan1`)
-  into monitor mode with `iw`.
-- Shows a live **status dashboard** while it runs: scan state, adapter, GPS fix
-  and coordinates, access-point count, CSV count, WiGLE/WDGoWars key state and
-  the last upload result. The footer repeats `GPS:3D/12`, `GPS:SAT8`, `GPS:RX`
-  or `GPS:--` and `ALFA:OK`, `WIFI:OK`, `IF:MONI` or `IF:?`.
-- Runs an 8-second **TEST ADAPTER** check that temporarily forces monitor mode,
-  captures real beacons with `airodump-ng`, then restores the previous mode.
+- **Wi-Fi:** puts a selected adapter (the Alfa AWUS036ACS is normally `wlan1`)
+  into monitor mode and captures beacons and probe requests with `airodump-ng`.
+  Radios that cannot do monitor mode — the built-in `wlan0` is one — fall back
+  to bounded passive `iw` scans with a NetworkManager `nmcli` fallback, so a
+  drive still collects real networks instead of reporting "no networks found".
+- **BLE:** `bluetoothctl scan le` adds LE advertisements as WiGLE `BLE` rows with
+  channel `0`, frequency `7936`, `[LE]` auth mode and the company identifier
+  from advertising data when present. BLE capture is toggled from the menu and
+  continues alongside Wi-Fi scanning or by itself.
+- **Other captures:** locally produced MeshCore nodes and ADS-B records in
+  `files/mesh-*.json`, `files/nodes-*.json` or `files/aircraft-*.json` are sent
+  through WDGWars' signed JSON endpoint. WiGLE CSVs from Kismet, hcxdumptool or
+  a phone can be merged with **IMPORT DATA**.
+- Shows a live **status dashboard**: scan state, capture source, adapter, GPS
+  state, AP and client counts, BLE state, key state and the last upload result.
+  The footer repeats `GPS:3D/12`, `GPS:SAT8`, `GPS:RX` or `GPS:--`, the adapter
+  tag and pending upload counts.
+- Runs **TEST RADIO**, an 8-second adapter check that forces monitor mode,
+  captures real beacons, then restores the original interface mode.
 - Powers the LoRa+GNSS cap through the `ext_5v_out` rail, then reads position
-  from its ATGM336H receiver on `/dev/ttyS0` through `gpsd` using `gpspipe`.
-  Each scan writes standard **WiGLE WiFi 1.6 CSV** with each BSSID, channel,
-  frequency, RSSI, timestamp, lat/lon, altitude and accuracy.
-- Uploads those CSVs to **WiGLE** (`/api/v2/file/upload`) and/or **WDGoWars**
-  (`/api/upload-csv`). Successful uploads are marked with a sibling
-  `.uploaded` file so nothing is sent twice. Each file shows its progress and
-  the result reports successes and failures separately, so a partial upload is
-  never hidden.
+  from its ATGM336H receiver on `/dev/ttyS0` through `gpsd` using a short
+  `gpspipe` sample. Each scan writes standard **WiGLE WiFi 1.6 CSV** rows with
+  BSSID, SSID, auth mode, real `FirstSeen`, channel, frequency, RSSI, lat/lon,
+  altitude, accuracy, MfgrId and `Type` (`WIFI` or `BLE`).
+- Uploads pending CSVs to **WiGLE** (`/api/v2/file/upload`) and/or **WDGoWars**
+  (`/api/upload-csv`), plus signed JSON to WDGWars (`/api/upload`). Only
+  explicit success markers count. Successful uploads are marked with sibling
+  `.uploaded` files so nothing is sent twice; partial failures stay visible.
 
 ## Reliability
 
-- **Verified start:** the selected adapter must exist, `airodump-ng` must be
-  installed and the interface must actually enter monitor mode before a scan
-  is reported as running. The scanner PID is checked one second after launch;
-  if it died, monitor mode is restored and the error is shown. A repeated OK
-  during the start delay is rejected instead of launching a second scanner.
+- **Verified start:** the adapter must exist; monitor mode is verified before a
+  monitor capture is reported as running. A second OK during the start delay is
+  rejected instead of launching a second scanner. Every file and capture prefix
+  gets a unique UTC stamp and counter.
+- **Works without an Alfa:** when monitor mode, `airodump-ng` or a suitable radio
+  is unavailable, the scan runs as passive managed scans on the selected
+  interface, parsing `iw` and falling back to `nmcli`. The radio is always
+  brought back up, even if a mode change is rejected.
+- **Liveness and auto-restart:** both the recorded PID and the capture prefix are
+  checked, because the `sudo` wrapper can exit before its root-owned child. A
+  dead scanner saves its final CSV, restores the original mode and starts a
+  fresh capture unless **CAPTURE SET → RESTART** is off (maximum five
+  restarts). `kill -0` EPERM against a root-owned scanner is not mistaken for
+  death.
+- **Stop is clean:** `Esc` kills the recorded PID, waits for it to exit and then
+  sweeps by capture prefix so a root-owned `airodump-ng` child cannot survive.
+  The original interface mode is restored; the footer shows `MODE CHECK` when
+  restoration cannot be confirmed.
 - **One file per scan:** progress rewrites a single `wd-<UTC>-<n>.csv` atomically
-  (via a temporary file and rename) instead of creating a new full snapshot
-  every 15 seconds. Every scan gets a unique capture prefix and CSV, so rapid
-  restarts cannot overwrite an earlier run. A crashed write cannot leave a
-  truncated CSV.
-- **Liveness watch:** if `airodump-ng` exits during a scan the payload stops,
-  restores managed mode, saves the final CSV and shows `SCAN ENDED`.
-  `kill -0` EPERM against the root-owned scanner is not mistaken for death.
-- **PID-based stop:** `Esc` kills the recorded PID, waits for it to exit and
-  then sweeps by capture prefix so a root-owned `airodump-ng` child cannot
-  survive. Managed mode is restored only afterwards; the footer shows
-  `MODE CHECK` if restoration cannot be confirmed.
-- **Upload lifecycle:** any upload first stops an active scan and releases the
-  CSV, so an `.uploaded` marker can never hide APs discovered afterwards. The
-  tools-layer retry queue honours the same markers.
+  instead of creating a new full snapshot every 15 seconds. There is no silent
+  size or row cutoff: a long drive keeps the tail of the capture. A failed write
+  leaves no truncated CSV.
+- **Upload lifecycle:** credentials are validated before an active scan is
+  stopped, so a missing key cannot end a drive. Any successful upload first
+  finalises the CSV and starts a fresh file later, so an `.uploaded` marker can
+  never hide later observations. The tools-layer retry queue honours the same
+  markers and only accepts wardrive CSVs.
+- **Strict uploads with retry:** a 200 response from a captive portal is not
+  success. WiGLE needs `"success": true`; WDGoWars accepts `"ok": true`,
+  `"success": true`, `duplicate_upload` or a `job_id`. Transient HTTP failures
+  retry with `Retry-After`/backoff. Large WDG CSVs are chunked to 5,000 rows so
+  a long drive cannot hit the proxy timeout; the original is only marked after
+  every chunk succeeds. Signed JSON uses the documented
+  `HMAC-SHA256(api_key, nonce + base64(json))` envelope.
 - **Cap GPS is powered:** the payload enables `ext_5v_out` before sampling, so
   wardriving does not depend on another cap app having left the rail on.
   `GPS STATUS` shows `CAP ON`, `CAP OFF` or `CAP N/A` alongside the fix mode.
-- **Validated GPS:** out-of-range latitude/longitude, malformed reports and
-  implausible altitude or accuracy are discarded; `gpsd` connection failures
-  show `GPS:OFF` instead of a stale fix. A fix acquired after an AP was first
-  seen is backfilled into that AP before export.
-- **Honest indicators:** starting a scan no longer fakes an adapter `OK` test;
+- **Validated GPS:** out-of-range coordinates, malformed reports and implausible
+  altitude/accuracy are discarded; gpsd connection failures show `GPS:OFF`.
+  `FirstSeen` is converted to UTC. A fix acquired later no longer teleports
+  into APs that have not been seen again.
+- **Honest indicators:** starting a scan no longer fakes an adapter OK result;
   `ALFA:OK`/`WIFI:OK` only appear after a real beacon capture.
 
 ## Runtime dashboard
 
-The running payload fills the LCD with a compact two-column dashboard instead
-of a plain list:
+The payload fills the LCD with a compact two-column dashboard:
 
 ```
-LIVE wlan1     AP 0142 [5]
-GPS:3D/12 51.5123,-0.1235
-IF wlan1     monit ALFA:OK   F03
-KEY W:SET D:SET  LAST WIGLE:2/2 OK
->5 WIGLE UPLOAD    6 WDG UPLOAD
- 7 UPLOAD BOTH     8 API KEYS
+LIVE wlan1  moni AP 0142 CL 0031 [7]
+GPS:3D/12 ALFA:OK BLE:012 KEY W:S D:S
+>7 WIGLE          8 WDG
+ 9 UPLOAD BOTH   10 IMPORT DATA
+11 API KEYS
 ```
 
-Line 1 shows `LIVE` / `IDLE` / `ERR`, the selected adapter and the AP count.
-The next lines show GPS state and coordinates, interface mode and adapter tag,
-CSV count, token state (`SET` or `-`) and the last upload result. `>` marks the
-selected action. All eight actions stay visible in four rows; uploads always
-have their own rows so both targets are obvious.
+Line 1 shows `LIVE` / `IDLE` / `ERR`, the selected adapter, capture source
+(`moni` or `man`), AP and client counts. Line 2 shows GPS state, adapter tag,
+BLE state and key state (`S` set / `-` empty). The footer shows the last upload
+result and pending counts `W<n>D<n>`. `>` marks the selected action. All eleven
+actions stay visible in six rows.
 
 ## Controls
 
 `F/X` (or `K/J`) move one row and `Z/C` (or `H/L`) move one column in the
 two-column grid, matching the launcher. `OK` (or `Enter`) runs the highlighted
-action; `C` never activates by itself. Number keys `1`–`8` jump straight to
-an action, and `Esc` exits (stopping an active scan). In the adapter list all
-four arrows move one row.
+action; `C` never activates by itself. Number keys `1`–`11` jump straight to an
+action, and `Esc` exits (stopping an active scan). In the adapter list all four
+arrows move one row.
 
 Menu:
 
 1. Start / stop scan
 2. Select adapter
-3. **Test adapter** — proves monitor mode and live beacon reception
-4. GPS status — shows fix mode, satellites used and coordinates
-5. **WIGLE UPLOAD** — upload latest CSV to WiGLE
-6. **WDG UPLOAD** — upload latest CSV to WDGoWars
-7. **UPLOAD BOTH** — upload all pending CSVs to both services
-8. API keys
+3. **BLE SCAN** — toggle LE capture
+4. **CAPTURE SET** — band, dwell, channels, auto-restart, BLE
+5. **TEST RADIO** — proves monitor mode and live beacon reception
+6. GPS status — fix mode, satellites used and coordinates
+7. **WIGLE** — upload pending CSVs to WiGLE
+8. **WDG** — upload pending CSVs and auxiliary JSON to WDGoWars
+9. **UPLOAD BOTH** — upload all pending data to both services
+10. **IMPORT DATA** — merge local WiGLE-format CSVs
+11. API keys
 
 ### Reading the indicators
 
@@ -101,22 +128,23 @@ Menu:
   into new observations.
 - `GPS:--` — no fresh data from gpsd. Wait outside for ~30 s on a cold fix.
 - `GPS:OFF` — `gpsd` is not reachable; check `CAP ON` in **GPS STATUS**.
-- `CAP ON` / `CAP OFF` / `CAP N/A` — ExtPort 5V rail state for the GNSS cap.
-- `ALFA:OK` / `WIFI:OK` — the last adapter test captured real beacons.
+- `BLE:OFF` / `BLE:--` / `BLE:<n>` — LE capture off, no recent devices, or the
+  number of devices seen in the last scan.
+- `ALFA:OK` / `WIFI:OK` — the last radio test captured real beacons.
 - `IF:MONI` — interface is in monitor mode but has not been tested yet.
 - `IF:?` / `NO TOOL` / `MON FAIL` — adapter, `airodump-ng` or monitor mode
-  unavailable.
-- `SCAN ENDED`, `SCAN FAILED`, `MODE CHECK` — a scan problem detected by the
-  liveness/mode checks.
+  unavailable; the passive managed fallback is still collecting.
+- `MANAGED SCAN`, `SCAN ENDED`, `AUTO RESTART`, `MODE CHECK` — scan state
+  reported by the liveness and mode checks.
 
 ## API keys
 
 WiGLE issues **two separate values** on <https://wigle.net/account>: an **API
 Name** and an **API Token**. Enter them in their own boxes — device payload menu
-**8 API KEYS** then `1`/`2`, or the web **API KEYS** panel. The payload combines
+**11 API KEYS** then `1`/`2`, or the web **API KEYS** panel. The payload combines
 them into HTTP Basic auth for uploads. Both halves are required; a single half
 is shown as unset. Get a WDGoWars key from <https://wdgwars.pl/profile/> and
-paste the 64-character hex key.
+paste the key into box `3`.
 
 Older configs that stored one combined `wigle_token` (`username:apitoken` or a
 full `Basic <token>` string) are still accepted, so keys saved before an OTA
@@ -141,8 +169,12 @@ the value already saved on the card.
 Data lives in `/home/kali/.local/share/darkcard/wardrive/`:
 
 - `files/wd-<UTC>-<n>.csv` — WiGLE 1.6 observation files (one per scan)
-- `airodump.log` — raw scanner and adapter-test output
-- `state.json` — last adapter / scan state
-- `config.json` — API keys
+- `files/wd-import-*.csv` — merged data from **IMPORT DATA**
+- `files/mesh-*.json`, `files/nodes-*.json`, `files/aircraft-*.json` — auxiliary
+  records for the signed WDGWars endpoint
+- `capture-*.csv` — raw airodump capture files
+- `airodump.log`, `ble.log` — raw scanner output
+- `state.json` — last adapter, scan and BLE state
+- `config.json` — API keys and capture settings
 
 Nothing is uploaded automatically. Review the files and use the upload menu.

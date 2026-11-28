@@ -10,8 +10,12 @@ the payload safety rules (no subprocess/pty/ctypes imports).
 import base64
 import csv
 import datetime
+import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
 import tempfile
 import time
 import urllib.error
@@ -19,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.4.2"
+VERSION = "1.5.0"
 
 # A process may be restarted quickly during one drive. A counter keeps capture
 # and CSV paths unique even when two actions land in the same second.
@@ -40,9 +44,16 @@ CONFIG = DATA / "config.json"
 LOG = DATA / "airodump.log"
 PID = DATA / "airodump.pid"
 STATE = DATA / "state.json"
+BLE_LOG = DATA / "ble.log"
+BLE_PID = DATA / "ble.pid"
 
 WIGLE_URL = "https://api.wigle.net/api/v2/file/upload"
 WDG_URL = "https://wdgwars.pl/api/upload-csv"
+WDG_JSON_URL = "https://wdgwars.pl/api/upload"
+# WDGWars processes CSV uploads synchronously behind Cloudflare's 120s timeout.
+# Small chunks keep a long wardrive from returning 524 after the rows were
+# already accepted; the server dedupes repeated chunks safely.
+WDG_CHUNK_ROWS = 5000
 HEADER = [
     "MAC", "SSID", "AuthMode", "FirstSeen", "Channel", "Frequency", "RSSI",
     "CurrentLatitude", "CurrentLongitude", "AltitudeMeters", "AccuracyMeters",
@@ -53,8 +64,13 @@ HEADER = [
 LIVE = {
     "iface": "", "prefix": "", "csv": "", "running": False,
     "adapter_test": "", "pid": 0, "note": "", "last_upload": "",
+    "source": "", "orig_mode": "", "ble": False, "ble_note": "",
+    "last_scan": 0.0, "restarts": 0,
 }
 SEEN: dict[str, dict] = {}
+STATIONS: dict[str, dict] = {}
+BLE_SEEN: dict[str, dict] = {}
+BLE_LAST: dict[str, float] = {"devices": 0, "seen": 0.0, "scan": 0.0}
 GPS_LAST: dict[str, float] = {
     "lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
     "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1,
@@ -65,9 +81,13 @@ GPS_LAST: dict[str, float] = {
 CAP_POWER = Path("/sys/class/leds/ext_5v_out/brightness")
 _CAP_POWERED = False
 HARDWARE = {"mode": "", "state": "", "driver": ""}
+CAPTURE_CFG = {
+    "band": "abg", "dwell": 5, "channels": "", "auto_restart": True,
+}
 MENU = [
-    "START/STOP SCAN", "SELECT ADAPTER", "TEST ADAPTER", "GPS STATUS",
-    "WIGLE UPLOAD", "WDG UPLOAD", "UPLOAD BOTH", "API KEYS",
+    "START/STOP", "ADAPTER", "BLE SCAN", "CAPTURE SET",
+    "TEST RADIO", "GPS STATUS", "WIGLE", "WDG",
+    "UPLOAD BOTH", "IMPORT DATA", "API KEYS",
 ]
 
 
@@ -91,10 +111,41 @@ def load_config() -> dict:
     # Hand-edited or older configs can hold numbers/lists; keep the UI and
     # upload paths from crashing on values that should be strings.
     for key in ("wigle_api_name", "wigle_api_token", "wigle_token",
-                "wdgwars_key", "wigle", "wdg_key", "wdg"):
+                "wdgwars_key", "wigle", "wdg_key", "wdg",
+                "wardrive_band", "wardrive_dwell", "wardrive_channels"):
         if value.get(key) is not None:
             value[key] = str(value[key])
     return value
+
+
+def capture_config() -> dict:
+    """Validate operator-selectable capture settings from the saved config."""
+    cfg = load_config()
+    band = str(cfg.get("wardrive_band") or "abg").strip().lower()
+    if band not in ("abg", "bg", "a", "2g", "5g", "6g"):
+        band = "abg"
+    dwell = as_int(cfg.get("wardrive_dwell") or 5)
+    if not 2 <= dwell <= 30:
+        dwell = 5
+    channels: list[int] = []
+    for part in re.split(r"[\s,]+", str(cfg.get("wardrive_channels") or "")):
+        if not part:
+            continue
+        try:
+            channel = int(part)
+        except ValueError:
+            continue
+        if 1 <= channel <= 233 and channel not in channels:
+            channels.append(channel)
+    auto = cfg.get("wardrive_auto_restart")
+    if isinstance(auto, str):
+        auto = auto.strip().lower() not in ("0", "no", "off", "false")
+    CAPTURE_CFG.update({
+        "band": band, "dwell": dwell,
+        "channels": ",".join(str(ch) for ch in channels[:48]),
+        "auto_restart": True if auto is None else bool(auto),
+    })
+    return dict(CAPTURE_CFG)
 
 
 def save_config(cfg: dict) -> None:
@@ -169,6 +220,35 @@ def as_int(value) -> int:
         return 0
 
 
+def as_float(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def local_to_utc(value: str) -> str:
+    """Convert airodump's local timestamps to WiGLE's UTC FirstSeen."""
+    text = str(value or "").strip()
+    if not text:
+        return utc_now()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            parsed = datetime.datetime.strptime(text, fmt)
+            if parsed.tzinfo is None:
+                parsed = parsed.astimezone()
+            return parsed.astimezone(datetime.timezone.utc).strftime(
+                "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    return text
+
+
+def row_key(row: dict) -> str:
+    kind = str(row.get("type") or "WIFI").upper()
+    return f"{kind}:{str(row.get('bssid') or '').lower()}"
+
+
 def command_ok(command: str) -> bool:
     """Return True when a shell command exits zero, hiding its output."""
     return os.system(command + " >/dev/null 2>&1") == 0
@@ -178,9 +258,9 @@ def command_exists(name: str) -> bool:
     return command_ok(f"command -v {quote(name)}")
 
 
-def read_pid() -> int:
+def read_pid(path: Path | None = None) -> int:
     try:
-        return int(PID.read_text().strip())
+        return int((path or PID).read_text().strip())
     except (OSError, ValueError):
         return 0
 
@@ -201,6 +281,17 @@ def alive(pid: int) -> bool:
         return False
 
 
+def scanner_running(prefix: str) -> bool:
+    """The sudo wrapper can die before its root airodump child.
+
+    Checking the capture prefix as well as the recorded PID keeps a live scan
+    from being declared dead just because sudo exited first.
+    """
+    if not prefix:
+        return False
+    return command_ok(f"pgrep -f " + quote("airodump-ng.*" + prefix))
+
+
 def mac_ok(value: str) -> bool:
     parts = value.lower().split(":")
     digits = "0123456789abcdef"
@@ -208,8 +299,10 @@ def mac_ok(value: str) -> bool:
             all(len(p) == 2 and all(c in digits for c in p) for p in parts))
 
 
-def frequency(channel: str) -> str:
+def frequency(channel: str, band: str = "") -> str:
     ch = as_int(channel)
+    if band == "6g" and 1 <= ch <= 233:
+        return str(5955 + (ch - 1) * 5)
     if 1 <= ch <= 13:
         return str(2412 + (ch - 1) * 5)
     if ch == 14:
@@ -219,6 +312,19 @@ def frequency(channel: str) -> str:
     if 169 <= ch <= 233:
         return str(5950 + ch * 5)
     # Channels 15-35 are not valid Wi-Fi channels; do not fabricate a band.
+    return ""
+
+
+def channel_from_frequency(mhz: str) -> str:
+    value = as_int(mhz)
+    if 2412 <= value <= 2472:
+        return str((value - 2412) // 5 + 1)
+    if value == 2484:
+        return "14"
+    if 5000 <= value <= 5895:
+        return str((value - 5000) // 5)
+    if 5955 <= value <= 7115:
+        return str((value - 5955) // 5 + 1)
     return ""
 
 
@@ -238,6 +344,26 @@ def capabilities(privacy: str, auth: str) -> str:
         bits.append("WPS")
     bits.append("ESS")
     return "[" + "][".join(bits) + "]"
+
+
+# Only manufacturers actually seen in LE advertising data are reported. WiGLE
+# expects the 16-bit Company Identifier, not a guessed human-readable name.
+OUI_MFGR = {
+    "004c": "004C",  # Apple
+    "0059": "0059",  # Nordic Semiconductor
+    "00e0": "00E0",  # Google
+    "0006": "0006",  # Microsoft
+    "001a": "001A",  # Texas Instruments
+    "000f": "000F",  # Samsung
+}
+
+
+def mfgr_id(mac: str, hint: str = "") -> str:
+    """Return a WiGLE MfgrId when advertising data exposes a company ID."""
+    match = re.search(r"0x([0-9a-fA-F]{4})", str(hint or ""))
+    if match:
+        return match.group(1).upper()
+    return OUI_MFGR.get(str(mac or "").replace(":", "").lower()[:6], "")
 
 
 def interfaces() -> list[str]:
@@ -261,17 +387,24 @@ def default_adapter() -> str:
 
 
 def set_monitor(iface: str, enabled: bool) -> bool:
-    """Force a known interface mode and verify it before returning."""
+    """Force a known interface mode and verify it before returning.
+
+    The interface is always brought back up, even when `iw` rejects the mode
+    change. The built-in BCM43439 cannot do monitor mode; a failed attempt must
+    leave it usable for managed scans and NetworkManager.
+    """
+    wanted = "monitor" if enabled else "managed"
+    if adapter_info(iface).get("mode", "") == wanted:
+        return True
     name = quote(iface)
     change = (f"sudo -n iw dev {name} set monitor none" if enabled else
               f"sudo -n iw dev {name} set type managed")
     ok = command_ok(
-        f"sudo -n ip link set {name} down && {change} && "
-        f"sudo -n ip link set {name} up"
+        f"sudo -n ip link set {name} down; {change}; rc=$?; "
+        f"sudo -n ip link set {name} up; exit $rc"
     )
     if not ok:
         return False
-    wanted = "monitor" if enabled else "managed"
     return adapter_info(iface).get("mode", "") == wanted
 
 
@@ -325,7 +458,8 @@ def adapter_probe(iface: str) -> str:
         save_state()
         return "NO AIRODUMP"
     info = adapter_info(iface)
-    changed = info.get("mode") != "monitor"
+    original = info.get("mode") or "managed"
+    changed = original != "monitor"
     if changed and not set_monitor(iface, True):
         LIVE["adapter_test"] = "MON FAIL"
         save_state()
@@ -341,7 +475,7 @@ def adapter_probe(iface: str) -> str:
     )
     count = len(capture_rows(prefix))
     if changed:
-        set_monitor(iface, False)
+        set_monitor(iface, original != "monitor")
         HARDWARE.update(adapter_info(iface))
     label = adapter_label(str(info.get("driver", "")))
     if count:
@@ -352,6 +486,82 @@ def adapter_probe(iface: str) -> str:
         LIVE["adapter_test"] = "NO DATA"
     save_state()
     return result
+
+
+# -- Bluetooth LE -----------------------------------------------------------
+
+MAC_RE = r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
+
+
+def ble_ready() -> bool:
+    if not command_exists("bluetoothctl"):
+        return False
+    return "hci" in os.popen("bluetoothctl list 2>/dev/null").read().lower()
+
+
+def ble_power_on() -> bool:
+    return command_ok("sudo -n bluetoothctl power on") or command_ok(
+        "bluetoothctl power on")
+
+
+def ble_scan_once(seconds: int = 8) -> list[dict]:
+    """Parse one bounded `bluetoothctl scan le` run into WiGLE BLE rows."""
+    if not ble_ready() or not ble_power_on():
+        return []
+    ensure_dirs()
+    output = os.popen(
+        f"timeout {max(2, int(seconds))} bluetoothctl scan le 2>&1").read()
+    names: dict[str, str] = {}
+    hints: dict[str, str] = {}
+    last_mac = ""
+    for line in output.splitlines():
+        lowered = line.lower()
+        found = re.search(MAC_RE, line)
+        if found:
+            last_mac = found.group(0).lower()
+        # BlueZ prints company identification on a continuation line with no
+        # MAC. Attach it to the device that was just reported so MfgrId is
+        # populated in the WiGLE CSV instead of silently lost.
+        if "manufacturer" in lowered:
+            if last_mac:
+                hints[last_mac] = line.strip()
+            continue
+        if not found or "device" not in lowered:
+            continue
+        tail = line.split(last_mac, 1)[-1].strip()
+        if tail and "rssi" not in lowered:
+            names[last_mac] = tail.strip("[]")
+    rows: list[dict] = []
+    for mac in sorted(names):
+        rows.append({
+            "type": "BLE", "bssid": mac, "ssid": names[mac][:32],
+            "auth": "[LE]", "first": utc_now(), "channel": "0",
+            "freq": "7936", "power": "", "hint": hints.get(mac, ""),
+        })
+    return rows
+
+
+def ble_probe() -> str:
+    """Explicit BLE self-test; never blocks the menu longer than ten seconds."""
+    if not command_exists("bluetoothctl"):
+        BLE_LAST["seen"] = 0.0
+        return "NO BLUETOOTHCTL"
+    if not ble_ready():
+        BLE_LAST["seen"] = 0.0
+        return "NO HCI DEVICE"
+    rows = ble_scan_once(10)
+    BLE_LAST["devices"] = len(rows)
+    BLE_LAST["seen"] = time.monotonic() if rows else 0.0
+    return f"BLE OK {len(rows)} DEV" if rows else "BLE NO DEVICES"
+
+
+def ble_indicator() -> str:
+    if not LIVE.get("ble"):
+        return "BLE:OFF"
+    if BLE_LAST.get("seen", 0) and time.monotonic() - float(
+            BLE_LAST["seen"]) <= 45:
+        return f"BLE:{int(BLE_LAST.get('devices', 0)):03d}"
+    return "BLE:--"
 
 
 def refresh_hardware() -> dict | None:
@@ -392,17 +602,22 @@ def gps_cap_powered() -> bool | None:
 def poll_gps() -> dict | None:
     """Read gpsd reports so the indicator works even before a position fix."""
     power_gps_cap()
-    # Socket-activated gpsd needs time to open ttyS0 and recognise NMEA; -x
-    # keeps the sample window open even when only a few reports arrive. -n caps
-    # it once data is flowing. Both stay below the outer timeout so a wedged
-    # daemon can never freeze the menu.
-    output = os.popen("timeout 7 gpspipe -w -n 32 -x 5 2>&1").read()
+    # Socket-activated gpsd needs time to open ttyS0 and recognise NMEA, but a
+    # seven-second read froze the whole payload on every refresh. A short
+    # sample is enough because gpsd keeps the last known report; SKY reports
+    # still show satellites while a 2D/3D fix is being acquired.
+    output = os.popen("timeout 2 gpspipe -w -n 12 -x 1 2>&1").read()
     fix = None
     saw_report = False
     saw_error = False
     for line in output.splitlines():
         if not line.startswith("{"):
-            if "gpsd" in line.lower() or "refused" in line.lower():
+            lowered = line.lower()
+            # gpspipe reports a dead daemon in several ways depending on the
+            # socket state. All of them must drive the GPS:OFF indicator.
+            if any(word in lowered for word in (
+                    "gpsd", "refused", "connect failed", "not connected",
+                    "no such file", "timed out")):
                 saw_error = True
             continue
         try:
@@ -492,16 +707,14 @@ def capture_rows(prefix: str | None = None) -> list[dict]:
         return []
     base = Path(prefix)
     rows: list[dict] = []
-    # airodump rotates to -02.csv, -03.csv ... when a capture restarts.
+    # airodump rotates to -02.csv, -03.csv ... when a capture restarts. There
+    # is deliberately no silent size/row cutoff here: a long drive must not
+    # quietly lose the tail of a capture.
     for path in sorted(base.parent.glob(base.name + "-*.csv")):
         try:
-            if path.stat().st_size > 8_000_000:
-                continue
             with path.open("r", encoding="utf-8", errors="replace",
                            newline="") as handle:
                 for row in csv.reader(handle):
-                    if len(rows) >= 20000:
-                        return rows
                     if not row:
                         continue
                     first = row[0].strip().lower()
@@ -512,20 +725,160 @@ def capture_rows(prefix: str | None = None) -> list[dict]:
                     if len(row) < 14 or not mac_ok(first):
                         continue
                     rows.append({
-                        "bssid": first,
+                        "type": "WIFI", "bssid": first,
                         "ssid": row[13].strip(),
-                        "privacy": row[5].strip(),
-                        "auth": row[7].strip(),
+                        "privacy": row[5].strip(), "auth": row[7].strip(),
                         "channel": row[3].strip(),
                         "power": row[8].strip(),
+                        "first": local_to_utc(row[1] if len(row) > 1 else ""),
                     })
         except OSError:
             continue
     return rows
 
 
+def station_rows(prefix: str | None = None) -> list[dict]:
+    """Read airodump's station section, including probe-request SSIDs."""
+    prefix = prefix if prefix is not None else LIVE.get("prefix", "")
+    if not prefix:
+        return []
+    base = Path(prefix)
+    rows: list[dict] = []
+    for path in sorted(base.parent.glob(base.name + "-*.csv")):
+        try:
+            with path.open("r", encoding="utf-8", errors="replace",
+                           newline="") as handle:
+                seen_header = False
+                for row in csv.reader(handle):
+                    if row and row[0].strip().lower().startswith("station mac"):
+                        seen_header = True
+                        continue
+                    if not seen_header or not row or not mac_ok(
+                            row[0].strip()):
+                        continue
+                    rows.append({
+                        "mac": row[0].strip().lower(),
+                        "bssid": (row[5].strip().lower()
+                                  if len(row) > 5 else ""),
+                        "power": (row[3].strip() if len(row) > 3 else ""),
+                        "probes": (row[6].strip() if len(row) > 6 else ""),
+                        "first": (local_to_utc(row[1])
+                                  if len(row) > 1 else utc_now()),
+                    })
+        except OSError:
+            continue
+    return rows
+
+
+def parse_iw_scan(output: str) -> list[dict]:
+    """Convert `iw dev <iface> scan` output into WiGLE-ready observations."""
+    rows: list[dict] = []
+    current: dict | None = None
+
+    def flush() -> None:
+        nonlocal current
+        if current and mac_ok(current.get("bssid", "")):
+            channel = current.get("channel") or channel_from_frequency(
+                current.get("mhz", ""))
+            rows.append({
+                "type": "WIFI", "bssid": current["bssid"],
+                "ssid": current.get("ssid", ""),
+                "privacy": current.get("privacy", ""),
+                "auth": current.get("auth", ""),
+                "channel": channel,
+                "power": current.get("power", ""),
+                "first": utc_now(),
+            })
+        current = None
+
+    for line in output.splitlines():
+        text = line.strip()
+        if text.startswith("BSS "):
+            flush()
+            match = re.search(MAC_RE, text)
+            if match and mac_ok(match.group(0).lower()):
+                current = {"bssid": match.group(0).lower()}
+            continue
+        if current is None:
+            continue
+        lowered = text.lower()
+        if lowered.startswith("freq:"):
+            current["mhz"] = re.search(r"\d+", text).group(0) if re.search(
+                r"\d+", text) else ""
+        elif lowered.startswith("signal:"):
+            match = re.search(r"-?\d+(?:\.\d+)?", text)
+            current["power"] = str(int(float(match.group(0)))) if match else ""
+        elif lowered.startswith("ssid:"):
+            current["ssid"] = text.split(":", 1)[1].strip()
+        elif "ds parameter set: channel" in lowered:
+            current["channel"] = text.rsplit(" ", 1)[-1].strip()
+        elif lowered.startswith("rsn:") or lowered.startswith("wpa:"):
+            current["auth"] = "WPA2" if lowered.startswith("rsn:") else "WPA"
+            current["privacy"] = text.split(":", 1)[1].strip() or current[
+                "auth"]
+        elif lowered.startswith("capability:") and "privacy" in lowered:
+            current.setdefault("privacy", "WEP")
+    flush()
+    return rows
+
+
+def parse_nmcli_scan(output: str) -> list[dict]:
+    """Convert terse NetworkManager scan lines into WiGLE rows."""
+    rows: list[dict] = []
+    for line in output.splitlines():
+        match = re.match(
+            r"^(.*):(" + MAC_RE + r"):([0-9]*):([0-9]*):(.*)$", line)
+        if not match or not mac_ok(match.group(2).lower()):
+            continue
+        ssid, mac, channel, signal, privacy = (
+            part.strip() for part in match.groups())
+        value = as_int(signal)
+        dbm = str(int(round(value * 0.6 - 100))) if 0 < value <= 100 else ""
+        auth = "WPA2" if "WPA2" in privacy else "WPA" if "WPA" in privacy else (
+            "WEP" if "WEP" in privacy else "")
+        rows.append({
+            "type": "WIFI", "bssid": mac.lower(), "ssid": ssid,
+            "privacy": privacy, "auth": auth, "channel": channel,
+            "power": dbm, "first": utc_now(),
+        })
+    return rows
+
+
+def managed_scan_once(iface: str, cfg: dict | None = None) -> list[dict]:
+    """Passive scan for radios that cannot enter monitor mode.
+
+    Runs against the associated adapter without taking it off NetworkManager.
+    `iw` is preferred; NetworkManager is the fallback because it still scans
+    when a brcmfmac radio is associated.
+    """
+    cfg = cfg or CAPTURE_CFG
+    name = quote(iface)
+    channels = str(cfg.get("channels") or "")
+    band = str(cfg.get("band") or "abg")
+    output = ""
+    if channels:
+        for channel in channels.split(",")[:16]:
+            mhz = frequency(channel, band)
+            if not mhz:
+                continue
+            output += os.popen(
+                f"timeout 6 sudo -n iw dev {name} scan freq {mhz} 2>&1").read()
+            if parse_iw_scan(output):
+                break
+    else:
+        output = os.popen(
+            f"timeout 8 sudo -n iw dev {name} scan 2>&1").read()
+    rows = parse_iw_scan(output)
+    if not rows:
+        fallback = os.popen(
+            f"timeout 10 nmcli --terse -f SSID,BSSID,CHAN,SIGNAL,SECURITY "
+            f"device wifi list ifname {name} --rescan yes 2>&1").read()
+        rows = parse_nmcli_scan(fallback)
+    return rows
+
+
 def apply_fix(item: dict, point: dict) -> None:
-    """Backfill coordinates when GNSS acquires a fix after an AP was seen."""
+    """Tag a currently visible observation with the GNSS fix taken with it."""
     if point.get("lat") is None or item.get("lat") not in ("", None):
         return
     item["lat"] = point.get("lat", "")
@@ -534,32 +887,67 @@ def apply_fix(item: dict, point: dict) -> None:
     item["acc"] = point.get("acc", "")
 
 
-def collect(fix: dict | None) -> int:
+def collect(fix: dict | None, rows: list[dict] | None = None) -> int:
     point = fix or {}
-    for row in capture_rows():
-        mac = row["bssid"]
-        power = as_int(row["power"])
-        current = SEEN.get(mac)
+    observations = capture_rows()
+    if rows:
+        observations.extend(rows)
+    now = time.monotonic()
+    for row in observations:
+        mac = str(row.get("bssid") or "").lower()
+        if not mac_ok(mac):
+            continue
+        kind = str(row.get("type") or "WIFI").upper()
+        key = row_key({**row, "bssid": mac})
+        power = as_int(row.get("power"))
+        current = SEEN.get(key)
         if current is None:
             current = {
-                "ssid": row["ssid"],
-                "caps": capabilities(row["privacy"], row["auth"]),
-                "first": utc_now(),
-                "channel": row["channel"],
-                "freq": frequency(row["channel"]),
+                "type": kind, "mac": mac,
+                "ssid": str(row.get("ssid") or "").strip(),
+                "caps": (capabilities(str(row.get("privacy") or ""),
+                                      str(row.get("auth") or ""))
+                         if kind == "WIFI" else "[LE]"),
+                "first": row.get("first") or utc_now(),
+                "channel": str(row.get("channel") or ""),
+                "freq": (str(row.get("freq") or "7936") if kind == "BLE"
+                         else frequency(row.get("channel") or "")),
                 "rssi": power,
                 "lat": "", "lon": "", "alt": "", "acc": "",
+                "mfgr": mfgr_id(mac, str(row.get("hint") or ""))
+                if kind == "BLE" else "",
+                "t": now,
             }
-            SEEN[mac] = current
-        elif power > current["rssi"]:
-            current["rssi"] = power
-            current["channel"] = row["channel"]
-            current["freq"] = frequency(row["channel"])
-        apply_fix(current, point)
+            if point:
+                apply_fix(current, point)
+            SEEN[key] = current
+        else:
+            current.setdefault("mac", mac)
+            if power > as_int(current.get("rssi")):
+                current["rssi"] = power
+            if row.get("ssid"):
+                current["ssid"] = str(row["ssid"]).strip()
+            if row.get("channel"):
+                current["channel"] = str(row["channel"])
+                current["freq"] = (frequency(row["channel"])
+                                   if kind == "WIFI" else "7936")
+            # Only a fix taken while the device is still visible is valid.
+            # A position acquired later must not teleport every earlier AP.
+            if point and now - float(current.get("t", now)) <= 30:
+                apply_fix(current, point)
+            current["t"] = now
+        probes = str(row.get("probes") or "").strip()
+        if probes:
+            STATIONS[mac] = {
+                "bssid": str(row.get("bssid") or "").lower(),
+                "power": power, "probes": probes, "first": row.get("first"),
+            }
+    for station in station_rows():
+        STATIONS[station["mac"]] = station
     return len(SEEN)
 
 
-def write_wigle() -> Path:
+def write_wigle() -> Path | None:
     """Rewrite one stable CSV per scan, atomically, instead of making copies."""
     ensure_dirs()
     path = Path(LIVE.get("csv") or "")
@@ -567,23 +955,68 @@ def write_wigle() -> Path:
         path = FILES / f"wd-{unique_stamp()}.csv"
         LIVE["csv"] = str(path)
     tmp = Path(str(path) + ".tmp")
-    with tmp.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle, lineterminator="\n")
-        writer.writerow([
-            "WigleWifi-1.6", "appRelease=" + VERSION, "model=CardputerZero",
-            "release=Kali", "device=darkcard", "display=320x170",
-            "board=CM0", "brand=DarkCard", "star=Sol", "body=3", "subBody=0",
-        ])
-        writer.writerow(HEADER)
-        for mac, item in SEEN.items():
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, lineterminator="\n")
             writer.writerow([
-                mac, item["ssid"], item["caps"], item["first"],
-                item["channel"], item["freq"], item["rssi"],
-                item["lat"], item["lon"], item["alt"], item["acc"],
-                "", "", "WIFI",
+                "WigleWifi-1.6", "appRelease=" + VERSION,
+                "model=CardputerZero", "release=Kali", "device=darkcard",
+                "display=320x170", "board=CM0", "brand=DarkCard",
+                "star=Sol", "body=3", "subBody=0",
             ])
-    os.replace(tmp, path)
+            writer.writerow(HEADER)
+            for item in SEEN.values():
+                writer.writerow([
+                    item.get("mac", ""), item["ssid"], item["caps"],
+                    item["first"], item["channel"], item["freq"],
+                    item["rssi"], item["lat"], item["lon"], item["alt"],
+                    item["acc"], "", item.get("mfgr", ""),
+                    item.get("type", "WIFI"),
+                ])
+        os.replace(tmp, path)
+    except (OSError, ValueError, TypeError) as exc:
+        LIVE["note"] = "CSV WRITE FAIL"
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
     return path
+
+
+def restore_adapter() -> bool:
+    """Return the adapter to the mode it had before the scan."""
+    iface = str(LIVE.get("iface") or "")
+    if not iface:
+        return True
+    original = str(LIVE.get("orig_mode") or "managed")
+    ok = set_monitor(iface, original == "monitor")
+    HARDWARE.update(adapter_info(iface))
+    return ok
+
+
+def clear_pid() -> None:
+    try:
+        PID.unlink()
+    except OSError:
+        pass
+
+
+def finalize_scan(note: str = "") -> None:
+    """Save the current observations and leave a consistent state behind."""
+    LIVE["running"] = False
+    LIVE["pid"] = 0
+    if note:
+        LIVE["note"] = note
+    if SEEN:
+        write_wigle()
+    clear_pid()
+    save_state()
+
+
+def sweep_orphans(prefix: str) -> None:
+    if prefix:
+        command_ok("sudo -n pkill -f " + quote("airodump-ng.*" + prefix))
 
 
 def start_scan(iface: str) -> str:
@@ -599,36 +1032,57 @@ def start_scan(iface: str) -> str:
             LIVE["adapter_test"] = "MISSING"
             save_state()
             return f"NO IFACE {iface}"
-        if not command_exists("airodump-ng"):
-            LIVE["adapter_test"] = "NO TOOL"
-            save_state()
-            return "NO AIRODUMP"
-        if not set_monitor(iface, True):
-            LIVE["adapter_test"] = "MON FAIL"
-            save_state()
-            return f"MONITOR FAIL {iface}"
+        cfg = capture_config()
         prefix = str(DATA / f"capture-{unique_stamp()}")
+        original = adapter_info(iface).get("mode") or "managed"
+        # Monitor capture is only possible when the radio and tools allow it.
+        # A built-in brcmfmac adapter falls back to passive managed scans
+        # instead of refusing to collect anything.
+        monitor_ok = (cfg.get("band") != "6g" and
+                      command_exists("airodump-ng") and
+                      set_monitor(iface, True))
+        if not monitor_ok and original != "monitor":
+            set_monitor(iface, False)
+            HARDWARE.update(adapter_info(iface))
+        source = "monitor" if monitor_ok else "managed"
         LIVE.update({
             "iface": iface, "prefix": prefix,
             "csv": str(FILES / f"wd-{unique_stamp()}.csv"),
             "running": True, "pid": 0, "note": "", "adapter_test": "",
+            "source": source, "orig_mode": original, "last_scan": 0.0,
+            "restarts": 0,
         })
         SEEN.clear()
+        STATIONS.clear()
         scan_tick.last_count = -1
         scan_tick.last_write = 0.0
         save_state()
+        if source == "managed":
+            LIVE["note"] = "MANAGED SCAN"
+            save_state()
+            return "SCANNING " + iface
+        channels = str(cfg.get("channels") or "")
+        band = str(cfg.get("band") or "abg")
+        if channels:
+            selection = "--channel " + channels.replace(",", ",")
+        elif band == "2g":
+            selection = "--band bg"
+        elif band == "5g":
+            selection = "--band a"
+        else:
+            selection = "--band abg"
         command = (
             f"sudo -n airodump-ng --write {quote(prefix)} --output-format csv "
-            f"--band abg {quote(iface)} > {quote(LOG)} 2>&1 "
+            f"{selection} {quote(iface)} > {quote(LOG)} 2>&1 "
             f"& echo $! > {quote(PID)}"
         )
         os.system(command)
         time.sleep(1.0)
         pid = read_pid()
-        if not alive(pid):
-            set_monitor(iface, False)
-            LIVE.update({"running": False, "pid": 0, "note": "SCAN FAILED"})
-            save_state()
+        if not alive(pid) and not scanner_running(prefix):
+            sweep_orphans(prefix)
+            restore_adapter()
+            finalize_scan("SCAN FAILED")
             return f"SCAN FAILED {iface}"
         LIVE["pid"] = pid
         save_state()
@@ -638,46 +1092,52 @@ def start_scan(iface: str) -> str:
 
 
 def stop_scan() -> str:
-    prefix = LIVE.get("prefix", "")
+    prefix = str(LIVE.get("prefix") or "")
     pid = read_pid() or as_int(LIVE.get("pid"))
     if pid and alive(pid):
         command_ok(f"sudo -n kill {pid}")
         for _ in range(20):
-            if not alive(pid):
+            if not alive(pid) and not scanner_running(prefix):
                 break
             time.sleep(0.1)
     # Killing the sudo wrapper can leave the root-owned airodump child alive.
     # Always sweep by capture prefix before touching the interface mode.
-    if prefix:
-        command_ok("sudo -n pkill -f " + quote("airodump-ng.*" + prefix))
-    try:
-        PID.unlink()
-    except OSError:
-        pass
-    restored = True
-    if LIVE.get("iface"):
-        restored = set_monitor(LIVE["iface"], False)
-    LIVE["running"] = False
-    LIVE["pid"] = 0
-    if not restored:
-        LIVE["note"] = "MODE CHECK"
-    if SEEN:
-        write_wigle()
-    save_state()
+    sweep_orphans(prefix)
+    restored = restore_adapter()
+    finalize_scan("" if restored else "MODE CHECK")
     return "SCAN STOPPED" if restored else "SCAN STOPPED/MODE?"
 
 
 def scan_tick(fix: dict | None = None) -> None:
     if not LIVE.get("running"):
         return
-    pid = as_int(LIVE.get("pid"))
-    if pid and not alive(pid):
-        if LIVE.get("iface"):
-            set_monitor(LIVE["iface"], False)
-        LIVE.update({"running": False, "pid": 0, "note": "SCAN ENDED"})
-        if SEEN:
+    if LIVE.get("source") == "managed":
+        cfg = capture_config()
+        now = time.monotonic()
+        if now - float(LIVE.get("last_scan") or 0) >= int(cfg["dwell"]):
+            LIVE["last_scan"] = now
+            rows = managed_scan_once(str(LIVE.get("iface") or ""), cfg)
+            collect(fix, rows)
+            if rows:
+                LIVE["note"] = ""
             write_wigle()
-        save_state()
+            save_state()
+        return
+    pid = as_int(LIVE.get("pid"))
+    prefix = str(LIVE.get("prefix") or "")
+    if pid and not alive(pid) and not scanner_running(prefix):
+        sweep_orphans(prefix)
+        restore_adapter()
+        finalize_scan("SCAN ENDED")
+        # A dropped sudo wrapper or an airodump restart should not end the
+        # drive silently. Start a fresh file unless the operator disabled it.
+        if capture_config()["auto_restart"] and as_int(
+                LIVE.get("restarts")) < 5:
+            iface = str(LIVE.get("iface") or "")
+            if start_scan(iface).startswith("SCANNING"):
+                LIVE["restarts"] = as_int(LIVE.get("restarts")) + 1
+                LIVE["note"] = "AUTO RESTART"
+                save_state()
         return
     count = collect(fix)
     if SEEN and (count != scan_tick.last_count or
@@ -734,11 +1194,56 @@ def wigle_credential(cfg: dict) -> str:
 
 
 def wdg_credential(cfg: dict) -> str:
-    return str(cfg.get("wdgwars_key") or cfg.get("wdg_key") or
-               cfg.get("wdg") or "").strip()
+    key = str(cfg.get("wdgwars_key") or cfg.get("wdg_key") or
+              cfg.get("wdg") or "").strip()
+    # WDGWars issues a long opaque key. Reject whitespace and obviously
+    # truncated values before spending a network retry on them.
+    if len(key) < 8 or any(char.isspace() for char in key):
+        return ""
+    return key
 
 
-def upload_one(path: Path, target: str, cfg: dict) -> str:
+def accepted(target: str, status: int, text: str) -> bool:
+    """Only explicit success markers count; captive portals answer 200."""
+    low = text.lower().replace(" ", "").replace("\n", "")
+    if '"success":false' in low or '"ok":false' in low:
+        return False
+    if target == "wigle":
+        return '"success":true' in low
+    return any(marker in low for marker in (
+        '"ok":true', '"success":true', '"duplicate_upload"', '"job_id"'))
+
+
+def retryable(status: int) -> bool:
+    return status in (408, 425, 429, 500, 502, 503, 504)
+
+
+def post_request(url: str, body: bytes, headers: dict,
+                 timeout: int = 120) -> tuple[int, str, dict]:
+    request = urllib.request.Request(url, data=body, headers=headers,
+                                     method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            text = response.read(8192).decode("utf-8", errors="replace")
+            return getattr(response, "status", 200), text, dict(
+                response.headers.items())
+    except urllib.error.HTTPError as exc:
+        try:
+            text = exc.read(8192).decode("utf-8", errors="replace")
+        except (OSError, ValueError, AttributeError):
+            text = ""
+        return exc.code, text, dict(exc.headers.items()) if exc.headers else {}
+
+
+def _retry_delay(headers: dict, attempt: int) -> float:
+    try:
+        return min(30.0, max(0.0, float(headers.get("Retry-After", ""))))
+    except (TypeError, ValueError):
+        return min(8.0, 1.5 * (2 ** attempt))
+
+
+def upload_one(path: Path, target: str, cfg: dict, attempts: int = 3,
+               cancel=None, mark: bool = True) -> str:
     boundary = "DarkCardWardrive" + stamp()
     try:
         body = (
@@ -750,7 +1255,7 @@ def upload_one(path: Path, target: str, cfg: dict) -> str:
     except OSError as exc:
         return f"FAIL READ {type(exc).__name__}"
     headers = {
-        "User-Agent": "DarkCard-Wardrive/1.2",
+        "User-Agent": "DarkCard-Wardrive/" + VERSION,
         "Content-Type": f"multipart/form-data; boundary={boundary}",
     }
     url = WIGLE_URL if target == "wigle" else WDG_URL
@@ -764,75 +1269,215 @@ def upload_one(path: Path, target: str, cfg: dict) -> str:
         if not key:
             return "FAIL NO KEY"
         headers["X-API-Key"] = key
-    request = urllib.request.Request(url, data=body, headers=headers,
-                                     method="POST")
+    for attempt in range(max(1, int(attempts))):
+        if callable(cancel) and cancel():
+            return "FAIL CANCEL"
+        try:
+            status, text, response_headers = post_request(url, body, headers)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            status, text, response_headers = 0, str(exc), {}
+        if accepted(target, status, text):
+            break
+        low = text.lower().replace(" ", "")
+        if any(rejected in low for rejected in ('"success":false',
+                                                '"ok":false', '"error"')):
+            return "FAIL REJECTED"
+        if not retryable(status) or attempt == max(1, int(attempts)) - 1:
+            return f"FAIL HTTP {status}" if status else "FAIL NETWORK"
+        time.sleep(_retry_delay(response_headers, attempt))
+    if mark:
+        marker = ".wigle.uploaded" if target == "wigle" else ".wdg.uploaded"
+        try:
+            Path(str(path) + marker).write_text("ok\n", encoding="utf-8")
+        except OSError:
+            return "FAIL MARKER"
+    return "OK"
+
+
+def csv_chunks(path: Path, rows_per_chunk: int | None = None) -> list[Path]:
+    """Split a WiGLE CSV into bounded chunks, preserving both header lines."""
+    rows_per_chunk = int(rows_per_chunk or WDG_CHUNK_ROWS)
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            status = getattr(response, "status", 200)
-            text = response.read(8192).decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        return f"FAIL HTTP {exc.code}"
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        return f"FAIL {type(exc).__name__}"
-    low = text.lower().replace(" ", "")
-    wanted = '"success":true' if target == "wigle" else '"ok":true'
-    rejected = '"success":false' if target == "wigle" else '"ok":false'
-    if rejected in low:
-        return "FAIL REJECTED"
-    if wanted not in low and not (200 <= status <= 299):
-        return f"FAIL HTTP {status}"
-    marker = ".wigle.uploaded" if target == "wigle" else ".wdg.uploaded"
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    if len(lines) <= 2:
+        return []
+    header, data = lines[:2], lines[2:]
+    size = max(1, int(rows_per_chunk))
+    if len(data) <= size:
+        return [path]
+    folder = Path(tempfile.mkdtemp(prefix="wdchunk-", dir=str(DATA)))
+    result: list[Path] = []
+    for index in range(0, len(data), size):
+        chunk = folder / f"{path.stem}-part{index // size + 1:03d}.csv"
+        try:
+            chunk.write_text("\n".join(header + data[
+                index:index + size]) + "\n", encoding="utf-8")
+            result.append(chunk)
+        except OSError:
+            return result
+    return result
+
+
+def upload_csv(path: Path, target: str, cfg: dict,
+               cancel=None) -> str:
+    chunks = csv_chunks(path) if target == "wdg" else [path]
+    if not chunks:
+        return "EMPTY"
+    for chunk in chunks:
+        result = upload_one(chunk, target, cfg, cancel=cancel,
+                            mark=chunk == path)
+        if result != "OK":
+            if chunk != path:
+                try:
+                    chunk.unlink()
+                except OSError:
+                    pass
+            return result
+    if chunks[0] != path:
+        marker = ".wigle.uploaded" if target == "wigle" else ".wdg.uploaded"
+        try:
+            Path(str(path) + marker).write_text("ok\n", encoding="utf-8")
+        except OSError:
+            return "FAIL MARKER"
+        for chunk in chunks:
+            try:
+                chunk.unlink()
+            except OSError:
+                pass
+            try:
+                chunk.parent.rmdir()
+            except OSError:
+                pass
+    return "OK"
+
+
+def advanced_files() -> list[Path]:
+    """Locally supplied MeshCore/ADS-B records for WDGWars' signed endpoint."""
+    if not FILES.exists():
+        return []
+    result: list[Path] = []
+    for pattern in ("aircraft-*.json", "mesh-*.json", "nodes-*.json"):
+        result.extend(FILES.glob(pattern))
+    return [path for path in sorted(result)
+            if not Path(str(path) + ".wdg.uploaded").exists()]
+
+
+def upload_advanced(path: Path, cfg: dict, cancel=None) -> str:
+    key = wdg_credential(cfg)
+    if not key:
+        return "FAIL NO KEY"
     try:
-        Path(str(path) + marker).write_text("ok\n", encoding="utf-8")
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "FAIL JSON"
+    if isinstance(payload, dict):
+        records = payload.get("networks") or []
+        aircraft = payload.get("aircraft") or []
+        mesh = payload.get("meshcore_nodes") or []
+    elif isinstance(payload, list):
+        aircraft = [row for row in payload if isinstance(row, dict) and
+                    str(row.get("type", "")).upper() == "ADSB"]
+        mesh = [row for row in payload if isinstance(row, dict) and
+                str(row.get("type", "")).upper() in ("MESH", "MESHCORE")]
+        records = [row for row in payload if row not in aircraft and
+                   row not in mesh]
+    else:
+        return "FAIL JSON"
+    body_payload = {
+        "networks": records if isinstance(records, list) else [],
+        "aircraft": aircraft if isinstance(aircraft, list) else [],
+        "meshcore_nodes": mesh if isinstance(mesh, list) else [],
+    }
+    if not any(body_payload.values()):
+        return "EMPTY"
+    encoded = base64.b64encode(json.dumps(body_payload).encode(
+        "utf-8")).decode("ascii")
+    nonce = secrets.token_hex(8)
+    signature = hmac.new(key.encode("utf-8"),
+                         (nonce + encoded).encode("utf-8"),
+                         hashlib.sha256).hexdigest()
+    headers = {
+        "User-Agent": "DarkCard-Wardrive/" + VERSION,
+        "Content-Type": "application/json", "X-API-Key": key,
+    }
+    body = json.dumps({"data": encoded, "nonce": nonce,
+                       "sig": signature}).encode("utf-8")
+    for attempt in range(3):
+        if callable(cancel) and cancel():
+            return "FAIL CANCEL"
+        try:
+            status, text, response_headers = post_request(
+                WDG_JSON_URL, body, headers, timeout=60)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            status, text, response_headers = 0, str(exc), {}
+        if accepted("wdg", status, text):
+            break
+        if not retryable(status) or attempt == 2:
+            return f"FAIL HTTP {status}" if status else "FAIL NETWORK"
+        time.sleep(_retry_delay(response_headers, attempt))
+    try:
+        Path(str(path) + ".wdg.uploaded").write_text("ok\n", encoding="utf-8")
     except OSError:
         return "FAIL MARKER"
     return "OK"
 
 
-def upload(target: str, all_files: bool = False, progress=None) -> str:
-    # A marker written during an active scan would be stale the moment the
-    # next tick rewrites the same CSV. Stop first and start a fresh file later.
-    if LIVE.get("running"):
+def pending_counts() -> dict:
+    return {
+        "wigle": len(pending_files("wigle")),
+        "wdg": len(pending_files("wdg")) + len(advanced_files()),
+    }
+
+
+def upload(target: str, all_files: bool = True, progress=None,
+           cancel=None) -> str:
+    cfg = load_config()
+    targets = ["wigle", "wdg"] if target == "both" else [target]
+
+    def has_key(name: str) -> bool:
+        return bool(wigle_credential(cfg) if name == "wigle"
+                    else wdg_credential(cfg))
+
+    # Check credentials first. A missing key must not stop a live scan.
+    if "wigle" in targets and not has_key("wigle"):
+        return "NO WIGLE TOKEN"
+    if "wdg" in targets and not has_key("wdg"):
+        return "NO WDG API KEY"
+    if LIVE.get("running") and (pending_counts()["wigle"] or
+                                pending_counts()["wdg"]):
         stop_scan()
         LIVE["csv"] = ""
         save_state()
-    cfg = load_config()
-
-    def has_key(name: str) -> bool:
-        if name == "wigle":
-            return bool(wigle_credential(cfg))
-        return bool(wdg_credential(cfg))
-
-    if target in ("wigle", "both") and not has_key("wigle"):
-        return "NO WIGLE TOKEN"
-    if target in ("wdg", "both") and not has_key("wdg"):
-        return "NO WDG API KEY"
-    targets = ["wigle", "wdg"] if target == "both" else [target]
-    results = []
+    results: list[str] = []
     for name in targets:
-        choices = pending_files(name)
-        if not all_files:
-            choices = choices[-1:]
+        choices = list(pending_files(name))
+        if name == "wdg":
+            choices.extend(advanced_files())
         if not choices:
             results.append(name.upper() + ":NONE")
             continue
         ok = 0
-        errors = []
+        errors: list[str] = []
         for index, path in enumerate(choices, 1):
             if callable(progress):
                 progress(f"{name.upper()} {index}/{len(choices)} "
                          f"{path.name[:14]}")
-            result = upload_one(path, name, cfg)
+            result = (upload_advanced(path, cfg, cancel)
+                      if path.suffix == ".json" and name == "wdg"
+                      else upload_csv(path, name, cfg, cancel))
             if result == "OK":
                 ok += 1
-            else:
+            elif result != "EMPTY":
                 errors.append(result)
         if ok == len(choices):
             results.append(f"{name.upper()}:{ok}/{len(choices)} OK")
         elif ok:
             results.append(f"{name.upper()}:{ok}/{len(choices)} {errors[0]}")
         else:
-            results.append(f"{name.upper()}:FAIL {errors[0]}")
+            results.append(f"{name.upper()}:FAIL "
+                           f"{errors[0] if errors else 'EMPTY'}")
     return "  ".join(results)
 
 
@@ -973,81 +1618,218 @@ def test_adapter(api) -> None:
     api.message([result[:38], "GPS " + gps_indicator()], seconds=6)
 
 
+def ble_toggle(api) -> None:
+    if LIVE.get("ble"):
+        LIVE["ble"] = False
+        LIVE["ble_note"] = "BLE OFF"
+        save_state()
+        api.message(["BLE CAPTURE OFF"], seconds=2)
+        return
+    api.message(["STARTING BLE SCAN", "bluetoothctl power on"], seconds=1)
+    result = ble_probe()
+    LIVE["ble"] = True
+    LIVE["ble_note"] = result
+    save_state()
+    api.message([result[:42], "BLE rows join next CSV"], seconds=5)
+
+
+def capture_settings(api) -> None:
+    bands = ["abg", "bg", "a", "2g", "5g", "6g"]
+    cfg = load_config()
+    while True:
+        active = capture_config()
+        restart = "ON" if active["auto_restart"] else "OFF"
+        api.screen("WARDRIVE CAPTURE", [
+            f"1 BAND       {active['band']}",
+            f"2 DWELL      {active['dwell']}s",
+            f"3 CHANNELS   {active['channels'] or 'AUTO'}",
+            f"4 RESTART    {restart}",
+            f"5 BLE        {'ON' if LIVE.get('ble') else 'OFF'}",
+            "OK DONE  ESC BACK",
+        ], "1-5 EDIT  OK DONE")
+        key = api.read_key(0.15)
+        if key in ("esc", "bs", "ok", "enter"):
+            return
+        if key == "1":
+            current = active["band"]
+            cfg["wardrive_band"] = bands[
+                (bands.index(current) + 1) % len(bands)]
+        elif key == "2":
+            value = enter_text(api, "DWELL SECONDS", str(active["dwell"]))
+            if value is not None:
+                cfg["wardrive_dwell"] = value.strip()
+        elif key == "3":
+            value = enter_text(api, "CHANNELS", active["channels"])
+            if value is not None:
+                cfg["wardrive_channels"] = value.strip()
+        elif key == "4":
+            cfg["wardrive_auto_restart"] = not active["auto_restart"]
+        elif key == "5":
+            ble_toggle(api)
+            continue
+        else:
+            continue
+        save_config(cfg)
+
+
+def import_data(api) -> None:
+    """Merge locally produced WiGLE CSVs (Kismet, hcxdumptool, phone)."""
+    if not FILES.exists():
+        api.message(["NO IMPORT FILES"], seconds=3)
+        return
+    items: list[dict] = []
+    candidates = [path for path in FILES.glob("*.csv")
+                  if not path.name.startswith("wd-") and
+                  not path.name.endswith(".tmp")]
+    for path in candidates:
+        try:
+            rows = list(csv.reader(path.open("r", encoding="utf-8",
+                                             errors="replace", newline="")))
+        except OSError:
+            continue
+        header_index = next((index for index, row in enumerate(rows)
+                             if row and row[0].strip().lower() == "mac"), None)
+        if header_index is None:
+            continue
+        names = [name.strip().lower() for name in rows[header_index]]
+        for row in rows[header_index + 1:]:
+            if not row or not mac_ok(row[0].strip().lower()):
+                continue
+            fields = {names[i]: row[i] if i < len(row) else ""
+                      for i in range(len(names))}
+            items.append({
+                "mac": row[0].strip().lower(),
+                "ssid": fields.get("ssid", ""),
+                "caps": fields.get("authmode", "") or "[WIFI]",
+                "first": fields.get("firstseen") or utc_now(),
+                "channel": fields.get("channel", ""),
+                "freq": fields.get("frequency", ""),
+                "rssi": fields.get("rssi", ""),
+                "lat": fields.get("currentlatitude", ""),
+                "lon": fields.get("currentlongitude", ""),
+                "alt": fields.get("altitudemeters", ""),
+                "acc": fields.get("accuracymeters", ""),
+                "mfgr": fields.get("mfgrid", ""),
+                "type": (fields.get("type") or "WIFI").upper(),
+            })
+    if not items:
+        api.message(["NO WIGLE ROWS FOUND"], seconds=3)
+        return
+    out = FILES / f"wd-import-{unique_stamp()}.csv"
+    tmp = Path(str(out) + ".tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, lineterminator="\n")
+            writer.writerow([
+                "WigleWifi-1.6", "appRelease=" + VERSION,
+                "model=CardputerZero", "device=darkcard",
+            ])
+            writer.writerow(HEADER)
+            for item in items:
+                writer.writerow([
+                    item["mac"], item["ssid"], item["caps"], item["first"],
+                    item["channel"], item["freq"], item["rssi"],
+                    item["lat"], item["lon"], item["alt"], item["acc"],
+                    "", item["mfgr"], item["type"],
+                ])
+        os.replace(tmp, out)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        api.message(["IMPORT WRITE FAIL"], seconds=3)
+        return
+    api.message([f"IMPORTED {len(items)} ROWS", out.name[:24],
+                 f"WDG JSON READY {len(advanced_files())}"], seconds=5)
+
+
 def token_state() -> str:
     """Show whether upload credentials exist, never the credentials."""
     cfg = load_config()
     wigle = "SET" if wigle_credential(cfg) else "-"
-    wdg = "SET" if (cfg.get("wdgwars_key") or cfg.get("wdg_key") or
-                    cfg.get("wdg")) else "-"
-    return f"KEY W:{wigle:3} D:{wdg:3}"
+    wdg = "SET" if wdg_credential(cfg) else "-"
+    return f"KEY W:{wigle[0]} D:{wdg[0]}"
 
 
 def menu_cell(index: int, selected: int) -> str:
     marker = ">" if index == selected else " "
-    return f"{marker}{index + 1} {MENU[index]:<16}"
+    return f"{marker}{index + 1} {MENU[index]:<17}"[:21]
 
 
 def dashboard_lines(selected: int) -> list[str]:
     """Live status strip plus a compact two-column action grid.
 
     PayloadAPI.screen() only allows eight lines of 42 characters and a short
-    footer, so telemetry and all upload actions share one screen. Number keys
-    still jump straight to any action.
+    footer. Two telemetry lines plus six rows keep all eleven actions visible.
     """
     iface = LIVE.get("iface") or default_adapter()
     mode = "LIVE" if LIVE.get("running") else (
         "ERR" if LIVE.get("note") else "IDLE")
+    source = str(LIVE.get("source") or "-")[:4]
+    counts = pending_counts()
     lines = [
-        f"{mode:4} {iface[:9]:9} AP {len(SEEN):04d} [{selected + 1}]",
-        f"{gps_indicator():9} {gps_label()[:18]:18}",
-        f"IF {iface[:9]:9} {str(HARDWARE.get('mode') or '?')[:5]:5} "
-        f"{adapter_tag()[:9]:9} F{len(csv_files()):02d}",
-        (token_state() + "  LAST " +
-         str(LIVE.get("last_upload") or "-")[:12])[:42],
+        (f"{mode:4} {iface[:9]:9} {source:4} AP {len(SEEN):04d} "
+         f"CL {len(STATIONS):03d} [{selected + 1}]")[:42],
+        (f"{gps_indicator():9} {adapter_tag()[:8]:8} "
+         f"{ble_indicator():7} {token_state():11}")[:42],
     ]
-    for row in range(4):
-        lines.append(menu_cell(row * 2, selected) +
-                     menu_cell(row * 2 + 1, selected))
+    for row in range((len(MENU) + 1) // 2):
+        first = row * 2
+        left = menu_cell(first, selected)
+        right = (menu_cell(first + 1, selected)
+                 if first + 1 < len(MENU) else "")
+        lines.append((left + right)[:42])
     return lines[:8]
 
 
 def status_footer() -> str:
     iface = LIVE.get("iface") or default_adapter()
     files = len(csv_files()) if FILES.exists() else 0
+    counts = pending_counts()
     if LIVE.get("note"):
-        return (f"{gps_indicator():9} {LIVE['note'][:14]:14} "
-                f"{iface[:9]:9} F{files:02d}")
-    state = "LIVE" if LIVE.get("running") else "IDLE"
-    return (f"{gps_indicator():9} {state:4} {iface[:9]:9} "
-            f"{adapter_tag():8} F{files:02d}")
+        detail = str(LIVE["note"])[:12]
+    elif LIVE.get("last_upload"):
+        detail = str(LIVE["last_upload"])[:12]
+    else:
+        detail = "LIVE" if LIVE.get("running") else "IDLE"
+    return (f"{gps_indicator():9} {detail:12} {iface[:9]:9} "
+            f"{adapter_tag()[:8]:8} F{files:02d} "
+            f"W{counts['wigle']}D{counts['wdg']}")[:52]
 
 
 def run(api) -> None:
     stored = load_state()
     LIVE["iface"] = stored.get("iface") or default_adapter()
     # airodump never survives a payload exit or reboot, so never inherit it.
+    stale_prefix = str(stored.get("prefix") or "")
+    if stale_prefix:
+        sweep_orphans(stale_prefix)
+    clear_pid()
     LIVE.update({
         "running": False, "pid": 0, "note": "", "last_upload": "",
-        "csv": "", "prefix": "", "adapter_test": "",
+        "csv": "", "prefix": "", "adapter_test": "", "source": "",
+        "orig_mode": "", "ble": False, "ble_note": "", "last_scan": 0.0,
+        "restarts": 0,
     })
     save_state()
 
     def show_upload(text: str) -> None:
         api.screen("WARDRIVE UPLOAD", [text[:42]], "UPLOADING")
 
-    def upload_action(target: str, all_files: bool = False) -> None:
+    def cancelled() -> bool:
+        return api.read_key(0) in ("esc", "bs")
+
+    def upload_action(target: str) -> None:
         label = {"wigle": "WIGLE", "wdg": "WDG", "both": "BOTH"}[target]
-        if LIVE.get("running"):
-            api.message([stop_scan()], seconds=2)
-            LIVE["csv"] = ""
-            save_state()
         LIVE["last_upload"] = label + "..."
-        result = upload(target, all_files=all_files, progress=show_upload)
+        result = upload(target, progress=show_upload, cancel=cancelled)
         LIVE["last_upload"] = result[:24]
-        api.message([result], seconds=6 if all_files else 4)
+        api.message([result], seconds=6)
 
     selected = 0
     last_poll = 0.0
+    last_ble = 0.0
     while True:
         now = time.monotonic()
         if now - last_poll > 3:
@@ -1058,6 +1840,14 @@ def run(api) -> None:
                 if LIVE.get("note") and LIVE["note"] != previous_note:
                     api.message([LIVE["note"]], seconds=3)
             last_poll = now
+        if LIVE.get("ble") and now - last_ble > 18:
+            rows = ble_scan_once()
+            if rows:
+                collect(fix if 'fix' in locals() else None, rows)
+                write_wigle()
+                BLE_LAST["devices"] = len(rows)
+                BLE_LAST["seen"] = time.monotonic()
+            last_ble = now
         api.screen(TITLE, dashboard_lines(selected), status_footer())
         key = api.read_key(0.15)
         if key in ("esc", "bs"):
@@ -1089,14 +1879,20 @@ def run(api) -> None:
         elif selected == 1:
             LIVE["iface"] = choose_adapter(api)
         elif selected == 2:
-            test_adapter(api)
+            ble_toggle(api)
         elif selected == 3:
-            gps_status(api)
+            capture_settings(api)
         elif selected == 4:
-            upload_action("wigle")
+            test_adapter(api)
         elif selected == 5:
-            upload_action("wdg")
+            gps_status(api)
         elif selected == 6:
-            upload_action("both", all_files=True)
+            upload_action("wigle")
         elif selected == 7:
+            upload_action("wdg")
+        elif selected == 8:
+            upload_action("both")
+        elif selected == 9:
+            import_data(api)
+        elif selected == 10:
             api_keys(api)

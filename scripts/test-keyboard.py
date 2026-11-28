@@ -1438,14 +1438,14 @@ wardrive_mod.HARDWARE.update(saved_hardware)
 check("wardrive GPS indicator source",
       "def gps_indicator" in wardrive_src and "GPS:RX" in wardrive_src, True)
 check("wardrive adapter test source",
-      "TEST ADAPTER" in wardrive_src and "def adapter_probe" in wardrive_src,
+      "TEST RADIO" in wardrive_src and "def adapter_probe" in wardrive_src,
       True)
 check("wardrive eight rows", "lines[:8]" in wardrive_src, True)
 check("wardrive dashboard", "def dashboard_lines" in wardrive_src and
       "def token_state" in wardrive_src and
       "def menu_cell" in wardrive_src, True)
 check("wardrive upload rows",
-      '"WIGLE UPLOAD"' in wardrive_src and '"WDG UPLOAD"' in wardrive_src and
+      '"WIGLE"' in wardrive_src and '"WDG"' in wardrive_src and
       '"UPLOAD BOTH"' in wardrive_src, True)
 check("wardrive last upload state", 'LIVE["last_upload"]' in wardrive_src, True)
 check("payload API eight rows",

@@ -112,8 +112,9 @@ key. All three fields are password inputs, the page reports only
 `SET`/`EMPTY`, and no saved token is ever echoed to the browser or listed in
 the evidence file browser. Leaving a field blank keeps the value already
 stored. Previously saved single `username:apitoken` / `Basic <token>` values
-are still accepted. The wardrive payload's **WIGLE UPLOAD**, **WDG UPLOAD** and
-**UPLOAD BOTH** rows use these tokens.
+are still accepted. The wardrive payload's **WIGLE**, **WDG** and **UPLOAD
+BOTH** rows use these tokens; credentials are checked before a live scan is
+stopped.
 
 The **OPEN KALI TERMINAL (T)** button above the virtual LCD (or the `T`
 shortcut) opens the real on-device Kali shell. It is a PTY running `bash` on
@@ -190,6 +191,33 @@ monitor-mode firmware, so handshake capture needs a supported USB adapter.
 
 Uses `bluetoothctl scan le` to enumerate LE devices, with an info view on
 `Enter`. `R` rescans.
+
+## Wardrive payload
+
+The **Wardrive** payload (v1.5.0) works with or without an Alfa AWUS036ACS:
+
+- With a monitor-capable adapter it captures beacons and probe requests with
+  `airodump-ng`. With the built-in `wlan0` or any other radio that cannot do
+  monitor mode it falls back to bounded passive `iw` scans, then NetworkManager
+  when `iw` sees nothing while associated. Nothing is reported as an empty
+  drive just because the Alfa is absent.
+- **BLE SCAN** adds `bluetoothctl scan le` advertisements as WiGLE `BLE` rows,
+  including company identifiers from the advertising data when available.
+- **CAPTURE SET** stores band, dwell, channel list and auto-restart in the
+  wardrive config; a dead scanner is detected by PID and capture prefix and is
+  restarted with a fresh file instead of silently ending the drive.
+- **TEST RADIO** proves monitor mode and live beacon reception, then restores
+  the original interface mode. **IMPORT DATA** merges local WiGLE CSVs from
+  Kismet, hcxdumptool or a phone. Local `mesh-*.json`, `nodes-*.json` and
+  `aircraft-*.json` files are uploaded to WDGWars' signed JSON endpoint.
+- Each scan writes one atomic WiGLE 1.6 CSV with real UTC `FirstSeen` values,
+  BLE/Mesh `Type` values and validated GPS from the powered LoRa+GNSS cap. A
+  later fix is never backfilled into stale observations.
+- Uploads require explicit success markers, retry transient failures, and
+  chunk large WDG CSV uploads to avoid proxy timeouts. The original CSV is
+  marked uploaded only after every chunk succeeds. Tools-layer retries honour
+  the same markers. See `payloads/wireless/wardrive/README.md` for the full
+  menu, indicators and file layout.
 
 ## IR toolkit
 

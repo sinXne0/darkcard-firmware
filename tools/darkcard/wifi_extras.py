@@ -27,7 +27,9 @@ def _data_root() -> Path:
 DATA = _data_root()
 WIFI_DIR = DATA / "wifi"
 UPLOADS = DATA / "uploads.jsonl"
-WARDROVE_CONFIG = Path.home() / ".local/share/darkcard/wardrive/config.json"
+WARDROVE_CONFIG = (Path(os.environ.get("DARKCARD_DATA") or
+                        Path.home() / ".local/share/darkcard") /
+                   "wardrive" / "config.json")
 
 
 def shell(command: str, seconds: int = 30) -> str:
@@ -260,8 +262,8 @@ def _load_wardrive_config() -> dict:
     # Wardrive config lives at ~/.local/share/darkcard/wardrive/config.json by default,
     # but respect DARKCARD_DATA for the base if the standard layout is used.
     candidates = [
-        Path.home() / ".local/share/darkcard/wardrive/config.json",
         _data_root() / "wardrive" / "config.json",
+        Path.home() / ".local/share/darkcard/wardrive/config.json",
     ]
     for path in candidates:
         try:
@@ -302,6 +304,23 @@ def _wigle_credential(cfg: dict) -> str:
         str(cfg.get("wigle_token", "") or cfg.get("wigle", "") or ""))
 
 
+def _upload_accepted(service: str, status: int, text: str) -> bool:
+    low = text.lower().replace(" ", "").replace("\n", "")
+    if '"success":false' in low or '"ok":false' in low:
+        return False
+    if service == "wigle":
+        return '"success":true' in low
+    return any(marker in low for marker in (
+        '"ok":true', '"success":true', '"duplicate_upload"', '"job_id"'))
+
+
+def _retry_after(headers: dict, attempt: int) -> float:
+    try:
+        return min(30.0, max(0.0, float(headers.get("Retry-After", ""))))
+    except (TypeError, ValueError):
+        return min(4.0, 1.0 * (2 ** attempt))
+
+
 def _post_upload(service: str, file_path: Path, cfg: dict) -> tuple[bool, str]:
     wigle_url = "https://api.wigle.net/api/v2/file/upload"
     wdg_url = "https://wdgwars.pl/api/upload-csv"
@@ -323,7 +342,7 @@ def _post_upload(service: str, file_path: Path, cfg: dict) -> tuple[bool, str]:
         return False, f"read failed {file_path.name}: {exc}"
 
     headers = {
-        "User-Agent": "DarkCard-WifiExtras/1.0",
+        "User-Agent": "DarkCard-WifiExtras/2.0",
         "Content-Type": f"multipart/form-data; boundary={boundary}",
     }
     if service == "wigle":
@@ -332,30 +351,41 @@ def _post_upload(service: str, file_path: Path, cfg: dict) -> tuple[bool, str]:
             return False, f"no wigle key for {file_path.name}"
         headers["Authorization"] = token
         url = wigle_url
-        ok_marker = '"success":true'
     else:
-        key = str(cfg.get("wdgwars_key", "") or cfg.get("wdg_key", "") or cfg.get("wdg", "") or "").strip()
-        if not key:
+        key = (str(cfg.get("wdgwars_key", "") or cfg.get("wdg_key", "") or
+                   cfg.get("wdg", "") or "").strip())
+        if len(key) < 8 or any(char.isspace() for char in key):
             return False, f"no wdg key for {file_path.name}"
         headers["X-API-Key"] = key
         url = wdg_url
-        ok_marker = '"ok":true'
 
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            text = resp.read().decode("utf-8", errors="replace")
-            # A captive portal or maintenance page can answer 200 without
-            # accepting the CSV. Only an explicit success marker counts.
-            low = text.lower().replace(" ", "")
-            if ok_marker in low:
-                return True, f"uploaded {service} {file_path.name}"
+    for attempt in range(3):
+        status = 0
+        response_headers: dict = {}
+        try:
+            req = urllib.request.Request(url, data=body, headers=headers,
+                                         method="POST")
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+                status = getattr(resp, "status", 200)
+                response_headers = (dict(resp.headers.items())
+                                    if getattr(resp, "headers", None) else {})
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            response_headers = dict(exc.headers.items()) if exc.headers else {}
+            try:
+                text = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                text = ""
+        except Exception as exc:
+            text = str(exc)
+        if _upload_accepted(service, status, text):
+            return True, f"uploaded {service} {file_path.name}"
+        if status not in (408, 425, 429, 500, 502, 503, 504) or attempt == 2:
             return False, (f"upload rejected {service} {file_path.name} "
-                           f"(status {resp.status})")
-    except urllib.error.HTTPError as exc:
-        return False, f"http {exc.code} {service} {file_path.name}"
-    except Exception as exc:
-        return False, f"upload failed {service} {file_path.name}: {exc}"
+                           f"(status {status})")
+        time.sleep(_retry_after(response_headers, attempt))
+    return False, f"upload failed {service} {file_path.name}"
 
 
 def _wardrive_marker(service: str, file_path: Path) -> Path:
@@ -410,6 +440,15 @@ def retry_uploads() -> list[str]:
         file_path = Path(str(raw_path)).expanduser()
         if not file_path.is_absolute():
             file_path = (data_root / file_path).resolve()
+        else:
+            file_path = file_path.resolve()
+        # The queue is only allowed to submit wardrive CSVs. A hand-edited
+        # queue must not turn `retry_uploads()` into a general file uploader.
+        allowed = (data_root / "wardrive" / "files").resolve()
+        if (file_path.parent != allowed or file_path.suffix != ".csv" or
+                not file_path.name.startswith("wd-")):
+            messages.append(f"skip {service}: outside wardrive files")
+            continue
         marker = _wardrive_marker(service, file_path)
         if marker.exists():
             # The wardrive payload already uploaded this exact file; honour

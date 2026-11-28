@@ -163,8 +163,9 @@ marker shows the highlighted entry: use `F/X` to move and `OK`, `R` or its
 number key to run it directly. Missing or outdated payloads are downloaded and
 SHA-256 verified automatically when run; `U` installs/updates without running.
 Published payloads include **Kali Terminal** (a full-screen bash shell driven
-by all 46 keys) and **Wardrive**: GPS-tagged 802.11 capture with a USB adapter
-such as the Alfa AWUS036ACS, WiGLE 1.6 CSV export, WiGLE/WDGoWars uploads and
+by all 46 keys) and **Wardrive**: GPS-tagged Wi-Fi and BLE capture with or
+without a USB adapter such as the Alfa AWUS036ACS, managed/NetworkManager
+fallback for built-in radios, WiGLE 1.6 CSV export, WiGLE/WDGoWars uploads and
 on-device API-key entry. The **Ethernet** tile also launches four separate
 authorised wired extraction payloads — **NTLM Capture**, **PCAP Extract**,
 **Rogue Portal** and **ARP Relay** — each with explicit start confirmation,
