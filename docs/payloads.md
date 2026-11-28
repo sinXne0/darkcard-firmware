@@ -75,7 +75,9 @@ Forbidden in payloads: `eval`, `exec`, `__import__`, `compile`, and imports of
 ## What happens after merge
 
 1. `.github/workflows/validate.yml` checks the PR: keyboard/OTA tests, payload
-   schema and AST safety, and a test package build.
+   schema, AST safety, a smoke test that imports every payload and runs it with
+   a harmless fake API, and a test package build. Payloads that crash, loop
+   forever or produce no screen output fail the check before they can be merged.
 2. On merge to `main`, `.github/workflows/release.yml`:
    - regenerates `payloads/index.json` with raw URLs and SHA-256 checksums,
    - bumps the firmware patch version,

@@ -27,8 +27,9 @@ In the custom launcher, `F/X/Z/C` are the original Cardputer Zero direction
 keys (`Up/Down/Left/Right`), matching APPLaunch's `fzxc_to_arrow()` convention.
 `J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted tile
 and `Esc` returns to the first tile. The home screen is a three-column grid;
-tiles have direct shortcuts `1`–`9` and `0` for Update, plus
-`W/B/R/O/S/A/P/U/G` (letters that do not collide with F/X/Z/C navigation).
+tiles have direct shortcuts `1`–`9` and `0` for the first ten tiles, plus
+`W/B/R/O/T/S/A/P/U/G` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store, Apps,
+Payloads, Update and Settings (letters that do not collide with F/X/Z/C).
 The palette is muted charcoal/phosphor with fixed grain and scanlines, so
 screens stay legible while looking like worn field hardware.
 
@@ -52,6 +53,14 @@ passwordless `sudo` is already configured, so installation does not prompt.
 Republishing is done with `scripts/release-ota.sh` or the automatic merge
 workflow, which bumps the version, builds the package, uploads the release
 asset and commits the checksummed manifest.
+
+## Remembered Wi‑Fi
+
+Networks connected through **Settings → Wi‑Fi scan + connect** are saved as
+NetworkManager profiles with `connection.autoconnect yes`. At launcher startup,
+DarkCard enables the Wi‑Fi radio and brings up the first saved wireless profile
+if the device has no address yet, so users do not have to reconnect on every
+boot.
 
 Tools that need raw sockets or hardware access use `sudo -n`; the base image
 grants the `kali` account passwordless sudo and adds it to the `input`, `video`,
@@ -108,20 +117,30 @@ The launcher's **SETTINGS** tile opens:
 
 - **Wi‑Fi scan + connect** — runs `nmcli dev wifi list --rescan yes`, shows up
   to eight networks with signal and security, then connects on `OK`. Secured
-  networks prompt for a password. Text entry supports letters, digits, `Sym`
-  for symbols and `Shift` for capitals.
+  networks prompt for a password. The profile is saved with autoconnect enabled
+  for future boots. Text entry supports letters, digits, `Sym` for symbols and
+  `Shift` for capitals.
 - **Wi‑Fi status** — current association and IP address.
 - **System info** — kernel, uptime, memory, framebuffer and keyboard device.
 - **Keyboard test** — live echo of every key; shows the last key name, evdev
   code and current Shift/Sym/Fn layer so a full keyboard pass can be checked.
 
+## Kali Terminal
+
+The **TERMINAL** tile on the main menu (shortcut `T`, icon `>_`) opens a real
+interactive Kali `bash` shell on the LCD. It is a first-class launcher app, not
+just a payload: an icon and `darkcard-terminal` desktop entry are installed for
+APPLaunch too. The PTY renderer supports ANSI colour sequences, wrapping,
+scrolling and `Fn+PgUp/PgDn` scrollback. Plain `Esc` returns to the main menu;
+`Fn+Esc` sends a raw ESC to programs such as `vi`. All 46 keys work, including
+Ctrl/Alt prefixes and Shift/Sym layers.
+
 ## Payloads
 
 The **PAYLOADS** tile on the main menu opens the PR-contributed payload
 manager. It lists published payloads, installs or updates them from GitHub with
-SHA-256 verification, and runs the selected payload. The bundled **Kali
-Terminal** payload starts a real `bash` shell on the LCD using all 46 keys;
-plain `Esc` returns to the menu and `Fn+Esc` sends a raw ESC to the shell.
+SHA-256 verification, and runs the selected payload. A copy of Kali Terminal is
+also published there as a payload, but the main-menu tile is the direct way in.
 
 ## Official Store
 

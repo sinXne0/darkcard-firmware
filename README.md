@@ -45,7 +45,8 @@ partitions and asks for typed confirmation. It erases the card.
 - Navigate tiles with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
 - `OK` opens, `Esc` goes back.
 - Tiles: Wi-Fi, Bluetooth, IR, GPIO/Cap, field utilities, cam/mic,
-  **App Store**, **Apps**, **Payloads**, **Update**, **Settings**.
+  **Terminal**, **App Store**, **Apps**, **Payloads**, **Update**, **Settings**.
+- **Terminal** is a first-class app with its own icon and shortcut `T`.
 - **App Store** downloads new apps; **Apps** launches the ones already installed.
 - Store password, if prompted: `6454`.
 
@@ -61,6 +62,14 @@ It:
 3. downloads the release `.deb`,
 4. verifies its SHA-256,
 5. installs it with `dpkg` and restarts the UI.
+
+Wi-Fi profiles are saved with autoconnect enabled. On boot the launcher enables
+the radio and rejoins a remembered network automatically, so users do not need
+to reconnect each time.
+
+The **Terminal** tile opens a real interactive Kali `bash` shell on the LCD. It
+uses the full 46-key keyboard, scrolls output and returns to the main menu on
+`Esc`. Plain `Esc` exits; `Fn+Esc` sends a raw ESC to programs such as `vi`.
 
 The **Payloads** tile on the main menu lists community payloads,
 installs/updates them and can run them. Payload files are also SHA-256
@@ -91,7 +100,7 @@ not build or upload releases themselves.
 
    ```sh
    python3 scripts/test-keyboard.py
-   python3 scripts/validate-payloads.py
+   python3 scripts/validate-payloads.py  # includes payload smoke tests
    bash packaging/build_deb.sh . /tmp/darkcard-test.deb
    ```
 

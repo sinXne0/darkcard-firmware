@@ -46,6 +46,7 @@ APPS = [
     ("GPIO / CAP", "IO", AMBER, "io", GPIOTools),
     ("FIELD UTILS", "FL", PURPLE, "field", FieldUtilities),
     ("CAM / MIC", "CM", WHITE, "media", CameraMic),
+    ("TERMINAL", ">_", GREEN, "terminal", None),
     ("APP STORE", "ST", GREEN, "store", None),
     ("APPS", "AP", AMBER, "apps", None),
     ("PAYLOADS", "PL", PURPLE, "payloads", None),
@@ -59,8 +60,8 @@ SETTINGS_ITEMS = [
 # Number row plus letters that do not collide with F/X/Z/C navigation.
 SHORTCUTS = {
     "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6, "8": 7,
-    "9": 8, "0": 9, "w": 0, "b": 1, "r": 2, "o": 3, "s": 6, "a": 7,
-    "p": 8, "u": 9, "g": 10,
+    "9": 8, "0": 9, "w": 0, "b": 1, "r": 2, "o": 3, "t": 6, "s": 7,
+    "a": 8, "p": 9, "u": 10, "g": 11,
 }
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 
@@ -114,6 +115,35 @@ class Launcher:
                 pass
         clock = datetime.datetime.now().strftime("%H:%M")
         self.status = f"{clock} {ipaddr} BAT {cap or '--'}"
+
+    # -- remembered Wi-Fi --------------------------------------------------
+    @staticmethod
+    def connect_wifi(ssid: str, security: str,
+                     password: str | None = None) -> str:
+        """Connect and persist the profile with autoconnect enabled."""
+        command = ["nmcli", "dev", "wifi", "connect", ssid]
+        if password:
+            command += ["password", password]
+        command += ["name", ssid]
+        result = run(command, timeout=30)
+        run(["nmcli", "connection", "modify", ssid,
+             "connection.autoconnect", "yes"], timeout=10)
+        return result
+
+    def ensure_saved_wifi(self) -> bool:
+        """Rejoin a saved network on boot; never wait for the user to reconnect."""
+        run(["nmcli", "radio", "wifi", "on"], timeout=8)
+        ip = run(["ip", "-4", "-brief", "addr"], timeout=4)
+        if re.search(r"\b(10\.\d+|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)\S*", ip):
+            return True
+        profiles = run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"],
+                       timeout=10)
+        for line in profiles.splitlines():
+            parts = line.split(":", 1)
+            if len(parts) == 2 and parts[1] == "802-11-wireless":
+                run(["nmcli", "connection", "up", parts[0]], timeout=25)
+                return True
+        return False
 
     # -- low-level drawing ------------------------------------------------
     def base(self, title: str) -> tuple[Image.Image, ImageDraw.ImageDraw]:
@@ -197,7 +227,7 @@ class Launcher:
         # Eleven tiles fit as three columns x four rows, with one status cell.
         x0, y0 = 102, BAR + 4
         tw, th, gap = 70, 30, 3
-        for i, (label, _glyph, color, _key, _cls) in enumerate(APPS):
+        for i, (label, glyph, color, key, _cls) in enumerate(APPS):
             col, row = i % TILE_COLS, i // TILE_COLS
             x = x0 + col * (tw + gap)
             y = y0 + row * (th + gap)
@@ -209,20 +239,15 @@ class Launcher:
             number = str(i + 1).zfill(2)
             d.text((x + 6, y + 2), number, font=font(8),
                    fill=color if active else SOFT)
+            if key == "terminal":
+                # Dedicated prompt icon so the terminal reads as its own app.
+                d.rectangle((x + 50, y + 2, x + 64, y + 12), outline=color)
+                d.text((x + 52, y + 2), glyph, font=font(7, bold=True), fill=color)
             d.text((x + 6, y + 12), label[:13], font=font(8, bold=active),
                    fill=GREEN if active else WHITE)
             hint = "OPEN" if active else f"KEY {number}"
             d.text((x + 6, y + 22), hint, font=font(7),
                    fill=CYAN if active else SOFT)
-
-        x = x0 + 2 * (tw + gap)
-        y = y0 + 3 * (th + gap)
-        d.rectangle((x, y, x + tw, y + th), outline=DIM)
-        online = self.status not in ("initialising", "") and "no ip" not in self.status
-        d.text((x + 6, y + 2), "NET", font=font(8), fill=DIM)
-        d.text((x + 6, y + 12), "LINK UP" if online else "LINK DOWN",
-               font=font(8), fill=CYAN if online else RED)
-        d.text((x + 6, y + 22), "WIFI PULL OTA", font=font(7), fill=SOFT)
 
     def draw_home(self) -> Image.Image:
         img, d = self.base("DARKCARD")
@@ -231,7 +256,9 @@ class Launcher:
         sbox = d.textbbox((0, 0), self.status, font=font(8))
         d.text((W - 6 - (sbox[2] - sbox[0]), 4), self.status,
                font=font(8), fill=CYAN)
-        self.footer(d, "FXZC/JKHL MOVE   1-9/0 OPEN   ESC BACK")
+        online = self.status not in ("initialising", "") and "no ip" not in self.status
+        link = "LINK UP" if online else "LINK DOWN"
+        self.footer(d, f"{link}  FXZC/JKHL MOVE   OK OPEN   ESC BACK")
         return img
 
     # -- generic screens --------------------------------------------------
@@ -385,6 +412,17 @@ class Launcher:
                         module.run(payloads.PayloadAPI(self))
                     except Exception as exc:
                         self.message(["PAYLOAD ERROR", str(exc)[:38]], seconds=5)
+
+    # -- Kali terminal ------------------------------------------------------
+    def show_terminal(self) -> None:
+        """Open the real Kali shell on the LCD, like any other launcher app."""
+        import terminal  # local import keeps startup light
+        debug("launch terminal")
+        try:
+            terminal.run_terminal(self)
+        except Exception as exc:
+            debug(f"terminal failed: {exc}")
+            self.message(["TERMINAL FAILED", str(exc)[:38]], seconds=5)
 
     # -- apps downloaded from the official store ---------------------------
     def show_apps(self) -> None:
@@ -601,18 +639,14 @@ class Launcher:
             elif k in ("ok", "c", "l"):
                 ssid, _signal, security = nets[sel]
                 secured = bool(security) and security != "--"
-                result = ""
+                password = None
                 if secured:
                     password = self.text_entry(f"PASS: {ssid[:16]}", mask=True)
                     if password is None:
                         continue
-                    result = run(["nmcli", "dev", "wifi", "connect", ssid,
-                                  "password", password], timeout=30)
-                else:
-                    result = run(["nmcli", "dev", "wifi", "connect", ssid],
-                                 timeout=30)
-                self.message([f"CONNECT {ssid[:22]}", result[:80] or "done"],
-                             seconds=4)
+                result = self.connect_wifi(ssid, security, password)
+                self.message([f"CONNECT {ssid[:22]}", result[:80] or "done",
+                              "saved / autoconnect on"], seconds=4)
                 return
             self.frame += 1
 
@@ -652,6 +686,9 @@ class Launcher:
         if key == "payloads":
             self.show_payloads()
             return
+        if key == "terminal":
+            self.show_terminal()
+            return
         if key == "apps":
             self.show_apps()
             return
@@ -676,6 +713,9 @@ class Launcher:
 
     def run(self) -> None:
         try:
+            self.ensure_saved_wifi()  # rejoin remembered networks on boot
+            self.refresh_status()
+            self.status_at = time.monotonic()
             while True:
                 now = time.monotonic()
                 if now - self.status_at > 8:
@@ -711,6 +751,7 @@ class Launcher:
 
 
 def main() -> int:
+    args = sys.argv[1:]
     try:
         Path(DEBUG_LOG).unlink(missing_ok=True)
     except OSError:
@@ -718,8 +759,22 @@ def main() -> int:
     try:
         ui = Launcher()
         debug(f"start fb={ui.screen.path} keyboard={ui.keys.path} "
-              f"paths={ui.keys.paths}")
-        ui.run()
+              f"paths={ui.keys.paths} args={args}")
+        try:
+            if "--terminal" in args:
+                ui.show_terminal()
+            else:
+                ui.run()
+        finally:
+            try:
+                ui.keys.close()
+            except Exception:
+                pass
+            try:
+                ui.screen.clear()
+                ui.screen.close()
+            except Exception:
+                pass
     except Exception:
         import traceback
         debug("ERROR " + traceback.format_exc().replace("\n", " | "))

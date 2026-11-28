@@ -116,9 +116,9 @@ check("sym one-shot ends", ui.read_char(), "q")
 
 # Original Cardputer Zero F/X/Z/C direction keys (APPLaunch fzxc_to_arrow).
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 8)
+check("F is up", ui.navigate("f"), 9)
 check("X is down", ui.navigate("x"), 3)
-check("Z is left", ui.navigate("z"), 10)
+check("Z is left", ui.navigate("z"), 11)
 check("C is right", ui.navigate("c"), 1)
 check("F not a tile shortcut", ui.shortcut("f"), None)
 check("C not a tile shortcut", ui.shortcut("c"), None)
@@ -165,7 +165,7 @@ check("OTA equal", ota.is_newer("1.0.1", "1.0.1"), False)
 check("OTA older", ota.is_newer("1.0.0", "1.0.1"), False)
 check("OTA settings item", "OTA UPDATE" in launcher.SETTINGS_ITEMS, True)
 check("OTA main tile", any(a[3] == "update" for a in launcher.APPS), True)
-check("update shortcut", launcher.SHORTCUTS.get("u"), 9)
+check("update shortcut", launcher.SHORTCUTS.get("u"), 10)
 ota_source = Path(ota.__file__).read_text()
 check("OTA pulls from GitHub HTTPS",
       "raw.githubusercontent.com" in ota_source, True)
@@ -174,11 +174,42 @@ check("OTA needs no SD card", "/dev/sd" not in ota_source, True)
 # Main-menu tiles: payloads, store and installed store apps are all reachable.
 check("payloads not in settings", "PAYLOADS" in launcher.SETTINGS_ITEMS, False)
 check("payloads main tile", any(a[3] == "payloads" for a in launcher.APPS), True)
-check("payloads shortcut", launcher.SHORTCUTS.get("p"), 8)
+check("payloads shortcut", launcher.SHORTCUTS.get("p"), 9)
 check("apps main tile", any(a[3] == "apps" for a in launcher.APPS), True)
-check("apps shortcut", launcher.SHORTCUTS.get("a"), 7)
+check("apps shortcut", launcher.SHORTCUTS.get("a"), 8)
 check("store main tile", any(a[3] == "store" for a in launcher.APPS), True)
-check("tile count", len(launcher.APPS), 11)
+check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
+check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True)
+check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
+check("terminal icon glyph", [a[1] for a in launcher.APPS
+                              if a[3] == "terminal"], [">_"])
+check("tile count", len(launcher.APPS), 12)
+
+# Wi-Fi profiles are saved with autoconnect and rejoined on boot.
+real_run = launcher.run
+wifi_calls: list[list[str]] = []
+
+def fake_wifi_run(command, timeout=15):
+    wifi_calls.append(command)
+    if command[:3] == ["nmcli", "-t", "-f"]:
+        return "HomeNet:802-11-wireless\nWired:802-3-ethernet"
+    return ""
+
+launcher.run = fake_wifi_run
+launcher.Launcher.connect_wifi("HomeNet", "WPA2", "secret")
+check("wifi password saved", wifi_calls[0],
+      ["nmcli", "dev", "wifi", "connect", "HomeNet", "password", "secret",
+       "name", "HomeNet"])
+check("wifi autoconnect saved", wifi_calls[1],
+      ["nmcli", "connection", "modify", "HomeNet",
+       "connection.autoconnect", "yes"])
+wifi_calls.clear()
+check("saved wifi rejoined", make_launcher([]).ensure_saved_wifi(), True)
+check("wifi radio enabled on boot", wifi_calls[0],
+      ["nmcli", "radio", "wifi", "on"])
+check("saved wifi activated", wifi_calls[-1],
+      ["nmcli", "connection", "up", "HomeNet"])
+launcher.run = real_run
 
 with tempfile.TemporaryDirectory() as td:
     apps_root = Path(td) / "applications"

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -34,6 +35,9 @@ def check_source(path: Path) -> None:
     tree = ast.parse(path.read_text(), filename=str(path))
     has_run = False
     has_title = False
+    for node in tree.body:
+        if isinstance(node, (ast.While, ast.For)):
+            raise ValueError(f"{path.name}: top-level loops are not allowed")
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in FORBIDDEN_CALLS:
@@ -47,6 +51,8 @@ def check_source(path: Path) -> None:
                 raise ValueError(f"{path.name}: forbidden import {node.module}")
         if isinstance(node, ast.FunctionDef) and node.name == "run":
             has_run = True
+            if not node.args.args:
+                raise ValueError(f"{path.name}: run() must accept api")
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "TITLE":
@@ -55,6 +61,65 @@ def check_source(path: Path) -> None:
         raise ValueError(f"{path.name}: must define run(api)")
     if not has_title:
         raise ValueError(f"{path.name}: must define TITLE")
+
+
+class PayloadDidNotStop(Exception):
+    pass
+
+
+class SmokeAPI:
+    """Record-only payload API used to prove run() starts and returns."""
+
+    def __init__(self) -> None:
+        self.frames = 0
+        self._keys = iter(("esc", "ok", "esc"))
+
+    def _tick(self) -> None:
+        self.frames += 1
+        if self.frames > 40:
+            raise PayloadDidNotStop("run() did not return after 40 frames")
+
+    def screen(self, title, lines, footer="") -> None:
+        self._tick()
+
+    def message(self, lines, seconds=3.0) -> None:
+        self._tick()
+
+    def read_key(self, timeout=0.15):
+        self._tick()
+        return next(self._keys, "esc")
+
+    def log(self, text) -> None:
+        self._tick()
+
+    def terminal(self) -> None:
+        # Never start a real shell during validation.
+        self._tick()
+
+
+def smoke_test(folder: Path, manifest: dict) -> None:
+    """Import a payload and exercise run(api) with a harmless fake API."""
+    entry = folder / manifest["entry"]
+    module_name = f"_darkcard_smoke_{manifest['id'].replace('-', '_')}"
+    spec = importlib.util.spec_from_file_location(module_name, entry)
+    if spec is None or spec.loader is None:
+        raise ValueError("cannot load payload module")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not isinstance(getattr(module, "TITLE", None), str):
+        raise ValueError("TITLE must be a string")
+    if not callable(getattr(module, "run", None)):
+        raise ValueError("run(api) is not callable")
+
+    api = SmokeAPI()
+    try:
+        module.run(api)
+    except PayloadDidNotStop as exc:
+        raise ValueError(str(exc)) from None
+    except Exception as exc:
+        raise ValueError(f"run() crashed: {type(exc).__name__}: {exc}") from None
+    if api.frames == 0:
+        raise ValueError("run() produced no screen output")
 
 
 def main() -> int:
@@ -84,7 +149,12 @@ def main() -> int:
             raise SystemExit(f"{folder.name}: entry {manifest['entry']} missing")
         if entry_path.suffix != ".py":
             raise SystemExit(f"{folder.name}: entry must be a .py file")
-        check_source(entry_path)
+        try:
+            check_source(entry_path)
+            smoke_test(folder, manifest)
+        except ValueError as exc:
+            raise SystemExit(f"{folder.name}: {exc}")
+        print(f"ok  {manifest['id']} smoke test")
 
         files = {}
         for path in sorted(folder.rglob("*")):

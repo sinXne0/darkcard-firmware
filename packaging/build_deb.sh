@@ -35,6 +35,7 @@ tools = {
     "io": ("I/O", (176, 141, 84)),
     "field": ("FLD", (135, 117, 151)),
     "media": ("CAM", (194, 196, 182)),
+    "terminal": (">_", (142, 170, 126)),
 }
 try:
     f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18)
@@ -57,16 +58,25 @@ DESCRIPTIONS=(
     "io|DarkCard I/O Tools|I2C, GPIO, device and Cap bus inspection"
     "field|DarkCard Field Utilities|Network info, files, notes and screenshots"
     "media|DarkCard Media Capture|Camera and microphone capture tools"
+    "terminal|DarkCard Kali Terminal|Full-screen Kali bash shell on the LCD"
 )
 
 for entry in "${DESCRIPTIONS[@]}"; do
     IFS='|' read -r id name desc <<< "$entry"
     launcher="$PKG/usr/share/APPLaunch/bin/darkcard-$id"
-    cat > "$launcher" <<LAUNCH
+    if [ "$id" = "terminal" ]; then
+        cat > "$launcher" <<LAUNCH
+#!/bin/sh
+cd $SHARE
+exec /usr/bin/python3 $SHARE/launcher.py --terminal "\$@"
+LAUNCH
+    else
+        cat > "$launcher" <<LAUNCH
 #!/bin/sh
 cd $SHARE
 exec /usr/bin/python3 $SHARE/main.py "$id" "\$@"
 LAUNCH
+    fi
     chmod 755 "$launcher"
 
     install -m644 "$ICONWORK/darkcard-$id.png" \
