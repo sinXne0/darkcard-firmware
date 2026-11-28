@@ -176,9 +176,17 @@ cat > "$PKG/DEBIAN/postinst" <<'SH'
 #!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-    # The DarkCard GIF player owns the LCD during boot; mask the static splash.
-    systemctl mask fb_load.service >/dev/null 2>&1 || true
-    systemctl enable darkcard-boot.service >/dev/null 2>&1 || true
+    # The DarkCard GIF player owns the LCD during boot. Do this with symlinks
+    # so it also works when the package is installed into an offline rootfs.
+    unit=/etc/systemd/system/fb_load.service
+    if [ -e "$unit" ] && [ ! -L "$unit" ] && [ ! -e "$unit.darkcard-orig" ]; then
+        cp -a "$unit" "$unit.darkcard-orig"
+    fi
+    ln -sfn /dev/null "$unit"
+    mkdir -p /etc/systemd/system/sysinit.target.wants
+    ln -sfn /etc/systemd/system/darkcard-boot.service \
+        /etc/systemd/system/sysinit.target.wants/darkcard-boot.service
+    systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 SH
 chmod 755 "$PKG/DEBIAN/postinst"
@@ -187,9 +195,15 @@ cat > "$PKG/DEBIAN/postrm" <<'SH'
 #!/bin/sh
 set -e
 if [ "$1" = "remove" ]; then
-    systemctl disable darkcard-boot.service >/dev/null 2>&1 || true
-    systemctl unmask fb_load.service >/dev/null 2>&1 || true
-    systemctl enable fb_load.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/sysinit.target.wants/darkcard-boot.service
+    unit=/etc/systemd/system/fb_load.service
+    if [ -L "$unit" ] && [ "$(readlink "$unit")" = "/dev/null" ]; then
+        rm -f "$unit"
+        if [ -e "$unit.darkcard-orig" ]; then
+            mv "$unit.darkcard-orig" "$unit"
+        fi
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 SH
 chmod 755 "$PKG/DEBIAN/postrm"

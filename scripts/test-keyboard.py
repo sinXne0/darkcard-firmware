@@ -274,6 +274,7 @@ check("boot player waits for launcher", ".darkcard-ui-starting" in boot_source, 
 build_source = (ROOT / "packaging/build_deb.sh").read_text()
 check("package ships boot gif", "assets/boot.gif" in build_source, True)
 check("package ships boot service", "darkcard-boot.service" in build_source, True)
+check("boot service masks static splash", "ln -sfn /dev/null" in build_source, True)
 
 launcher.time.monotonic = _real_monotonic
 print("all keyboard checks passed")
