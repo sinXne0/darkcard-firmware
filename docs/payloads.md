@@ -82,7 +82,8 @@ Forbidden in payloads: `eval`, `exec`, `__import__`, `compile`, and imports of
    - builds and checksums the new `.deb`,
    - commits the generated manifest/index,
    - publishes a GitHub release asset.
-3. Devices see firmware in **Settings → OTA UPDATE** and payloads on the
-   **Payloads** tile of the main menu; both verify checksums before installing.
+3. Devices pull firmware from the main-menu **Update** tile and see payloads on
+   the **Payloads** tile; both verify checksums before installing, with no SD
+   card step.
 
 You do not create a release yourself. Merging the PR is enough.

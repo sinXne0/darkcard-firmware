@@ -19,7 +19,7 @@ import time
 
 from PIL import Image, ImageDraw
 
-from ui import BG, GREEN, H, W, WHITE, debug, font
+from ui import BG, GREEN, H, PANEL_HI, W, WHITE, debug, font, grunge
 
 COLS = 52
 ROWS = 13
@@ -203,7 +203,8 @@ class Renderer:
                cursor: bool) -> None:
         img = Image.new("RGB", (W, H), BG)
         d = ImageDraw.Draw(img)
-        d.rectangle((0, 0, W, STATUS_H), fill=(10, 25, 26))
+        d.rectangle((0, 0, W, STATUS_H), fill=PANEL_HI)
+        grunge(d, 4)
         d.text((4, 2), status[:60], font=self.small, fill=GREEN)
 
         all_lines = buf.scrollback + ["".join(line).rstrip()

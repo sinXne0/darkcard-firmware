@@ -13,7 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 from ui import (
-    BAR, CYAN, DIM, GREEN, H, PANEL, RED, WHITE, W,
+    BAR, CYAN, DIM, GREEN, H, PANEL_HI, RED, WHITE, W,
     App, base_frame, font, menu_index, run, text_block,
 )
 
@@ -32,7 +32,7 @@ def rows(d, items: list[str], selected: int, start: int = BAR + 6,
     for i, item in enumerate(items[base:base + visible], start=base):
         y = start + (i - base) * step
         if i == selected:
-            d.rectangle((2, y - 1, W - 3, y + size + 1), fill=PANEL)
+            d.rectangle((2, y - 1, W - 3, y + size + 1), fill=PANEL_HI)
             d.text((6, y), item, font=font(size, bold=True), fill=GREEN)
         else:
             d.text((6, y), item, font=font(size), fill=WHITE)

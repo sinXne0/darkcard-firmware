@@ -23,13 +23,20 @@ W, H = 320, 170
 BAR = 18
 FB_PATH = "/dev/fb0"
 
-GREEN = (57, 255, 20)
-DIM = (20, 90, 34)
-CYAN = (70, 220, 210)
-WHITE = (215, 230, 220)
-RED = (255, 70, 70)
-BG = (4, 8, 8)
-PANEL = (10, 20, 18)
+# Muted charcoal / phosphor palette. These are deliberately low-saturation:
+# the LCD should read like worn terminal hardware, not a toy menu.
+BG = (10, 11, 10)
+PANEL = (18, 20, 18)
+PANEL_HI = (27, 31, 27)
+SELECT = (28, 36, 29)
+SCAN = (7, 9, 8)
+GREEN = (142, 170, 126)
+DIM = (55, 66, 54)
+CYAN = (104, 143, 137)
+WHITE = (194, 196, 182)
+RED = (176, 91, 76)
+AMBER = (176, 141, 84)
+PURPLE = (135, 117, 151)
 
 MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 MONO_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
@@ -271,11 +278,32 @@ class Keyboard:
         self.fds = []
 
 
+def grunge(d: ImageDraw.ImageDraw, seed: int = 0) -> None:
+    """Overlay deterministic grain, scanlines and scratches.
+
+    Call this on the background before drawing text so screens stay legible.
+    The sequence is fixed by ``seed``; it must not flicker between frames.
+    """
+    state = (seed * 2654435761 + 1013904223) & 0xFFFFFFFF
+    for y in range(0, H, 3):
+        d.line((0, y, W, y), fill=SCAN)
+    for _ in range(320):
+        state = (1103515245 * state + 12345) & 0x7FFFFFFF
+        x = state % W
+        state = (1103515245 * state + 12345) & 0x7FFFFFFF
+        y = state % H
+        d.point((x, y), fill=(35, 39, 34) if (state >> 8) & 1 else (6, 7, 6))
+    for x, y0, y1 in ((31, BAR + 4, H - 16), (143, BAR + 8, H - 20),
+                      (267, BAR + 12, H - 18)):
+        d.line((x, y0, x, y1), fill=(23, 26, 23))
+
+
 def base_frame(title: str, subtitle: str = "") -> tuple[Image.Image, ImageDraw.ImageDraw]:
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     d.rectangle((0, 0, W, BAR), fill=PANEL)
     d.rectangle((0, BAR - 1, W, BAR - 1), fill=DIM)
+    grunge(d, 1)
     d.text((6, 3), title, font=font(11, bold=True), fill=GREEN)
     if subtitle:
         box = d.textbbox((0, 0), subtitle, font=font(8))

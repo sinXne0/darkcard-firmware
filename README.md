@@ -45,19 +45,22 @@ partitions and asks for typed confirmation. It erases the card.
 - Navigate tiles with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
 - `OK` opens, `Esc` goes back.
 - Tiles: Wi-Fi, Bluetooth, IR, GPIO/Cap, field utilities, cam/mic,
-  **App Store**, **Payloads**, **Settings**.
+  **App Store**, **Apps**, **Payloads**, **Update**, **Settings**.
+- **App Store** downloads new apps; **Apps** launches the ones already installed.
 - Store password, if prompted: `6454`.
 
 ## Update over the air (OTA)
 
-Connect to Wi-Fi first with **Settings → Wi‑Fi scan + connect**, then open
-**Settings → OTA update**. It:
+Connect to Wi-Fi with **Settings → Wi‑Fi scan + connect**, then open the main
+menu's **Update** tile (or **Settings → OTA update**). The device pulls the
+update itself over Wi-Fi — there is no SD card removal, copying or reflashing.
+It:
 
 1. reads `ota/manifest.json` from this repo,
 2. compares it with `/etc/darkcard-version`,
 3. downloads the release `.deb`,
 4. verifies its SHA-256,
-5. installs it and restarts the UI.
+5. installs it with `dpkg` and restarts the UI.
 
 The **Payloads** tile on the main menu lists community payloads,
 installs/updates them and can run them. Payload files are also SHA-256
@@ -97,7 +100,7 @@ not build or upload releases themselves.
 5. CI validates the PR. After a maintainer merges it, the release workflow
    regenerates `payloads/index.json`, bumps the firmware patch version, builds
    the `.deb`, writes the checksummed manifest and publishes a GitHub release.
-   Devices pick it up from **Settings → OTA update**.
+   Devices pick it up from the main-menu **Update** tile.
 
 ## Manual OTA release (maintainers)
 

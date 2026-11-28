@@ -26,9 +26,11 @@ while Shift, Sym and Fn are active, and briefly echoes the last key.
 In the custom launcher, `F/X/Z/C` are the original Cardputer Zero direction
 keys (`Up/Down/Left/Right`), matching APPLaunch's `fzxc_to_arrow()` convention.
 `J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted tile
-and `Esc` returns to the first tile. Tiles also have direct shortcuts: number
-keys `1`–`8`, or `W/B/R/O/S/G` (the letters that do not collide with F/X/Z/C
-navigation).
+and `Esc` returns to the first tile. The home screen is a three-column grid;
+tiles have direct shortcuts `1`–`9` and `0` for Update, plus
+`W/B/R/O/S/A/P/U/G` (letters that do not collide with F/X/Z/C navigation).
+The palette is muted charcoal/phosphor with fixed grain and scanlines, so
+screens stay legible while looking like worn field hardware.
 
 The TCA8418 driver owns the one-shot, double-tap-lock and hold behaviour for
 Shift/Sym/Fn: it delays the modifier release until the next ordinary key is
@@ -40,14 +42,16 @@ events are appended to `/home/kali/darkcard-ui.log` for diagnosis.
 
 ## OTA updates
 
-**Settings → OTA UPDATE** reads `ota/manifest.json` from
+The main-menu **UPDATE** tile (also in Settings) reads `ota/manifest.json` from
 `https://github.com/sinXne0/darkcard-firmware`, compares it with
 `/etc/darkcard-version`, downloads the published release `.deb`, verifies its
 SHA-256, installs it with `dpkg` and exits so `darkcard-ui.service` restarts
-into the new version. The account password is `6454`; passwordless `sudo` is
-already configured, so installation does not prompt. Republishing is done with
-`scripts/release-ota.sh`, which bumps the version, builds the package, uploads
-the release asset and commits the checksummed manifest.
+into the new version. Everything happens on the device over Wi-Fi: you never
+need to remove, mount or patch the SD card. The account password is `6454`;
+passwordless `sudo` is already configured, so installation does not prompt.
+Republishing is done with `scripts/release-ota.sh` or the automatic merge
+workflow, which bumps the version, builds the package, uploads the release
+asset and commits the checksummed manifest.
 
 Tools that need raw sockets or hardware access use `sudo -n`; the base image
 grants the `kali` account passwordless sudo and adds it to the `input`, `video`,
@@ -125,3 +129,11 @@ The unmodified cardputer.cc **Store** app is installed by the base image. The
 DarkCard launcher's **APP STORE** tile releases the framebuffer/keyboard and
 starts the original `M5CardputerZero-AppStore` binary directly, so the Store is
 still available even though APPLaunch no longer owns the boot UI.
+
+## Installed store apps
+
+The **APPS** tile on the main menu lists every non-DarkCard `.desktop` entry in
+`/usr/share/APPLaunch/applications` whose executable exists in
+`/usr/share/APPLaunch/bin`. Apps downloaded from the Store appear here after
+installation; select one and `OK` hands the LCD and keyboard over to it.
+DarkCard's own tools are filtered out because they have their own tiles.

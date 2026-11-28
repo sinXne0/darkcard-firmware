@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tools" / "darkcard"))
 import launcher  # noqa: E402
 import ota  # noqa: E402
 import payloads  # noqa: E402
+import storeapps  # noqa: E402
 import terminal  # noqa: E402
 from ui import KEY_NAMES, Keyboard  # noqa: E402
 
@@ -115,9 +116,9 @@ check("sym one-shot ends", ui.read_char(), "q")
 
 # Original Cardputer Zero F/X/Z/C direction keys (APPLaunch fzxc_to_arrow).
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 7)
-check("X is down", ui.navigate("x"), 2)
-check("Z is left", ui.navigate("z"), 1)
+check("F is up", ui.navigate("f"), 8)
+check("X is down", ui.navigate("x"), 3)
+check("Z is left", ui.navigate("z"), 10)
 check("C is right", ui.navigate("c"), 1)
 check("F not a tile shortcut", ui.shortcut("f"), None)
 check("C not a tile shortcut", ui.shortcut("c"), None)
@@ -158,14 +159,42 @@ with tempfile.TemporaryFile() as fh:
     check("evdev batch 4", kb.read_event(0), ("sym", 0, 383))
     check("evdev batch drained", kb.read_event(0), None)
 
-# OTA version comparison and settings entry point.
+# OTA version comparison, main-menu tile and device-side pull path.
 check("OTA newer", ota.is_newer("1.0.1", "1.0.0"), True)
 check("OTA equal", ota.is_newer("1.0.1", "1.0.1"), False)
 check("OTA older", ota.is_newer("1.0.0", "1.0.1"), False)
 check("OTA settings item", "OTA UPDATE" in launcher.SETTINGS_ITEMS, True)
+check("OTA main tile", any(a[3] == "update" for a in launcher.APPS), True)
+check("update shortcut", launcher.SHORTCUTS.get("u"), 9)
+ota_source = Path(ota.__file__).read_text()
+check("OTA pulls from GitHub HTTPS",
+      "raw.githubusercontent.com" in ota_source, True)
+check("OTA needs no SD card", "/dev/sd" not in ota_source, True)
+
+# Main-menu tiles: payloads, store and installed store apps are all reachable.
 check("payloads not in settings", "PAYLOADS" in launcher.SETTINGS_ITEMS, False)
 check("payloads main tile", any(a[3] == "payloads" for a in launcher.APPS), True)
-check("payloads shortcut", launcher.SHORTCUTS.get("p"), 7)
+check("payloads shortcut", launcher.SHORTCUTS.get("p"), 8)
+check("apps main tile", any(a[3] == "apps" for a in launcher.APPS), True)
+check("apps shortcut", launcher.SHORTCUTS.get("a"), 7)
+check("store main tile", any(a[3] == "store" for a in launcher.APPS), True)
+check("tile count", len(launcher.APPS), 11)
+
+with tempfile.TemporaryDirectory() as td:
+    apps_root = Path(td) / "applications"
+    bin_root = Path(td) / "bin"
+    apps_root.mkdir()
+    bin_root.mkdir()
+    fake = bin_root / "fake-app"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    (apps_root / "compass.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Compass\nExec=fake-app %f\n")
+    (apps_root / "darkcard-wifi.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=DarkCard WiFi\nExec=fake-app\n")
+    found = storeapps.discover(apps_root, bin_root)
+    check("store app discovered", [a["name"] for a in found], ["Compass"])
+    check("store app argv", found[0]["argv"], [str(fake)])
 
 # Kali terminal capability: full keyboard translation and ANSI rendering.
 check("terminal API", hasattr(payloads.PayloadAPI, "terminal"), True)

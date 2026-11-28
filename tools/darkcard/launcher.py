@@ -21,8 +21,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from ui import (  # noqa: E402
-    BAR, CYAN, DEBUG_LOG, DIM, GREEN, H, PANEL, RED, WHITE, W,
-    Keyboard, Screen, debug, font, menu_index, run,
+    AMBER, BAR, CYAN, DEBUG_LOG, DIM, GREEN, H, PANEL, PANEL_HI, PURPLE,
+    RED, SELECT, WHITE, W, Keyboard, Screen, debug, font, grunge,
+    menu_index, run,
 )
 
 from apps import (  # noqa: E402
@@ -30,13 +31,13 @@ from apps import (  # noqa: E402
 )
 import ota  # noqa: E402
 import payloads  # noqa: E402
+import storeapps  # noqa: E402
 
-BG = (3, 8, 10)
-PANEL2 = (10, 25, 26)
-GREEN2 = (30, 160, 32)
-AMBER = (255, 190, 80)
-PURPLE = (190, 150, 255)
-SOFT = (150, 175, 165)
+BG = (10, 11, 10)
+PANEL2 = PANEL_HI
+GREEN2 = DIM
+SOFT = (150, 153, 142)
+TILE_COLS = 3
 
 APPS = [
     ("WIFI", "W", GREEN, "wifi", WifiRecon),
@@ -46,18 +47,20 @@ APPS = [
     ("FIELD UTILS", "FL", PURPLE, "field", FieldUtilities),
     ("CAM / MIC", "CM", WHITE, "media", CameraMic),
     ("APP STORE", "ST", GREEN, "store", None),
+    ("APPS", "AP", AMBER, "apps", None),
     ("PAYLOADS", "PL", PURPLE, "payloads", None),
-    ("SETTINGS", "GE", CYAN, "settings", None),
+    ("UPDATE", "UP", CYAN, "update", None),
+    ("SETTINGS", "GE", SOFT, "settings", None),
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "SYSTEM INFO", "KEYBOARD TEST",
     "OTA UPDATE", "BACK",
 ]
-# Direct tile shortcuts: number row plus letters that do not collide with the
-# original Cardputer Zero F/X/Z/C direction-key convention.
+# Number row plus letters that do not collide with F/X/Z/C navigation.
 SHORTCUTS = {
     "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6, "8": 7,
-    "9": 8, "w": 0, "b": 1, "r": 2, "o": 3, "s": 6, "p": 7, "g": 8,
+    "9": 8, "0": 9, "w": 0, "b": 1, "r": 2, "o": 3, "s": 6, "a": 7,
+    "p": 8, "u": 9, "g": 10,
 }
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 
@@ -118,8 +121,9 @@ class Launcher:
         d = ImageDraw.Draw(img)
         d.rectangle((0, 0, W, BAR), fill=PANEL)
         d.rectangle((0, BAR - 1, W, BAR - 1), fill=GREEN2)
-        d.text((6, 2), title, font=font(12, bold=True), fill=GREEN)
         d.rectangle((0, H - 12, W, H), fill=PANEL)
+        grunge(d, 2)
+        d.text((6, 2), title, font=font(12, bold=True), fill=GREEN)
         return img, d
 
     def footer(self, d: ImageDraw.ImageDraw, text: str) -> None:
@@ -168,61 +172,66 @@ class Launcher:
 
     def matrix(self, d: ImageDraw.ImageDraw, x0: int, y0: int,
                x1: int, y1: int) -> None:
-        # Crisp 2px dots instead of tiny antialiased glyphs.
+        # Slow, dim phosphor dots; deliberately not a bright animation.
         for x in range(x0, x1, 6):
             for y in range(y0, y1, 6):
                 if (x // 6 + y // 6 + self.frame // 5) % 7 == 0:
-                    d.rectangle((x, y, x + 1, y + 1), fill=(0, 60, 36))
+                    d.rectangle((x, y, x + 1, y + 1), fill=DIM)
 
     # -- home screen ------------------------------------------------------
     def hero(self, d: ImageDraw.ImageDraw) -> None:
-        d.rectangle((0, BAR, 100, H - 12), fill=PANEL2)
+        d.rectangle((0, BAR, 98, H - 12), fill=PANEL2)
         self.matrix(d, 3, BAR + 3, 97, H - 15)
+        grunge(d, 3)
         d.rectangle((2, BAR + 2, 98, H - 14), outline=DIM)
-        d.text((10, BAR + 8), "DARK", font=font(20, bold=True), fill=GREEN)
-        d.text((10, BAR + 29), "CARD", font=font(20, bold=True), fill=GREEN)
-        d.line((10, BAR + 55, 90, BAR + 55), fill=GREEN2, width=2)
-        d.text((10, BAR + 61), "v1.0 // KALI", font=font(10), fill=CYAN)
-        d.text((10, BAR + 76), "CARDPUTER ZERO", font=font(9), fill=WHITE)
-        d.text((10, BAR + 90), "AUTH USE ONLY", font=font(9), fill=RED)
+        d.text((9, BAR + 8), "DARK", font=font(19, bold=True), fill=GREEN)
+        d.text((9, BAR + 28), "CARD", font=font(19, bold=True), fill=GREEN)
+        d.line((9, BAR + 54, 91, BAR + 54), fill=RED)
+        d.text((9, BAR + 59), "// KALI", font=font(9), fill=CYAN)
+        d.text((9, BAR + 73), "CARDPUTER ZERO", font=font(8), fill=WHITE)
+        d.text((9, BAR + 87), "[ AUTH USE ONLY ]", font=font(7), fill=RED)
         pulse = ">" if (self.frame // 4) % 2 else "+"
-        d.text((10, H - 32), f"SYS {pulse} READY", font=font(10), fill=GREEN)
+        d.text((9, H - 32), f"SYS {pulse} READY", font=font(9), fill=GREEN)
 
     def tiles(self, d: ImageDraw.ImageDraw) -> None:
-        # Nine tiles fit as two columns x five shorter rows.
-        x0, y0 = 106, BAR + 3
-        tw, th, gap = 100, 24, 2
-        for i, (label, glyph, color, key, _cls) in enumerate(APPS):
-            col, row = i % 2, i // 2
+        # Eleven tiles fit as three columns x four rows, with one status cell.
+        x0, y0 = 102, BAR + 4
+        tw, th, gap = 70, 30, 3
+        for i, (label, _glyph, color, _key, _cls) in enumerate(APPS):
+            col, row = i % TILE_COLS, i // TILE_COLS
             x = x0 + col * (tw + gap)
             y = y0 + row * (th + gap)
             active = i == self.selected
-            if active:
-                d.rectangle((x, y, x + tw, y + th), fill=(12, 45, 26))
-                d.rectangle((x, y, x + tw, y + th), outline=GREEN, width=2)
-            else:
-                d.rectangle((x, y, x + tw, y + th), fill=PANEL2, outline=DIM)
+            d.rectangle((x, y, x + tw, y + th), fill=SELECT if active else PANEL2,
+                        outline=GREEN if active else DIM, width=2 if active else 1)
+            d.rectangle((x, y, x + 2, y + th), fill=color if active else DIM)
 
-            d.rectangle((x + 4, y + 3, x + 22, y + 21), outline=color)
-            gf = font(11, bold=True)
-            box = d.textbbox((0, 0), glyph, font=gf)
-            gx = x + 13 - (box[2] - box[0]) // 2
-            gy = y + 3 + (18 - (box[3] - box[1])) // 2 - 1
-            d.text((gx, gy), glyph, font=gf, fill=color)
-            d.text((x + 27, y + 3), label, font=font(9, bold=active),
+            number = str(i + 1).zfill(2)
+            d.text((x + 6, y + 2), number, font=font(8),
+                   fill=color if active else SOFT)
+            d.text((x + 6, y + 12), label[:13], font=font(8, bold=active),
                    fill=GREEN if active else WHITE)
-            hint = "PRESS OK" if active else f"KEY {i + 1}"
-            d.text((x + 27, y + 14), hint, font=font(8),
+            hint = "OPEN" if active else f"KEY {number}"
+            d.text((x + 6, y + 22), hint, font=font(7),
                    fill=CYAN if active else SOFT)
+
+        x = x0 + 2 * (tw + gap)
+        y = y0 + 3 * (th + gap)
+        d.rectangle((x, y, x + tw, y + th), outline=DIM)
+        online = self.status not in ("initialising", "") and "no ip" not in self.status
+        d.text((x + 6, y + 2), "NET", font=font(8), fill=DIM)
+        d.text((x + 6, y + 12), "LINK UP" if online else "LINK DOWN",
+               font=font(8), fill=CYAN if online else RED)
+        d.text((x + 6, y + 22), "WIFI PULL OTA", font=font(7), fill=SOFT)
 
     def draw_home(self) -> Image.Image:
         img, d = self.base("DARKCARD")
         self.hero(d)
         self.tiles(d)
-        sbox = d.textbbox((0, 0), self.status, font=font(9))
-        d.text((W - 6 - (sbox[2] - sbox[0]), 3), self.status,
-               font=font(9), fill=CYAN)
-        self.footer(d, "FXZC/JKHL MOVE   OK OPEN   ESC BACK")
+        sbox = d.textbbox((0, 0), self.status, font=font(8))
+        d.text((W - 6 - (sbox[2] - sbox[0]), 4), self.status,
+               font=font(8), fill=CYAN)
+        self.footer(d, "FXZC/JKHL MOVE   1-9/0 OPEN   ESC BACK")
         return img
 
     # -- generic screens --------------------------------------------------
@@ -247,12 +256,12 @@ class Launcher:
         memory = run(["free", "-h"], timeout=4).splitlines()
         memory = memory[1][:38] if len(memory) > 1 else "unavailable"
         lines = [
-            "DARKCARD 1.0.0",
+            f"DARKCARD {ota.current_version()}",
             f"kernel : {run(['uname','-r'], timeout=4)}",
             f"uptime : {run(['uptime','-p'], timeout=4)}",
             f"ip     : {run(['ip','-4','-brief','addr'], timeout=4)[:38]}",
             f"mem    : {memory}",
-            "tools  : 6 original + store",
+            "tools  : 6 + store apps",
             f"fb     : {getattr(self.screen, 'path', '/dev/fb_lcd')}",
             f"kbd    : {getattr(self.keys, 'path', 'unknown')}",
         ]
@@ -260,9 +269,8 @@ class Launcher:
 
     # -- OTA update --------------------------------------------------------
     def show_ota(self) -> None:
-        """Check GitHub for firmware and payload updates, then install them."""
-        self.message(["CHECKING OTA...", "github/sinXne0/darkcard-firmware"],
-                     seconds=1)
+        """Pull firmware and payload updates over Wi-Fi, with no SD card step."""
+        self.message(["CHECKING GITHUB...", "device pull / wifi"], seconds=1)
         try:
             manifest = ota.fetch_manifest()
             current = ota.current_version()
@@ -283,16 +291,20 @@ class Launcher:
         pending = firmware_update or bool(payload_updates)
         while True:
             lines = [
-                f"firmware: {current} -> {available}",
-                notes[:38] if notes else "package update",
-                f"payloads: {len(payload_updates)} update(s)",
-                "OK UPDATE" if pending else "UP TO DATE",
+                "DEVICE PULL OVER WIFI",
+                f"fw {current} -> {available}",
+                notes[:36] if notes else "package update",
+                f"payloads {len(payload_updates)} queued",
+                "OK INSTALL" if pending else "UP TO DATE",
             ]
             self.screen.show(self.draw_lines(
-                "OTA UPDATE", lines, "OK UPDATE   ESC BACK" if pending
-                else "ESC BACK"))
+                "OTA UPDATE", lines, "OK INSTALL   ESC BACK" if pending
+                else "OK RECHECK   ESC BACK"))
             k = self.read_key(0.15)
             if k in ("esc", "bs", "z"):
+                return
+            if not pending and k in ("ok", "c", "l"):
+                self.show_ota()  # recheck without touching the SD card
                 return
             if pending and k in ("ok", "c", "l"):
                 installed = None
@@ -374,6 +386,49 @@ class Launcher:
                     except Exception as exc:
                         self.message(["PAYLOAD ERROR", str(exc)[:38]], seconds=5)
 
+    # -- apps downloaded from the official store ---------------------------
+    def show_apps(self) -> None:
+        """List installed Store apps and launch the selected one directly."""
+        apps = storeapps.discover()
+        sel = 0
+        while True:
+            lines = [f"STORE APPS // {len(apps)} INSTALLED"]
+            if apps:
+                start = max(0, min(sel - 5, len(apps) - 6))
+                end = min(len(apps), start + 6)
+                for i in range(start, end):
+                    marker = ">" if i == sel else " "
+                    lines.append(f"{marker}{i + 1} {apps[i]['name'][:20]:20}")
+                lines.append(f"showing {start + 1}-{end} of {len(apps)}")
+            else:
+                lines.append("none installed")
+                lines.append("use APP STORE tile")
+            self.screen.show(self.draw_lines(
+                "APPS", lines, "FX MOVE  OK LAUNCH  ESC BACK"))
+
+            k = self.read_key(0.15)
+            if k in ("esc", "bs", "z"):
+                return
+            if not apps:
+                continue
+            idx = menu_index(k, len(apps), sel)
+            if idx is not None:
+                sel = idx
+            elif k in ("ok", "c", "l"):
+                app = apps[sel]
+                self.message([f"LAUNCH {app['name'][:28]}", "handing over LCD"],
+                             seconds=1)
+                error = ""
+                self.release()
+                try:
+                    storeapps.run_app(app)
+                except Exception as exc:
+                    error = str(exc)[:38]
+                finally:
+                    self.acquire()
+                if error:
+                    self.message(["APP FAILED", error], seconds=5)
+
     # -- keyboard test -----------------------------------------------------
     def keyboard_test(self) -> None:
         """Live echo of every key, including Sym/Fn/Shift layers."""
@@ -408,7 +463,7 @@ class Launcher:
         for i, item in enumerate(SETTINGS_ITEMS):
             y = BAR + 10 + i * 17
             if i == self.setting_sel:
-                d.rectangle((5, y - 2, W - 5, y + 14), fill=(12, 45, 26))
+                d.rectangle((5, y - 2, W - 5, y + 14), fill=SELECT)
                 d.rectangle((5, y - 2, W - 5, y + 14), outline=GREEN)
             d.text((12, y), item, font=font(10, bold=i == self.setting_sel),
                    fill=GREEN if i == self.setting_sel else WHITE)
@@ -516,7 +571,8 @@ class Launcher:
         for i, (ssid, signal, security) in enumerate(nets):
             y = BAR + 5 + i * 15
             if i == sel:
-                d.rectangle((4, y - 2, W - 4, y + 13), fill=(12, 45, 26))
+                d.rectangle((4, y - 2, W - 4, y + 13), fill=SELECT)
+                d.rectangle((4, y - 2, W - 4, y + 13), outline=GREEN)
             d.text((8, y), ssid[:18], font=font(10, bold=i == sel),
                    fill=GREEN if i == sel else WHITE)
             d.text((190, y), f"{signal:>3}%", font=font(10), fill=CYAN)
@@ -576,15 +632,16 @@ class Launcher:
         return SHORTCUTS.get(key)
 
     def navigate(self, key: str) -> int | None:
-        """Move within the 2-column tile grid (vi keys + arrows)."""
+        """Move within the 3-column tile grid (vi keys + arrows)."""
         count = len(APPS)
         if key in ("up", "k", "i", "f", "pgup"):
-            return (self.selected - 2) % count
+            return (self.selected - TILE_COLS) % count
         if key in ("down", "j", "m", "x", "pgdn"):
-            return (self.selected + 2) % count
-        if key in ("left", "h", "z", "right", "l", "c"):
-            target = (self.selected // 2) * 2 + (1 - self.selected % 2)
-            return target % count
+            return (self.selected + TILE_COLS) % count
+        if key in ("left", "h", "z"):
+            return (self.selected - 1) % count
+        if key in ("right", "l", "c"):
+            return (self.selected + 1) % count
         return None
 
     def launch(self, index: int) -> None:
@@ -594,6 +651,12 @@ class Launcher:
             return
         if key == "payloads":
             self.show_payloads()
+            return
+        if key == "apps":
+            self.show_apps()
+            return
+        if key == "update":
+            self.show_ota()
             return
         self.release()
         try:

@@ -29,12 +29,12 @@ from PIL import Image, ImageDraw, ImageFont
 
 root, out = Path(sys.argv[1]), Path(sys.argv[2])
 tools = {
-    "wifi": ("WIFI", (57, 255, 20)),
-    "bluetooth": ("BT", (70, 220, 210)),
-    "ir": ("IR", (255, 90, 90)),
-    "io": ("I/O", (255, 200, 60)),
-    "field": ("FLD", (190, 140, 255)),
-    "media": ("CAM", (240, 240, 240)),
+    "wifi": ("WIFI", (142, 170, 126)),
+    "bluetooth": ("BT", (104, 143, 137)),
+    "ir": ("IR", (176, 91, 76)),
+    "io": ("I/O", (176, 141, 84)),
+    "field": ("FLD", (135, 117, 151)),
+    "media": ("CAM", (194, 196, 182)),
 }
 try:
     f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 18)
