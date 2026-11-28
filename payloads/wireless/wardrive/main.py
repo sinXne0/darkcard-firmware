@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 DATA = Path("/home/kali/.local/share/darkcard/wardrive")
 FILES = DATA / "files"
@@ -38,12 +38,12 @@ HEADER = [
 # Runtime-only state; nothing here is written at import time.
 LIVE = {
     "iface": "", "prefix": "", "csv": "", "running": False,
-    "adapter_test": "",
+    "adapter_test": "", "pid": 0, "note": "",
 }
 SEEN: dict[str, dict] = {}
 GPS_LAST: dict[str, float] = {
     "lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
-    "mode": 0, "sats": 0, "seen": 0.0,
+    "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1,
 }
 HARDWARE = {"mode": "", "state": "", "driver": ""}
 MENU = [
@@ -55,8 +55,11 @@ MENU = [
 # -- persistence -----------------------------------------------------------
 
 def ensure_dirs() -> None:
-    DATA.mkdir(parents=True, exist_ok=True)
-    FILES.mkdir(parents=True, exist_ok=True)
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        FILES.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
 
 def load_config() -> dict:
@@ -68,9 +71,10 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    ensure_dirs()
-    CONFIG.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    """Persist keys when possible; a read-only data dir must not crash UI."""
     try:
+        ensure_dirs()
+        CONFIG.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         os.chmod(CONFIG, 0o600)
     except OSError:
         pass
@@ -85,8 +89,11 @@ def load_state() -> dict:
 
 
 def save_state() -> None:
-    ensure_dirs()
-    STATE.write_text(json.dumps(LIVE, indent=2) + "\n", encoding="utf-8")
+    try:
+        ensure_dirs()
+        STATE.write_text(json.dumps(LIVE, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 # -- helpers ---------------------------------------------------------------
@@ -104,6 +111,32 @@ def utc_now() -> str:
 def stamp() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y%m%dT%H%M%SZ")
+
+
+def command_ok(command: str) -> bool:
+    """Return True when a shell command exits zero, hiding its output."""
+    return os.system(command + " >/dev/null 2>&1") == 0
+
+
+def command_exists(name: str) -> bool:
+    return command_ok(f"command -v {quote(name)}")
+
+
+def read_pid() -> int:
+    try:
+        return int(PID.read_text().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    # airodump-ng runs via sudo, so a plain kill -0 from the kali user gets
+    # EPERM and would look like a dead scanner. Try sudo first.
+    if command_ok(f"sudo -n kill -0 {pid}"):
+        return True
+    return command_ok(f"kill -0 {pid}")
 
 
 def mac_ok(value: str) -> bool:
@@ -129,13 +162,17 @@ def frequency(channel: str) -> str:
 
 def capabilities(privacy: str, auth: str) -> str:
     bits = []
-    p = privacy.strip()
-    a = auth.strip()
-    if "WPA2" in a or "WPA2" in p:
+    p = privacy.strip().lower()
+    a = auth.strip().lower()
+    if "wpa2" in a or "wpa2" in p:
         bits.append("WPA2-CCMP")
-    elif "WPA" in a or "WPA" in p:
+    elif "wpa" in a or "wpa" in p:
         bits.append("WPA-TKIP")
-    if "WPS" in p or "WPS" in a:
+    elif "wep" in a or "wep" in p:
+        bits.append("WEP")
+    else:
+        bits.append("OPN")
+    if "wps" in p or "wps" in a:
         bits.append("WPS")
     bits.append("ESS")
     return "[" + "][".join(bits) + "]"
@@ -161,21 +198,19 @@ def default_adapter() -> str:
     return names[0]
 
 
-def set_monitor(iface: str, enabled: bool) -> None:
+def set_monitor(iface: str, enabled: bool) -> bool:
+    """Force a known interface mode and verify it before returning."""
     name = quote(iface)
-    if enabled:
-        command = (
-            f"sudo -n ip link set {name} down; "
-            f"sudo -n iw dev {name} set monitor none; "
-            f"sudo -n ip link set {name} up"
-        )
-    else:
-        command = (
-            f"sudo -n ip link set {name} down; "
-            f"sudo -n iw dev {name} set type managed; "
-            f"sudo -n ip link set {name} up"
-        )
-    os.system(command)
+    change = (f"sudo -n iw dev {name} set monitor none" if enabled else
+              f"sudo -n iw dev {name} set type managed")
+    ok = command_ok(
+        f"sudo -n ip link set {name} down && {change} && "
+        f"sudo -n ip link set {name} up"
+    )
+    if not ok:
+        return False
+    wanted = "monitor" if enabled else "managed"
+    return adapter_info(iface).get("mode", "") == wanted
 
 
 def adapter_info(iface: str) -> dict:
@@ -223,19 +258,21 @@ def adapter_probe(iface: str) -> str:
         LIVE["adapter_test"] = "MISSING"
         save_state()
         return f"NO IFACE {iface}"
+    if not command_exists("airodump-ng"):
+        LIVE["adapter_test"] = "NO TOOL"
+        save_state()
+        return "NO AIRODUMP"
     info = adapter_info(iface)
     changed = info.get("mode") != "monitor"
-    if changed:
-        set_monitor(iface, True)
-        info = adapter_info(iface)
-        if info.get("mode") != "monitor":
-            LIVE["adapter_test"] = "MON FAIL"
-            save_state()
-            return f"MONITOR FAIL {iface}"
+    if changed and not set_monitor(iface, True):
+        LIVE["adapter_test"] = "MON FAIL"
+        save_state()
+        return f"MONITOR FAIL {iface}"
+    info = adapter_info(iface)
     HARDWARE.update(info)
     ensure_dirs()
     prefix = str(DATA / f"probe-{stamp()}")
-    os.system(
+    command_ok(
         f"timeout 8 sudo -n airodump-ng --write {quote(prefix)} "
         f"--output-format csv --band abg {quote(iface)} "
         f"> {quote(LOG)} 2>&1"
@@ -266,12 +303,14 @@ def refresh_hardware() -> dict | None:
 
 def poll_gps() -> dict | None:
     """Read gpsd reports so the indicator works even before a position fix."""
-    output = os.popen(
-        "timeout 3 gpspipe -w -n 4 2>/dev/null").read()
+    output = os.popen("timeout 3 gpspipe -w -n 4 2>&1").read()
     fix = None
     saw_report = False
+    saw_error = False
     for line in output.splitlines():
         if not line.startswith("{"):
+            if "gpsd" in line.lower() or "refused" in line.lower():
+                saw_error = True
             continue
         try:
             report = json.loads(line)
@@ -291,15 +330,25 @@ def poll_gps() -> dict | None:
         GPS_LAST["mode"] = mode
         lat, lon = report.get("lat"), report.get("lon")
         if mode >= 2 and lat is not None and lon is not None:
-            epx = report.get("epx") or 0.0
-            epy = report.get("epy") or 0.0
+            try:
+                lat, lon = float(lat), float(lon)
+            except (TypeError, ValueError):
+                continue
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            try:
+                epx = float(report.get("epx") or 0.0)
+                epy = float(report.get("epy") or 0.0)
+                alt = float(report.get("alt") or 0.0)
+            except (TypeError, ValueError):
+                epx, epy, alt = 0.0, 0.0, 0.0
             fix = {
-                "lat": float(lat),
-                "lon": float(lon),
-                "alt": float(report.get("alt") or 0.0),
-                "acc": float(max(epx, epy)),
+                "lat": lat, "lon": lon,
+                "alt": alt if -1000 <= alt <= 20000 else 0.0,
+                "acc": max(epx, epy) if 0 <= max(epx, epy) <= 1000 else 0.0,
             }
     now = time.monotonic()
+    GPS_LAST["daemon"] = 0.0 if saw_error else 1.0
     if fix:
         GPS_LAST.update(fix)
         GPS_LAST["seen"] = now
@@ -316,7 +365,7 @@ def gps_fresh() -> bool:
 def gps_indicator() -> str:
     """Short status tag for the always-visible wardrive footer."""
     if not gps_fresh():
-        return "GPS:--"
+        return "GPS:OFF" if not GPS_LAST.get("daemon", 1) else "GPS:--"
     mode = int(GPS_LAST.get("mode") or 0)
     sats = int(GPS_LAST.get("sats") or 0)
     if mode >= 2:
@@ -340,33 +389,37 @@ def capture_rows(prefix: str | None = None) -> list[dict]:
     prefix = prefix if prefix is not None else LIVE.get("prefix", "")
     if not prefix:
         return []
-    path = Path(prefix + "-01.csv")
-    if not path.exists():
-        return []
-    rows = []
-    with path.open("r", encoding="utf-8", errors="replace",
-                   newline="") as handle:
-        reader = csv.reader(handle)
-        for row in reader:
-            if not row:
+    base = Path(prefix)
+    rows: list[dict] = []
+    # airodump rotates to -02.csv, -03.csv ... when a capture restarts.
+    for path in sorted(base.parent.glob(base.name + "-*.csv")):
+        try:
+            if path.stat().st_size > 8_000_000:
                 continue
-            if row[0].strip().lower() == "bssid":
-                continue
-            if row[0].strip().lower().startswith("station mac"):
-                break
-            if len(row) < 14:
-                continue
-            bssid = row[0].strip().lower()
-            if not mac_ok(bssid):
-                continue
-            rows.append({
-                "bssid": bssid,
-                "ssid": row[13].strip(),
-                "privacy": row[5].strip(),
-                "auth": row[7].strip(),
-                "channel": row[3].strip(),
-                "power": row[8].strip(),
-            })
+            with path.open("r", encoding="utf-8", errors="replace",
+                           newline="") as handle:
+                for row in csv.reader(handle):
+                    if len(rows) >= 20000:
+                        return rows
+                    if not row:
+                        continue
+                    first = row[0].strip().lower()
+                    if first == "bssid":
+                        continue
+                    if first.startswith("station mac"):
+                        break
+                    if len(row) < 14 or not mac_ok(first):
+                        continue
+                    rows.append({
+                        "bssid": first,
+                        "ssid": row[13].strip(),
+                        "privacy": row[5].strip(),
+                        "auth": row[7].strip(),
+                        "channel": row[3].strip(),
+                        "power": row[8].strip(),
+                    })
+        except OSError:
+            continue
     return rows
 
 
@@ -400,9 +453,14 @@ def collect(fix: dict | None) -> int:
 
 
 def write_wigle() -> Path:
+    """Rewrite one stable CSV per scan, atomically, instead of making copies."""
     ensure_dirs()
-    path = FILES / f"wd-{stamp()}.csv"
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    path = Path(LIVE.get("csv") or "")
+    if path.parent != FILES or not path.name.startswith("wd-"):
+        path = FILES / f"wd-{stamp()}.csv"
+        LIVE["csv"] = str(path)
+    tmp = Path(str(path) + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow([
             "WigleWifi-1.6", "appRelease=" + VERSION, "model=CardputerZero",
@@ -417,50 +475,89 @@ def write_wigle() -> Path:
                 item["lat"], item["lon"], item["alt"], item["acc"],
                 "", "", "WIFI",
             ])
-    LIVE["csv"] = str(path)
+    os.replace(tmp, path)
     return path
 
 
 def start_scan(iface: str) -> str:
     ensure_dirs()
+    if iface not in interfaces():
+        LIVE["adapter_test"] = "MISSING"
+        save_state()
+        return f"NO IFACE {iface}"
+    if not command_exists("airodump-ng"):
+        LIVE["adapter_test"] = "NO TOOL"
+        save_state()
+        return "NO AIRODUMP"
+    if not set_monitor(iface, True):
+        LIVE["adapter_test"] = "MON FAIL"
+        save_state()
+        return f"MONITOR FAIL {iface}"
     prefix = str(DATA / f"capture-{stamp()}")
-    LIVE["iface"] = iface
-    LIVE["prefix"] = prefix
-    LIVE["csv"] = ""
-    LIVE["running"] = True
+    LIVE.update({
+        "iface": iface, "prefix": prefix,
+        "csv": str(FILES / f"wd-{stamp()}.csv"),
+        "running": True, "pid": 0, "note": "", "adapter_test": "",
+    })
     SEEN.clear()
-    LIVE["adapter_test"] = "OK"
     save_state()
-    set_monitor(iface, True)
     command = (
         f"sudo -n airodump-ng --write {quote(prefix)} --output-format csv "
         f"--band abg {quote(iface)} > {quote(LOG)} 2>&1 "
         f"& echo $! > {quote(PID)}"
     )
     os.system(command)
+    time.sleep(1.0)
+    pid = read_pid()
+    if not alive(pid):
+        set_monitor(iface, False)
+        LIVE.update({"running": False, "pid": 0, "note": "SCAN FAILED"})
+        save_state()
+        return f"SCAN FAILED {iface}"
+    LIVE["pid"] = pid
+    save_state()
     return "SCANNING " + iface
 
 
 def stop_scan() -> str:
     prefix = LIVE.get("prefix", "")
-    if prefix:
-        os.system("sudo -n pkill -f " + quote("airodump-ng.*" + prefix)
-                  + " >/dev/null 2>&1 || true")
+    pid = read_pid() or int(LIVE.get("pid") or 0)
+    if pid and alive(pid):
+        command_ok(f"sudo -n kill {pid}")
+        for _ in range(20):
+            if not alive(pid):
+                break
+            time.sleep(0.1)
+    if alive(pid) or (not pid and prefix):
+        command_ok("sudo -n pkill -f " + quote("airodump-ng.*" + prefix))
     try:
         PID.unlink()
     except OSError:
         pass
+    restored = True
     if LIVE.get("iface"):
-        set_monitor(LIVE["iface"], False)
+        restored = set_monitor(LIVE["iface"], False)
     LIVE["running"] = False
-    save_state()
+    LIVE["pid"] = 0
+    if not restored:
+        LIVE["note"] = "MODE CHECK"
     if SEEN:
         write_wigle()
-    return "SCAN STOPPED"
+    save_state()
+    return "SCAN STOPPED" if restored else "SCAN STOPPED/MODE?"
 
 
 def scan_tick(fix: dict | None = None) -> None:
     if not LIVE.get("running"):
+        return
+    pid = int(LIVE.get("pid") or 0)
+    if pid and not alive(pid):
+        if LIVE.get("iface"):
+            set_monitor(LIVE["iface"], False)
+        LIVE.update({"running": False, "pid": 0, "note": "SCAN ENDED"})
+        if SEEN:
+            write_wigle()
+        save_state()
         return
     count = collect(fix)
     if SEEN and (count != scan_tick.last_count or
@@ -500,54 +597,95 @@ def normalise_wigle(value: str) -> str:
 
 def upload_one(path: Path, target: str, cfg: dict) -> str:
     boundary = "DarkCardWardrive" + stamp()
-    body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="{path.name}"\r\n'
-        "Content-Type: text/csv\r\n\r\n"
-    ).encode("utf-8") + path.read_bytes() + (
-        f"\r\n--{boundary}--\r\n").encode("utf-8")
+    try:
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{path.name}"\r\n'
+            "Content-Type: text/csv\r\n\r\n"
+        ).encode("utf-8") + path.read_bytes() + (
+            f"\r\n--{boundary}--\r\n").encode("utf-8")
+    except OSError as exc:
+        return f"FAIL READ {type(exc).__name__}"
     headers = {
-        "User-Agent": "DarkCard-Wardrive/1.0",
+        "User-Agent": "DarkCard-Wardrive/1.2",
         "Content-Type": f"multipart/form-data; boundary={boundary}",
     }
     url = WIGLE_URL if target == "wigle" else WDG_URL
     if target == "wigle":
-        headers["Authorization"] = normalise_wigle(
-            cfg.get("wigle_token", ""))
+        token = cfg.get("wigle_token") or cfg.get("wigle") or ""
+        if not token:
+            return "FAIL NO KEY"
+        headers["Authorization"] = normalise_wigle(str(token))
     else:
-        headers["X-API-Key"] = cfg.get("wdgwars_key", "")
+        key = (cfg.get("wdgwars_key") or cfg.get("wdg_key") or
+               cfg.get("wdg") or "")
+        if not key:
+            return "FAIL NO KEY"
+        headers["X-API-Key"] = str(key)
     request = urllib.request.Request(url, data=body, headers=headers,
                                      method="POST")
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
+            status = getattr(response, "status", 200)
             text = response.read(8192).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return f"FAIL HTTP {exc.code}"
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return f"FAIL {type(exc).__name__}"
+    low = text.lower().replace(" ", "")
     wanted = '"success":true' if target == "wigle" else '"ok":true'
-    if wanted.replace(" ", "").lower() not in text.replace(" ", "").lower():
-        return "FAIL " + text[:28]
+    rejected = '"success":false' if target == "wigle" else '"ok":false'
+    if rejected in low:
+        return "FAIL REJECTED"
+    if wanted not in low and not (200 <= status <= 299):
+        return f"FAIL HTTP {status}"
     marker = ".wigle.uploaded" if target == "wigle" else ".wdg.uploaded"
-    Path(str(path) + marker).write_text("ok\n", encoding="utf-8")
+    try:
+        Path(str(path) + marker).write_text("ok\n", encoding="utf-8")
+    except OSError:
+        return "FAIL MARKER"
     return "OK"
 
 
-def upload(target: str, all_files: bool = False) -> str:
+def upload(target: str, all_files: bool = False, progress=None) -> str:
     cfg = load_config()
-    if target in ("wigle", "both") and not cfg.get("wigle_token"):
+
+    def has_key(name: str) -> bool:
+        if name == "wigle":
+            return bool(cfg.get("wigle_token") or cfg.get("wigle"))
+        return bool(cfg.get("wdgwars_key") or cfg.get("wdg_key") or
+                    cfg.get("wdg"))
+
+    if target in ("wigle", "both") and not has_key("wigle"):
         return "NO WIGLE TOKEN"
-    if target in ("wdg", "both") and not cfg.get("wdgwars_key"):
+    if target in ("wdg", "both") and not has_key("wdg"):
         return "NO WDG API KEY"
     targets = ["wigle", "wdg"] if target == "both" else [target]
     results = []
     for name in targets:
-        choices = pending_files(name) if all_files else pending_files(name)[-1:]
+        choices = pending_files(name)
+        if not all_files:
+            choices = choices[-1:]
         if not choices:
             results.append(name.upper() + ":NONE")
             continue
-        last = ""
-        for path in choices:
-            last = upload_one(path, name, cfg)
-        results.append(name.upper() + ":" + last)
+        ok = 0
+        errors = []
+        for index, path in enumerate(choices, 1):
+            if callable(progress):
+                progress(f"{name.upper()} {index}/{len(choices)} "
+                         f"{path.name[:14]}")
+            result = upload_one(path, name, cfg)
+            if result == "OK":
+                ok += 1
+            else:
+                errors.append(result)
+        if ok == len(choices):
+            results.append(f"{name.upper()}:{ok}/{len(choices)} OK")
+        elif ok:
+            results.append(f"{name.upper()}:{ok}/{len(choices)} {errors[0]}")
+        else:
+            results.append(f"{name.upper()}:FAIL {errors[0]}")
     return "  ".join(results)
 
 
@@ -656,7 +794,9 @@ def gps_status(api) -> None:
             f"alt {GPS_LAST['alt']:.1f}m  acc {GPS_LAST['acc']:.1f}m",
         ]
     else:
-        lines += ["GNSS cap: /dev/ttyS0", "Serial data = RX, fix = 2D/3D"]
+        hint = ("gpsd unreachable" if not GPS_LAST.get("daemon", 1)
+                else "GNSS cap: /dev/ttyS0")
+        lines += [hint, "Serial data = RX, fix = 2D/3D"]
     api.message(lines, seconds=5)
 
 
@@ -682,6 +822,9 @@ def menu_lines(selected: int) -> list[str]:
 def status_footer() -> str:
     iface = LIVE.get("iface") or default_adapter()
     files = len(csv_files()) if FILES.exists() else 0
+    if LIVE.get("note"):
+        return (f"{gps_indicator():10} {iface[:9]:9} "
+                f"{LIVE['note'][:12]:12} F{files}")
     return (f"{gps_indicator():10} {iface[:9]:9} {adapter_tag():8} "
             f"F{files} AP{len(SEEN)}")
 
@@ -689,6 +832,15 @@ def status_footer() -> str:
 def run(api) -> None:
     stored = load_state()
     LIVE["iface"] = stored.get("iface") or default_adapter()
+    # airodump never survives a payload exit or reboot, so never inherit it.
+    LIVE["running"] = False
+    LIVE["pid"] = 0
+    LIVE["note"] = ""
+    save_state()
+
+    def show_upload(text: str) -> None:
+        api.message([text[:38]], seconds=1)
+
     selected = 0
     last_poll = 0.0
     while True:
@@ -696,7 +848,10 @@ def run(api) -> None:
         if now - last_poll > 3:
             fix = refresh_hardware()
             if LIVE.get("running"):
+                previous_note = LIVE.get("note", "")
                 scan_tick(fix)
+                if LIVE.get("note") and LIVE["note"] != previous_note:
+                    api.message([LIVE["note"]], seconds=3)
             last_poll = now
         api.screen(TITLE, menu_lines(selected), status_footer())
         key = api.read_key(0.15)
@@ -727,12 +882,13 @@ def run(api) -> None:
         elif selected == 3:
             gps_status(api)
         elif selected == 4:
-            api.message([upload("wigle")], seconds=4)
+            api.message([upload("wigle", progress=show_upload)], seconds=4)
         elif selected == 5:
-            api.message([upload("wdg")], seconds=4)
+            api.message([upload("wdg", progress=show_upload)], seconds=4)
         elif selected == 6:
             if LIVE.get("running"):
                 api.message([stop_scan()], seconds=2)
-            api.message([upload("both", all_files=True)], seconds=6)
+            api.message([upload("both", all_files=True,
+                                progress=show_upload)], seconds=6)
         elif selected == 7:
             api_keys(api)
