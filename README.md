@@ -43,14 +43,15 @@ partitions and asks for typed confirmation. It erases the card.
 ### 4. First boot
 
 - The home screen is a dark Pager-style dashboard with **Events**, **Payloads**,
-  **Recon**, **Wired**, **Settings** and **Terminal** panels.
+  **Recon**, **Wired**, **Settings**, **Terminal**, **Apps** and **Store** panels.
 - Navigate panels with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
   `OK` opens the focused panel, `Esc` goes back; letter shortcuts still jump
   straight to an app.
 - Every original tool stays reachable: Recon holds Wi-Fi, Bluetooth, IR, GPIO,
-  field utilities and cam/mic; Settings holds Update, App Store and Apps.
+  field utilities and cam/mic; Settings holds Update.
+- **Apps** is the main-menu section for apps downloaded from the Store;
+  **Store** opens the official cardputer.cc App Store. Shortcuts are `A` and `S`.
 - **Terminal** is a first-class panel and shortcut `T`.
-- **App Store** downloads new apps; **Apps** launches the ones already installed.
 - Store password, if prompted: `6454`.
 - Opening **APP STORE** refreshes apt package indexes when they are missing or
   older than 12 hours. Keep Wi‑Fi connected for the first download; this is what

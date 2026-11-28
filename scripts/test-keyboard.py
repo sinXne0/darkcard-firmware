@@ -128,7 +128,7 @@ check("sym one-shot ends", ui.read_char(), "q")
 
 # Original Cardputer Zero F/X/Z/C direction keys drive the dashboard focus.
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 4)
+check("F is up", ui.navigate("f"), 6)
 check("X is down", ui.navigate("x"), 2)
 check("Z is left", ui.navigate("z"), 1)
 check("C is right", ui.navigate("c"), 1)
@@ -144,8 +144,8 @@ check("one-app panel opens app", launched, [13])
 ui.selected = 4
 ui.open_panel()
 check("settings panel opens menu", ui.mode, "panel")
-check("settings panel items", ui.panel_entries(), [11, 10, 7, 8])
-check("panel F moves item", ui.navigate("f"), 3)
+check("settings panel items", ui.panel_entries(), [11, 10])
+check("panel F moves item", ui.navigate("f"), 1)
 ui.panel_item = 1
 ui.open_item()
 check("panel OK launches item", launched[-1], 10)
@@ -231,10 +231,18 @@ check("ethernet tile uses app",
 
 # Pager-style homescreen: a small set of dashboard panels that reach every
 # original app. Navigation stays on F/X/Z/C with OK open and Esc back.
-check("dashboard panels", len(launcher.DASHBOARD), 6)
+check("dashboard panels", len(launcher.DASHBOARD), 8)
 reachable = {launcher.APP_INDEX[k] for panel in launcher.DASHBOARD
              for k in panel[5]}
 check("dashboard reaches every app", reachable, set(range(len(launcher.APPS))))
+check("apps main panel",
+      [panel[3] for panel in launcher.DASHBOARD].count("apps"), 1)
+check("apps panel launches installed apps",
+      launcher.DASHBOARD[6][5], ("apps",))
+check("store main panel",
+      [panel[3] for panel in launcher.DASHBOARD].count("store"), 1)
+check("apps panel shortcut", launcher.SHORTCUTS.get("a"), 8)
+check("store panel shortcut", launcher.SHORTCUTS.get("s"), 7)
 check("dashboard opens with OK", "self.open_panel()" in launcher_source, True)
 check("dashboard backs out with ESC",
       re.search(r"k in \(\"esc\", \"bs\"\):\s+self\.mode = \"home\"",

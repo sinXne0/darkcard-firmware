@@ -90,8 +90,10 @@ DASHBOARD = [
      ("wifi", "bluetooth", "ir", "io", "field", "media")),
     ("WIRED", "ET", AMBER, "wired", "E ETH", ("ethernet",)),
     ("SETTINGS", "GE", SOFT, "settings", "G SET  U UPD",
-     ("settings", "update", "store", "apps")),
+     ("settings", "update")),
     ("TERMINAL", ">_", GREEN, "terminal", "T SHELL", ("terminal",)),
+    ("APPS", "AP", AMBER, "apps", "A INSTALLED", ("apps",)),
+    ("STORE", "ST", GREEN, "store", "S DOWNLOAD", ("store",)),
 ]
 PANEL_COLS = 2
 PANEL_ROWS = (len(DASHBOARD) + PANEL_COLS - 1) // PANEL_COLS
@@ -350,14 +352,16 @@ class Launcher:
             "wired": "LINK/NMAP/CAPTURE",
             "settings": "WIFI/WEB/OTA",
             "terminal": "REAL KALI PTY",
+            "apps": "INSTALLED STORE APPS",
+            "store": "OFFICIAL APP STORE",
         }.get(key, "OPEN TOOL")
 
     def dashboard(self, d: ImageDraw.ImageDraw) -> None:
         # Pager-style category panels. Each one is a doorway into the original
         # DarkCard apps; the highlight follows D-pad focus, not a tile index.
         x0, y0 = 102, BAR + 3
-        pw, ph, gap = 105, 43, 3
-        for i, (label, glyph, color, key, hint, apps) in enumerate(DASHBOARD):
+        pw, ph, gap = 105, 31, 3
+        for i, (label, glyph, color, key, hint, _apps) in enumerate(DASHBOARD):
             col, row = i % PANEL_COLS, i // PANEL_COLS
             x = x0 + col * (pw + gap)
             y = y0 + row * (ph + gap)
@@ -365,16 +369,16 @@ class Launcher:
             d.rectangle((x, y, x + pw, y + ph), fill=SELECT if active else PANEL2,
                         outline=GREEN if active else DIM, width=2 if active else 1)
             d.rectangle((x, y, x + 2, y + ph), fill=color if active else DIM)
-            d.text((x + 6, y + 2), glyph, font=font(10, bold=True), fill=color)
-            d.text((x + 24, y + 3), label, font=font(9, bold=active),
+            d.text((x + 6, y + 2), glyph, font=font(9, bold=True), fill=color)
+            d.text((x + 22, y + 2), label, font=font(8, bold=active),
                    fill=GREEN if active else WHITE)
-            d.text((x + 6, y + 15), self.panel_summary(key)[:25], font=font(7),
+            if active:
+                d.text((x + pw - 18, y + 2), "OK", font=font(7, bold=True),
+                       fill=GREEN)
+            d.text((x + 6, y + 13), self.panel_summary(key)[:24], font=font(7),
                    fill=WHITE if active else SOFT)
-            d.text((x + 6, y + 25), hint[:25], font=font(7),
+            d.text((x + 6, y + 22), hint[:24], font=font(7),
                    fill=CYAN if active else SOFT)
-            state = "OK OPEN" if active else f"{len(apps)} TOOLS"
-            d.text((x + 6, y + 34), state, font=font(7),
-                   fill=GREEN if active else DIM)
 
     def draw_home(self) -> Image.Image:
         img, d = self.base("DARKCARD")
@@ -385,7 +389,7 @@ class Launcher:
                font=font(8), fill=CYAN)
         online = self.status not in ("initialising", "") and "no ip" not in self.status
         link = "LINK UP" if online else "LINK DOWN"
-        self.footer(d, f"{link}  FXZC MOVE  OK OPEN  ESC BACK  T TERM  U UPD  G SET")
+        self.footer(d, f"{link}  FXZC MOVE  OK OPEN  ESC BACK  T TERM  A APPS  S STORE")
         return img
 
     def draw_panel_menu(self) -> Image.Image:
