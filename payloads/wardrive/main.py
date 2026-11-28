@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 DATA = Path("/home/kali/.local/share/darkcard/wardrive")
 FILES = DATA / "files"
@@ -36,12 +36,19 @@ HEADER = [
 ]
 
 # Runtime-only state; nothing here is written at import time.
-LIVE = {"iface": "", "prefix": "", "csv": "", "running": False}
+LIVE = {
+    "iface": "", "prefix": "", "csv": "", "running": False,
+    "adapter_test": "",
+}
 SEEN: dict[str, dict] = {}
-GPS_LAST: dict[str, float] = {"lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0}
+GPS_LAST: dict[str, float] = {
+    "lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
+    "mode": 0, "sats": 0, "seen": 0.0,
+}
+HARDWARE = {"mode": "", "state": "", "driver": ""}
 MENU = [
-    "START/STOP SCAN", "SELECT ADAPTER", "GPS STATUS", "WIGLE UPLOAD",
-    "WDG UPLOAD", "UPLOAD BOTH", "API KEYS",
+    "START/STOP SCAN", "SELECT ADAPTER", "TEST ADAPTER", "GPS STATUS",
+    "WIGLE UPLOAD", "WDG UPLOAD", "UPLOAD BOTH", "API KEYS",
 ]
 
 
@@ -84,8 +91,9 @@ def save_state() -> None:
 
 # -- helpers ---------------------------------------------------------------
 
-def quote(value: str) -> str:
-    return "'" + value.replace("'", "'\\''") + "'"
+def quote(value: str | Path) -> str:
+    text = str(value)
+    return "'" + text.replace("'", "'\\''") + "'"
 
 
 def utc_now() -> str:
@@ -170,13 +178,98 @@ def set_monitor(iface: str, enabled: bool) -> None:
     os.system(command)
 
 
+def adapter_info(iface: str) -> dict:
+    """Read the kernel's view of one Wi-Fi adapter without touching it."""
+    info = {"mode": "", "state": "", "driver": ""}
+    output = os.popen(f"iw dev {quote(iface)} info 2>/dev/null").read()
+    for line in output.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[0] == "type":
+            info["mode"] = parts[1]
+    link = os.popen(
+        f"ip -br link show dev {quote(iface)} 2>/dev/null").read().split()
+    if len(link) > 1:
+        info["state"] = link[1]
+    driver_path = Path(f"/sys/class/net/{iface}/device/driver")
+    try:
+        if driver_path.exists():
+            info["driver"] = driver_path.resolve().name
+    except OSError:
+        pass
+    return info
+
+
+def adapter_label(driver: str) -> str:
+    lowered = driver.lower()
+    if "88" in lowered or "rtl" in lowered or "alfa" in lowered:
+        return "ALFA"
+    return "WIFI"
+
+
+def adapter_tag() -> str:
+    """Always-visible adapter indicator in the wardrive footer."""
+    result = str(LIVE.get("adapter_test", ""))
+    if result.startswith("OK") or " OK " in result:
+        return "ALFA:OK" if "ALFA" in result else "WIFI:OK"
+    mode = str(HARDWARE.get("mode") or "").upper()
+    return f"IF:{mode[:4]}" if mode else "IF:?"
+
+
+def adapter_probe(iface: str) -> str:
+    """Briefly capture beacons to prove monitor mode and the radio work."""
+    if LIVE.get("running"):
+        return "STOP SCAN FIRST"
+    if iface not in interfaces():
+        LIVE["adapter_test"] = "MISSING"
+        save_state()
+        return f"NO IFACE {iface}"
+    info = adapter_info(iface)
+    changed = info.get("mode") != "monitor"
+    if changed:
+        set_monitor(iface, True)
+        info = adapter_info(iface)
+        if info.get("mode") != "monitor":
+            LIVE["adapter_test"] = "MON FAIL"
+            save_state()
+            return f"MONITOR FAIL {iface}"
+    HARDWARE.update(info)
+    ensure_dirs()
+    prefix = str(DATA / f"probe-{stamp()}")
+    os.system(
+        f"timeout 8 sudo -n airodump-ng --write {quote(prefix)} "
+        f"--output-format csv --band abg {quote(iface)} "
+        f"> {quote(LOG)} 2>&1"
+    )
+    count = len(capture_rows(prefix))
+    if changed:
+        set_monitor(iface, False)
+        HARDWARE.update(adapter_info(iface))
+    label = adapter_label(str(info.get("driver", "")))
+    if count:
+        result = f"{label} OK {iface} {count} AP"
+        LIVE["adapter_test"] = result
+    else:
+        result = f"NO BEACONS {iface}"
+        LIVE["adapter_test"] = "NO DATA"
+    save_state()
+    return result
+
+
+def refresh_hardware() -> dict | None:
+    """Sample GPS and adapter state once per menu refresh."""
+    fix = poll_gps()
+    HARDWARE.update(adapter_info(LIVE.get("iface") or default_adapter()))
+    return fix
+
+
 # -- GPS -------------------------------------------------------------------
 
 def poll_gps() -> dict | None:
-    """Read a few JSON reports from gpsd without holding the serial port."""
+    """Read gpsd reports so the indicator works even before a position fix."""
     output = os.popen(
-        "timeout 6 gpspipe -w -n 3 2>/dev/null").read()
+        "timeout 3 gpspipe -w -n 4 2>/dev/null").read()
     fix = None
+    saw_report = False
     for line in output.splitlines():
         if not line.startswith("{"):
             continue
@@ -184,38 +277,67 @@ def poll_gps() -> dict | None:
             report = json.loads(line)
         except ValueError:
             continue
-        if report.get("class") != "TPV":
+        kind = report.get("class")
+        if kind == "SKY":
+            used = sum(1 for sat in report.get("satellites", [])
+                       if sat.get("used"))
+            if used:
+                GPS_LAST["sats"] = used
+                saw_report = True
+        if kind != "TPV":
             continue
-        mode = report.get("mode", 0)
+        saw_report = True
+        mode = int(report.get("mode") or 0)
+        GPS_LAST["mode"] = mode
         lat, lon = report.get("lat"), report.get("lon")
-        if mode is None or mode < 2 or lat is None or lon is None:
-            continue
-        epx = report.get("epx") or 0.0
-        epy = report.get("epy") or 0.0
-        fix = {
-            "lat": float(lat),
-            "lon": float(lon),
-            "alt": float(report.get("alt") or 0.0),
-            "acc": float(max(epx, epy)),
-        }
+        if mode >= 2 and lat is not None and lon is not None:
+            epx = report.get("epx") or 0.0
+            epy = report.get("epy") or 0.0
+            fix = {
+                "lat": float(lat),
+                "lon": float(lon),
+                "alt": float(report.get("alt") or 0.0),
+                "acc": float(max(epx, epy)),
+            }
+    now = time.monotonic()
     if fix:
         GPS_LAST.update(fix)
+        GPS_LAST["seen"] = now
         return fix
-    if GPS_LAST["lat"] or GPS_LAST["lon"]:
-        return dict(GPS_LAST)
+    if saw_report:
+        GPS_LAST["seen"] = now
     return None
 
 
+def gps_fresh() -> bool:
+    return time.monotonic() - float(GPS_LAST.get("seen", 0.0)) <= 20
+
+
+def gps_indicator() -> str:
+    """Short status tag for the always-visible wardrive footer."""
+    if not gps_fresh():
+        return "GPS:--"
+    mode = int(GPS_LAST.get("mode") or 0)
+    sats = int(GPS_LAST.get("sats") or 0)
+    if mode >= 2:
+        return f"GPS:{mode}D/{sats}"
+    if sats:
+        return f"GPS:SAT{sats}"
+    if mode == 1:
+        return "GPS:RX"
+    return "GPS:--"
+
+
 def gps_label() -> str:
-    if GPS_LAST["lat"] or GPS_LAST["lon"]:
+    if gps_fresh() and int(GPS_LAST.get("mode") or 0) >= 2:
         return f"{GPS_LAST['lat']:.4f},{GPS_LAST['lon']:.4f}"
     return "NO FIX"
 
 
 # -- capture ---------------------------------------------------------------
 
-def capture_rows() -> list[dict]:
-    prefix = LIVE.get("prefix", "")
+def capture_rows(prefix: str | None = None) -> list[dict]:
+    prefix = prefix if prefix is not None else LIVE.get("prefix", "")
     if not prefix:
         return []
     path = Path(prefix + "-01.csv")
@@ -307,6 +429,7 @@ def start_scan(iface: str) -> str:
     LIVE["csv"] = ""
     LIVE["running"] = True
     SEEN.clear()
+    LIVE["adapter_test"] = "OK"
     save_state()
     set_monitor(iface, True)
     command = (
@@ -336,10 +459,10 @@ def stop_scan() -> str:
     return "SCAN STOPPED"
 
 
-def scan_tick() -> None:
+def scan_tick(fix: dict | None = None) -> None:
     if not LIVE.get("running"):
         return
-    count = collect(poll_gps())
+    count = collect(fix)
     if SEEN and (count != scan_tick.last_count or
                  time.monotonic() - scan_tick.last_write > 15):
         write_wigle()
@@ -436,10 +559,14 @@ def choose_adapter(api) -> str:
     while True:
         lines = ["ADAPTERS  (USB ALFA FIRST)"]
         for index, name in enumerate(names[:6]):
+            info = adapter_info(name)
+            detail = info.get("mode") or info.get("driver") or "?"
+            if info.get("driver"):
+                detail = adapter_label(info["driver"]) + ":" + detail
             lines.append(("> " if index == selected else "  ") +
-                         f"{index + 1} {name}")
+                         f"{index + 1} {name[:8]:8} {detail[:12]}")
         lines.append("OK SELECT  ESC BACK")
-        api.screen("WARDRIVE ADAPTER", lines[:7], "OK SELECT")
+        api.screen("WARDRIVE ADAPTER", lines[:7], "OK SELECT  3 TEST")
         key = api.read_key(0.15)
         if key in ("esc", "bs"):
             return LIVE.get("iface") or default_adapter()
@@ -517,20 +644,31 @@ def api_keys(api) -> None:
 
 
 def gps_status(api) -> None:
-    fix = poll_gps()
-    if fix:
-        api.message([
-            "GPS 3D FIX",
-            f"lat {fix['lat']:.6f}",
-            f"lon {fix['lon']:.6f}",
-            f"alt {fix['alt']:.1f}m  acc {fix['acc']:.1f}m",
-        ], seconds=4)
+    poll_gps()
+    indicator = gps_indicator()
+    mode = int(GPS_LAST.get("mode") or 0)
+    sats = int(GPS_LAST.get("sats") or 0)
+    lines = [f"GPS {indicator}", f"MODE {mode}  SATS {sats}"]
+    if gps_fresh() and mode >= 2:
+        lines += [
+            f"lat {GPS_LAST['lat']:.6f}",
+            f"lon {GPS_LAST['lon']:.6f}",
+            f"alt {GPS_LAST['alt']:.1f}m  acc {GPS_LAST['acc']:.1f}m",
+        ]
     else:
-        api.message([
-            "GPS NO FIX",
-            "GNSS cap: /dev/ttyS0",
-            "Wait for lock outside",
-        ], seconds=4)
+        lines += ["GNSS cap: /dev/ttyS0", "Serial data = RX, fix = 2D/3D"]
+    api.message(lines, seconds=5)
+
+
+def test_adapter(api) -> None:
+    iface = LIVE.get("iface") or default_adapter()
+    api.message([
+        "TESTING ADAPTER",
+        f"{iface} monitor + 8s scan",
+        "DO NOT POWER OFF",
+    ], seconds=1)
+    result = adapter_probe(iface)
+    api.message([result[:38], "GPS " + gps_indicator()], seconds=6)
 
 
 def menu_lines(selected: int) -> list[str]:
@@ -538,14 +676,13 @@ def menu_lines(selected: int) -> list[str]:
     for index, label in enumerate(MENU):
         marker = ">" if index == selected else " "
         lines.append(f"{marker}{index + 1} {label}")
-    return lines[:7]
+    return lines[:8]
 
 
 def status_footer() -> str:
     iface = LIVE.get("iface") or default_adapter()
-    state = "LIVE" if LIVE.get("running") else "IDLE"
     files = len(csv_files()) if FILES.exists() else 0
-    return (f"{iface[:9]} {state} GPS:{gps_label()[:11]:11} "
+    return (f"{gps_indicator():10} {iface[:9]:9} {adapter_tag():8} "
             f"F{files} AP{len(SEEN)}")
 
 
@@ -557,7 +694,9 @@ def run(api) -> None:
     while True:
         now = time.monotonic()
         if now - last_poll > 3:
-            scan_tick()
+            fix = refresh_hardware()
+            if LIVE.get("running"):
+                scan_tick(fix)
             last_poll = now
         api.screen(TITLE, menu_lines(selected), status_footer())
         key = api.read_key(0.15)
@@ -584,14 +723,16 @@ def run(api) -> None:
         elif selected == 1:
             LIVE["iface"] = choose_adapter(api)
         elif selected == 2:
-            gps_status(api)
+            test_adapter(api)
         elif selected == 3:
-            api.message([upload("wigle")], seconds=4)
+            gps_status(api)
         elif selected == 4:
-            api.message([upload("wdg")], seconds=4)
+            api.message([upload("wigle")], seconds=4)
         elif selected == 5:
+            api.message([upload("wdg")], seconds=4)
+        elif selected == 6:
             if LIVE.get("running"):
                 api.message([stop_scan()], seconds=2)
             api.message([upload("both", all_files=True)], seconds=6)
-        elif selected == 6:
+        elif selected == 7:
             api_keys(api)

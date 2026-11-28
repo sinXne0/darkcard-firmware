@@ -3,6 +3,7 @@
 
 Run with: python3 scripts/test-keyboard.py
 """
+import importlib.util
 import json
 import struct
 import sys
@@ -318,6 +319,43 @@ check("wardrive upload endpoints",
       "wdgwars.pl/api/upload-csv" in wardrive_src, True)
 check("wardrive key entry", "def api_keys" in wardrive_src and
       "def enter_text" in wardrive_src, True)
+
+# Wardrive hardware indicators and adapter self-test.
+wardrive_spec = importlib.util.spec_from_file_location(
+    "wardrive_status_test", wardrive / "main.py")
+wardrive_mod = importlib.util.module_from_spec(wardrive_spec)
+wardrive_spec.loader.exec_module(wardrive_mod)
+check("wardrive quotes Path targets",
+      wardrive_mod.quote(Path("/tmp/darkcard log")), "'/tmp/darkcard log'")
+saved_gps = dict(wardrive_mod.GPS_LAST)
+saved_live = dict(wardrive_mod.LIVE)
+saved_hardware = dict(wardrive_mod.HARDWARE)
+now = launcher.time.monotonic()
+wardrive_mod.GPS_LAST.update({"mode": 3, "sats": 12, "seen": now})
+check("wardrive GPS fix tag", wardrive_mod.gps_indicator(), "GPS:3D/12")
+wardrive_mod.GPS_LAST.update({"mode": 1, "sats": 0, "seen": now})
+check("wardrive GPS serial tag", wardrive_mod.gps_indicator(), "GPS:RX")
+wardrive_mod.GPS_LAST.update({"mode": 0, "sats": 0, "seen": 0})
+check("wardrive GPS missing tag", wardrive_mod.gps_indicator(), "GPS:--")
+wardrive_mod.LIVE["adapter_test"] = "ALFA OK wlan1 12 AP"
+check("wardrive Alfa test tag", wardrive_mod.adapter_tag(), "ALFA:OK")
+wardrive_mod.LIVE["adapter_test"] = ""
+wardrive_mod.HARDWARE["mode"] = "monitor"
+check("wardrive monitor tag", wardrive_mod.adapter_tag(), "IF:MONI")
+wardrive_mod.GPS_LAST.clear()
+wardrive_mod.GPS_LAST.update(saved_gps)
+wardrive_mod.LIVE.clear()
+wardrive_mod.LIVE.update(saved_live)
+wardrive_mod.HARDWARE.clear()
+wardrive_mod.HARDWARE.update(saved_hardware)
+check("wardrive GPS indicator source",
+      "def gps_indicator" in wardrive_src and "GPS:RX" in wardrive_src, True)
+check("wardrive adapter test source",
+      "TEST ADAPTER" in wardrive_src and "def adapter_probe" in wardrive_src,
+      True)
+check("wardrive eight rows", "lines[:8]" in wardrive_src, True)
+check("payload API eight rows",
+      "lines[:8]" in Path(payloads.__file__).read_text(), True)
 
 # Kali terminal capability: full keyboard translation and ANSI rendering.
 check("terminal API", hasattr(payloads.PayloadAPI, "terminal"), True)

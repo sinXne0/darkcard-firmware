@@ -152,7 +152,7 @@ class PayloadAPI:
 
     def screen(self, title: str, lines: list[str], footer: str = "") -> None:
         self.launcher.screen.show(
-            self.launcher.draw_lines(title, lines[:7], footer))
+            self.launcher.draw_lines(title, lines[:8], footer))
 
     def message(self, lines: list[str], seconds: float = 3.0) -> None:
         self.launcher.message(lines[:7], seconds)

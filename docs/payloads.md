@@ -80,6 +80,13 @@ In the terminal:
 - plain **Esc** exits the terminal and returns to the payload menu
 - **Fn+PgUp/PgDn** scrolls saved output
 
+Bundled payload: **Wardrive** keeps `GPS:...` and adapter status in its footer
+so hardware problems are visible before a long capture. Its **TEST ADAPTER**
+action briefly forces monitor mode and checks for real beacons from the selected
+adapter, then restores the original mode. See `payloads/wardrive/README.md` for
+how to read `GPS:RX`, `GPS:SAT<n>`, `GPS:2D/<n>`, `GPS:3D/<n>`, `ALFA:OK` and
+`IF:?`.
+
 Forbidden in payloads: `eval`, `exec`, `__import__`, `compile`, and imports of
 `subprocess`, `pty` or `ctypes`. These are enforced by CI so PRs stay reviewable.
 
