@@ -41,6 +41,7 @@ DATA = _ensure_dir(HOME / ".local/share/darkcard",
 PICS = _ensure_dir(HOME / "Pictures/darkcard",
                    Path("/tmp/darkcard-media"))
 WIFI_DIR = _ensure_dir(DATA / "wifi", Path("/tmp/darkcard-wifi"))
+ETH_DIR = _ensure_dir(DATA / "ethernet", Path("/tmp/darkcard-ethernet"))
 
 
 def rows(d, items: list[str], selected: int, start: int = BAR + 6,
@@ -574,6 +575,331 @@ class WifiTools(App):
                 self.show_recon()
             elif choice == 7:
                 self.run_wardrive()
+        return True
+
+
+# ── Ethernet tools (authorised wired networks only) ───────────────────────────
+def ethernet_iface() -> str:
+    """Pick the wired adapter; never touch wlan* or loopback."""
+    out = run(["ip", "-br", "link", "show"], timeout=5)
+    names = [line.split()[0] for line in out.splitlines() if line.strip()]
+    for name in names:
+        if name.startswith(("eth", "en")):
+            return name
+    return "eth0"
+
+
+def subnet_of(iface: str) -> str:
+    route = run(["ip", "-4", "route", "show", "dev", iface], timeout=5)
+    for line in route.splitlines():
+        parts = line.split()
+        if parts and "/" in parts[0] and parts[0] != "default":
+            return parts[0]
+    return "192.168.1.0/24"
+
+
+def parse_nmap_hosts(output: str) -> list[dict[str, str]]:
+    hosts: list[dict[str, str]] = []
+    for line in output.splitlines():
+        if not line.startswith("Nmap scan report for "):
+            continue
+        tail = line.split("for ", 1)[1].strip()
+        if tail.startswith("(") and ")" in tail:
+            name, ip = tail.split(")", 1)
+            name, ip = name[1:].strip(), ip.strip().strip("()")
+        elif "(" in tail and tail.endswith(")"):
+            # "Nmap scan report for router.lan (192.168.1.1)"
+            name, ip = tail.rsplit("(", 1)
+            name, ip = name.strip(), ip.strip().rstrip(")")
+        else:
+            name, ip = "", tail
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) or any(
+                int(octet) > 255 for octet in ip.split(".")):
+            continue
+        hosts.append({"ip": ip, "name": name or ip})
+    return hosts[:12]
+
+
+class EthernetTools(App):
+    """Wired link, capture and recon tools for authorised networks."""
+
+    title = "DARKCARD // ETHERNET"
+    subtitle = "wired recon / authorised only"
+    ITEMS = ["LINK STATUS", "DHCP RENEW", "SNIFF 60S", "HOST DISCOVERY",
+             "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE"]
+    SNIFF_SECONDS = 60
+
+    def __init__(self, screen=None, keys=None):
+        super().__init__(screen, keys)
+        self.iface = ethernet_iface()
+        self.selected = 0
+        self.view = "menu"
+        self.hosts: list[dict[str, str]] = []
+        self.host_sel = 0
+        self.target: dict[str, str] | None = None
+        self.result_lines: list[str] = []
+        self.confirm = False
+        self.proc: subprocess.Popen | None = None
+        self._log_fh = None
+        self.started = 0.0
+        self.capture: Path | None = None
+        self.log = ETH_DIR / "tcpdump.log"
+        self.status = f"{self.iface} wired tools"
+
+    # -- helpers ----------------------------------------------------------
+    def link_status(self) -> list[str]:
+        addr = run(["ip", "-br", "addr", "show", "dev", self.iface], timeout=5)
+        eth = run(["ethtool", self.iface], timeout=6)
+
+        def field(name: str) -> str:
+            for line in eth.splitlines():
+                if name in line and ":" in line:
+                    return line.split(":", 1)[1].strip()
+            return "?"
+
+        carrier = "?"
+        try:
+            carrier = Path(f"/sys/class/net/{self.iface}/carrier").read_text().strip()
+        except OSError:
+            pass
+        return [
+            f"IFACE {self.iface}  LINK {'UP' if carrier == '1' else 'DOWN'}",
+            f"SPEED {field('Speed:')}  DUPLEX {field('Duplex:')}",
+            (addr or "no address")[:42],
+            f"NET {subnet_of(self.iface)}",
+        ]
+
+    def refresh_status(self) -> None:
+        self.status = self.link_status()[0][:38]
+
+    def _start_proc(self, command: list[str], log: Path) -> bool:
+        self.log = log
+        try:
+            self._log_fh = log.open("ab")
+            self.proc = subprocess.Popen(
+                command, stdout=self._log_fh, stderr=subprocess.STDOUT,
+                start_new_session=True)
+        except (OSError, ValueError) as exc:
+            if self._log_fh is not None:
+                self._log_fh.close()
+                self._log_fh = None
+            self.proc = None
+            self.status = f"START FAIL {str(exc)[:24]}"
+            return False
+        self.started = time.monotonic()
+        return True
+
+    def _stop_proc(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        if self._log_fh is not None:
+            self._log_fh.close()
+            self._log_fh = None
+
+    # -- actions ----------------------------------------------------------
+    def start_sniff(self) -> None:
+        if self.proc is not None:
+            return
+        stamp = time.strftime("%Y%m%dT%H%M%S")
+        self.capture = ETH_DIR / f"eth_{stamp}.pcap"
+        # tcpdump needs root to put the interface in promiscuous mode. Match
+        # the Wi-Fi capture path: sudo -n under the launcher's passwordless
+        # kali sudoers rule, no interactive prompt on the LCD.
+        command = ["sudo", "-n", "tcpdump", "-i", self.iface, "-n", "-s", "0",
+                   "-w", str(self.capture)]
+        if self._start_proc(command, Path(str(self.capture) + ".log")):
+            self.view = "sniff"
+            self.status = f"sniffing {self.iface}"
+
+    def discover_hosts(self) -> None:
+        net = subnet_of(self.iface)
+        self.status = f"discovering {net}"
+        self.hosts = parse_nmap_hosts(run(["nmap", "-sn", net], timeout=60))
+        self.host_sel = 0
+        self.target = self.hosts[0] if self.hosts else None
+        self.view = "hosts"
+        self.status = f"{len(self.hosts)} hosts on {net}"
+
+    def port_scan(self) -> None:
+        if not self.target:
+            self.status = "discover hosts first"
+            return
+        ip = self.target["ip"]
+        out = run(["nmap", "-sS", "--top-ports", "100", "-T4", ip], timeout=90)
+        self.result_lines = [line.strip()[:42] for line in out.splitlines()
+                             if line.strip()][:7] or ["no ports reported"]
+        self.view = "result"
+        self.status = f"scanned {ip}"
+
+    def tcp_test(self) -> None:
+        if not self.target:
+            self.status = "discover hosts first"
+            return
+        ip = self.target["ip"]
+        ping = run(["ping", "-c", "3", ip], timeout=10)
+        match = re.search(r"(\d+)% packet loss", ping)
+        # Keep the useful number: a raw ping summary gets truncated on the
+        # 320px LCD before the loss percentage is visible.
+        loss = f"PACKET LOSS {match.group(1)}%" if match else "ping unavailable"
+        scan = run(["nmap", "-Pn", "--open", "-p", "22,80,443", ip], timeout=30)
+        ports = [line.strip()[:42] for line in scan.splitlines()
+                 if "/tcp" in line and "open" in line]
+        self.result_lines = [loss[:42]] + (ports[:3] or ["no common ports open"])
+        self.view = "result"
+        self.status = f"tested {ip}"
+
+    def renew_dhcp(self) -> None:
+        down = run(["ifdown", self.iface], timeout=20)
+        up = run(["ifup", self.iface], timeout=25)
+        self.status = (f"DHCP {up[:30]}" if not up.startswith("error:")
+                       else up[:38])
+        if down.startswith("error:"):
+            self.status = f"DOWN {down[7:30]}"
+
+    def captures(self) -> list[Path]:
+        try:
+            return sorted(ETH_DIR.glob("eth_*.pcap"),
+                          key=lambda p: p.stat().st_mtime, reverse=True)[:8]
+        except OSError:
+            return []
+
+    # -- views ------------------------------------------------------------
+    def draw(self):
+        img, d = base_frame(self.title, self.subtitle)
+        if self.view == "sniff":
+            left = max(0, self.SNIFF_SECONDS -
+                       int(time.monotonic() - self.started))
+            d.text((8, BAR + 16), f"CAPTURE  {left:>3}s",
+                   font=font(14, bold=True), fill=GREEN)
+            d.text((8, BAR + 40), self.iface, font=font(10), fill=WHITE)
+            d.text((8, H - 13), "tcpdump passive / ESC stops",
+                   font=font(8), fill=CYAN)
+            return img
+        if self.view in ("info", "result", "auth", "dhcp"):
+            if self.view == "info":
+                lines = self.link_status()
+            elif self.view == "result":
+                lines = self.result_lines or ["no result"]
+            elif self.view == "dhcp":
+                lines = ["DHCP RENEW WILL DROP LINK",
+                         "You may lose web/SSH access.",
+                         ("PRESS OK AGAIN TO RENEW" if self.confirm
+                          else "OK ARM   ESC CANCEL")]
+            else:
+                lines = ["Use only on networks you own or",
+                         "are authorised to test. Sniffing",
+                         "and discovery stay passive."]
+            text_block(d, "\n".join(lines), 8, BAR + 10, W - 16, size=9)
+            d.text((6, H - 11), "ESC BACK", font=font(8), fill=CYAN)
+            return img
+        if self.view == "hosts":
+            if not self.hosts:
+                d.text((8, BAR + 18), self.status, font=font(10), fill=WHITE)
+            else:
+                rows(d, [f"{h['ip']:16} {h['name'][:12]}" for h in self.hosts],
+                     self.host_sel, end=H - 22, size=8)
+            d.text((6, H - 12), self.status, font=font(8), fill=CYAN)
+            return img
+        if self.view == "files":
+            files = self.captures()
+            if not files:
+                d.text((8, BAR + 18), "no captures yet", font=font(10), fill=WHITE)
+            else:
+                rows(d, [p.name[:26] for p in files], 0, end=H - 22, size=8)
+            d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
+            return img
+        rows(d, self.ITEMS, self.selected, start=BAR + 8, end=H - 28)
+        d.text((6, H - 21), self.status, font=font(8), fill=CYAN)
+        d.text((6, H - 11), "OK RUN  FX/JK MOVE  ESC BACK",
+               font=font(8), fill=DIM)
+        return img
+
+    def tick(self) -> None:
+        if self.proc is None:
+            return
+        elapsed = time.monotonic() - self.started
+        if self.view == "sniff" and (
+                self.proc.poll() is not None or elapsed >= self.SNIFF_SECONDS):
+            self._stop_proc()
+            self.status = f"CAP {self.capture.name}" if self.capture else "stopped"
+            self.view = "menu"
+
+    def on_key(self, key: str) -> bool:
+        if key in ("esc", "bs", "z", "h") and self.view != "menu":
+            if self.view == "sniff":
+                self._stop_proc()
+                self.status = "SNIFF STOPPED"
+            if self.view == "dhcp":
+                self.confirm = False
+            self.view = "menu"
+            return True
+        if key in ("esc", "bs", "z", "h"):
+            return False
+        if self.view == "dhcp":
+            if key == "ok":
+                if not self.confirm:
+                    self.confirm = True
+                else:
+                    self.renew_dhcp()
+                    self.confirm = False
+                    self.view = "menu"
+            return True
+        if self.view in ("sniff", "auth", "result"):
+            return True
+        if self.view == "hosts":
+            idx = menu_index(key, len(self.hosts), self.host_sel)
+            if idx is not None:
+                self.host_sel = idx
+            elif key == "r":
+                self.discover_hosts()
+            elif key == "ok" and self.hosts:
+                self.target = self.hosts[self.host_sel]
+                self.selected = 4
+                self.view = "menu"
+                self.status = f"TARGET {self.target['ip']}"
+            return True
+        if self.view == "files":
+            return True
+        idx = menu_index(key, len(self.ITEMS), self.selected)
+        if idx is not None:
+            self.selected = idx
+        if key == "ok":
+            choice = self.selected
+            if choice == 0:
+                self.view = "info"
+            elif choice == 1:
+                self.confirm = False
+                self.view = "dhcp"
+            elif choice == 2:
+                self.start_sniff()
+            elif choice == 3:
+                self.discover_hosts()
+            elif choice == 4:
+                self.port_scan()
+            elif choice == 5:
+                self.tcp_test()
+            elif choice == 6:
+                self.view = "files"
+            elif choice == 7:
+                self.view = "auth"
         return True
 
 

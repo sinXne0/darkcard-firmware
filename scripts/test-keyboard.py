@@ -5,6 +5,7 @@ Run with: python3 scripts/test-keyboard.py
 """
 import importlib.util
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -125,9 +126,9 @@ check("sym one-shot ends", ui.read_char(), "q")
 
 # Original Cardputer Zero F/X/Z/C direction keys (APPLaunch fzxc_to_arrow).
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 9)
+check("F is up", ui.navigate("f"), 10)
 check("X is down", ui.navigate("x"), 3)
-check("Z is left", ui.navigate("z"), 11)
+check("Z is left", ui.navigate("z"), 12)
 check("C is right", ui.navigate("c"), 1)
 check("F not a tile shortcut", ui.shortcut("f"), None)
 check("C not a tile shortcut", ui.shortcut("c"), None)
@@ -201,7 +202,20 @@ check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True
 check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
 check("terminal icon glyph", [a[1] for a in launcher.APPS
                               if a[3] == "terminal"], [">_"])
-check("tile count", len(launcher.APPS), 12)
+check("tile count", len(launcher.APPS), 13)
+check("ethernet main tile", any(a[3] == "ethernet" for a in launcher.APPS), True)
+check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
+check("ethernet tile glyph", [a[1] for a in launcher.APPS
+                              if a[3] == "ethernet"], ["ET"])
+check("ethernet tile uses app",
+      dict((a[3], a[4]) for a in launcher.APPS)["ethernet"] is apps.EthernetTools,
+      True)
+tile_geom = re.search(r"tw, th, gap = (\d+), (\d+), (\d+)", launcher_source)
+check("tile geometry found", tile_geom is not None, True)
+if tile_geom:
+    _tw, _th, _gap = (int(n) for n in tile_geom.groups())
+    last_bottom = 18 + 3 + (len(launcher.APPS) - 1) // 3 * (_th + _gap) + _th
+    check("ethernet tile row fits", last_bottom < 159, True)
 
 # Virtual Cardputer Zero: a second launcher with injected screen and keys.
 check("virtual web settings item",
@@ -512,6 +526,155 @@ try:
 finally:
     (payloads.fetch_index, payloads.ensure_installed,
      payloads.load_module) = real_payload_calls
+
+# Ethernet section: real wired tools, driven by on-device commands. Nothing
+# runs on entry; every action uses the adapter and subnet discovered at run time.
+apps_source = Path(apps.__file__).read_text()
+check("ethernet menu complete",
+      all(item in apps.EthernetTools.ITEMS for item in (
+          "LINK STATUS", "DHCP RENEW", "SNIFF 60S", "HOST DISCOVERY",
+          "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE")), True)
+check("ethernet tools privileged",
+      {"tcpdump", "nmap", "ethtool", "nc", "ifdown", "ifup"} <= PRIVILEGED,
+      True)
+check("ethernet capture uses sudo -n",
+      '"sudo", "-n", "tcpdump"' in apps_source, True)
+
+eth_calls: list[list[str]] = []
+
+
+def fake_eth_run(command, timeout=15):
+    eth_calls.append(command)
+    if command == ["ip", "-br", "link", "show"]:
+        return "wlan0 UP mode DEFAULT\neth0 UP mode DEFAULT\n"
+    if command == ["ip", "-4", "route", "show", "dev", "eth0"]:
+        return ("default via 10.0.0.1 dev eth0\n"
+                "10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.42\n")
+    if command == ["ip", "-br", "addr", "show", "dev", "eth0"]:
+        return "eth0 UP 10.0.0.42/24"
+    if command == ["ethtool", "eth0"]:
+        return "Speed: 1000Mb/s\nDuplex: Full\n"
+    if command[:2] == ["nmap", "-sn"]:
+        return ("Nmap scan report for gateway.lan (10.0.0.1)\nHost is up.\n"
+                "Nmap scan report for 10.0.0.42\nHost is up.\n")
+    if command[:2] == ["nmap", "-sS"]:
+        return "PORT STATE SERVICE\n22/tcp open ssh\n80/tcp open http\n"
+    if command[:2] == ["ping", "-c"]:
+        return "3 packets transmitted, 3 received, 0% packet loss\n"
+    if command[:3] == ["nmap", "-Pn", "--open"]:
+        return "22/tcp open ssh\n"
+    return ""
+
+
+check("ethernet host parse", apps.parse_nmap_hosts(
+    "Nmap scan report for gateway.lan (10.0.0.1)\n"
+    "Nmap scan report for 10.0.0.42\n"
+    "Nmap scan report for 999.1.1.1\n"),
+    [{"ip": "10.0.0.1", "name": "gateway.lan"},
+     {"ip": "10.0.0.42", "name": "10.0.0.42"}])
+
+with tempfile.TemporaryDirectory() as td:
+    old_eth_dir, old_popen = apps.ETH_DIR, apps.subprocess.Popen
+    apps.ETH_DIR = Path(td)
+    apps.subprocess.Popen = FakeProc
+    apps.run = fake_eth_run
+    try:
+        eth_keys = webdevice.WebKeys()
+        eth = apps.EthernetTools(screen=ScreenSpy(), keys=eth_keys)
+        check("ethernet picks wired adapter", eth.iface, "eth0")
+        check("ethernet no auto action",
+              eth.view == "menu" and eth.proc is None and eth.hosts == [], True)
+        check("ethernet subnet detected", apps.subnet_of("eth0"), "10.0.0.0/24")
+
+        eth.selected = 0  # LINK STATUS
+        eth.on_key("ok")
+        check("ethernet link view", eth.view, "info")
+        check("ethernet link image", eth.draw().size, (apps.W, apps.H))
+        check("ethernet link commands",
+              ["ip", "-br", "addr", "show", "dev", "eth0"] in eth_calls and
+              ["ethtool", "eth0"] in eth_calls, True)
+        eth.on_key("esc")
+
+        eth_calls.clear()
+        eth.selected = 3  # HOST DISCOVERY
+        eth.on_key("ok")
+        check("ethernet discovery command", eth_calls,
+              [["ip", "-4", "route", "show", "dev", "eth0"],
+               ["nmap", "-sn", "10.0.0.0/24"]])
+        check("ethernet hosts found",
+              [h["ip"] for h in eth.hosts], ["10.0.0.1", "10.0.0.42"])
+        check("ethernet first target", eth.target["ip"], "10.0.0.1")
+        eth.on_key("x")
+        eth.on_key("ok")
+        check("ethernet target selected", eth.target["ip"], "10.0.0.42")
+
+        eth_calls.clear()
+        eth.selected = 4  # PORT SCAN
+        eth.on_key("ok")
+        check("ethernet port scan command", eth_calls[-1],
+              ["nmap", "-sS", "--top-ports", "100", "-T4", "10.0.0.42"])
+        check("ethernet port scan view", eth.view, "result")
+        check("ethernet port scan result",
+              "22/tcp open ssh" in eth.result_lines, True)
+        eth.on_key("esc")
+
+        eth_calls.clear()
+        eth.selected = 5  # TCP TEST
+        eth.on_key("ok")
+        check("ethernet tcp test commands", eth_calls,
+              [["ping", "-c", "3", "10.0.0.42"],
+               ["nmap", "-Pn", "--open", "-p", "22,80,443", "10.0.0.42"]])
+        check("ethernet tcp test loss", eth.result_lines[0], "PACKET LOSS 0%")
+        eth.on_key("esc")
+
+        eth.selected = 2  # SNIFF 60S
+        eth.on_key("ok")
+        check("ethernet sniff view", eth.view, "sniff")
+        check("ethernet sniff command", eth.proc.command,
+              ["sudo", "-n", "tcpdump", "-i", "eth0", "-n", "-s", "0",
+               "-w", str(eth.capture)])
+        check("ethernet sniff is passive",
+              not any(a in eth.proc.command for a in
+                      ("aireplay-ng", "--deauth", "--inject")), True)
+        eth.on_key("esc")
+        check("ethernet sniff stopped",
+              eth.proc is None and eth.status == "SNIFF STOPPED", True)
+
+        eth.on_key("ok")
+        eth.proc.result = 0
+        eth.tick()
+        check("ethernet capture finished", eth.view, "menu")
+        check("ethernet capture named", eth.capture.name.startswith("eth_"), True)
+        check("ethernet capture inside data dir", eth.capture.parent == Path(td),
+              True)
+        eth.capture.touch()
+
+        eth.selected = 6  # CAPTURES
+        eth.on_key("ok")
+        check("ethernet capture listed", [p.name for p in eth.captures()],
+              [eth.capture.name])
+        eth.on_key("esc")
+        eth.selected = 7  # AUTH NOTE
+        eth.on_key("ok")
+        check("ethernet auth note", eth.view, "auth")
+        eth.on_key("esc")
+
+        eth_calls.clear()
+        eth.selected = 1  # DHCP RENEW
+        eth.on_key("ok")
+        check("ethernet dhcp confirm view", eth.view, "dhcp")
+        eth.on_key("ok")
+        check("ethernet dhcp armed", eth.confirm, True)
+        check("ethernet dhcp waits for second OK", eth_calls, [])
+        eth.on_key("ok")
+        check("ethernet dhcp two-step", eth_calls,
+              [["ifdown", "eth0"], ["ifup", "eth0"]])
+        check("ethernet dhcp returned to menu", eth.view, "menu")
+        eth_keys.close()
+    finally:
+        apps.ETH_DIR = old_eth_dir
+        apps.subprocess.Popen = old_popen
+        apps.run = apps_run
 
 # Wi-Fi profiles are saved with autoconnect and rejoined on boot.
 real_run = launcher.run

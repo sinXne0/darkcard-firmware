@@ -28,8 +28,8 @@ from ui import (  # noqa: E402
 )
 
 from apps import (  # noqa: E402
-    BluetoothRecon, CameraMic, FieldUtilities, GPIOTools, IRToolkit, WifiRecon,
-    WifiTools,
+    BluetoothRecon, CameraMic, EthernetTools, FieldUtilities, GPIOTools,
+    IRToolkit, WifiRecon, WifiTools,
 )
 import ota  # noqa: E402
 import payloads  # noqa: E402
@@ -58,6 +58,7 @@ APPS = [
     ("PAYLOADS", "PL", PURPLE, "payloads", None),
     ("UPDATE", "UP", CYAN, "update", None),
     ("SETTINGS", "GE", SOFT, "settings", None),
+    ("ETHERNET", "ET", AMBER, "ethernet", EthernetTools),
 ]
 SETTINGS_ITEMS = [
     "WIFI SCAN + CONNECT", "WIFI STATUS", "WIFI TOOLS", "SYSTEM INFO",
@@ -67,7 +68,7 @@ SETTINGS_ITEMS = [
 SHORTCUTS = {
     "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6, "8": 7,
     "9": 8, "0": 9, "w": 0, "b": 1, "r": 2, "o": 3, "t": 6, "s": 7,
-    "a": 8, "p": 9, "u": 10, "g": 11,
+    "a": 8, "p": 9, "u": 10, "g": 11, "e": 12,
 }
 # Prefer the memorable letter shortcut on the tile; number keys still work.
 SHORT_LABELS = {idx: key.upper() for key, idx in SHORTCUTS.items()
@@ -306,9 +307,11 @@ class Launcher:
         d.text((9, H - 32), f"SYS {pulse} READY", font=font(9), fill=GREEN)
 
     def tiles(self, d: ImageDraw.ImageDraw) -> None:
-        # Twelve tiles fit as three columns by four rows.
-        x0, y0 = 102, BAR + 4
-        tw, th, gap = 70, 30, 3
+        # Thirteen tiles fit as three columns by five rows. The tiles are a
+        # little shorter than the old twelve-tile grid so the last row clears
+        # the footer instead of being clipped.
+        x0, y0 = 102, BAR + 3
+        tw, th, gap = 70, 24, 2
         for i, (label, glyph, color, key, _cls) in enumerate(APPS):
             col, row = i % TILE_COLS, i // TILE_COLS
             x = x0 + col * (tw + gap)
@@ -319,16 +322,16 @@ class Launcher:
             d.rectangle((x, y, x + 2, y + th), fill=color if active else DIM)
 
             number = str(i + 1).zfill(2)
-            d.text((x + 6, y + 2), number, font=font(8),
+            d.text((x + 6, y + 1), number, font=font(7),
                    fill=color if active else SOFT)
             if key == "terminal":
                 # Dedicated prompt icon so the terminal reads as its own app.
-                d.rectangle((x + 50, y + 2, x + 64, y + 12), outline=color)
-                d.text((x + 52, y + 2), glyph, font=font(7, bold=True), fill=color)
-            d.text((x + 6, y + 12), label[:13], font=font(8, bold=active),
+                d.rectangle((x + 50, y + 1, x + 64, y + 10), outline=color)
+                d.text((x + 52, y + 1), glyph, font=font(7, bold=True), fill=color)
+            d.text((x + 6, y + 8), label[:13], font=font(8, bold=active),
                    fill=GREEN if active else WHITE)
             hint = "OPEN" if active else f"KEY {SHORT_LABELS.get(i, number)}"
-            d.text((x + 6, y + 22), hint, font=font(8),
+            d.text((x + 6, y + 16), hint, font=font(7),
                    fill=CYAN if active else SOFT)
 
     def draw_home(self) -> Image.Image:
