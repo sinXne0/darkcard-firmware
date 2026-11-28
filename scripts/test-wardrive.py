@@ -28,7 +28,7 @@ spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.4.1")
+check("version bumped", wd.VERSION, "1.4.2")
 
 work = Path(tempfile.mkdtemp(prefix="darkcard-wardrive-test-"))
 data = work / "wardrive"
@@ -271,6 +271,47 @@ check("gpsd offline indicator", wd.gps_indicator(), "GPS:OFF")
 wd.os.popen = saved_popen
 wd.GPS_LAST.update({"lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
                     "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1})
+
+
+# The LoRa+GNSS cap needs its ExtPort rail raised before gpsd can see NMEA.
+saved_cap = wd.CAP_POWER
+rail = work / "ext_5v_out"
+rail.write_text("0\n", encoding="ascii")
+wd.CAP_POWER = rail
+wd._CAP_POWERED = False
+commands: list[str] = []
+wd.os.popen = lambda cmd: commands.append(cmd) or io.StringIO("")
+wd.poll_gps()
+check("cap rail powered before sample", rail.read_text().strip(), "1")
+check("long enough GPS sample window",
+      any("gpspipe" in cmd and "-n 32" in cmd and "-x 5" in cmd
+          and "timeout 7" in cmd for cmd in commands), True)
+check("cap rail state visible", wd.gps_cap_powered(), True)
+
+
+class GPSStatusAPI:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def message(self, lines: list[str], seconds: float = 3.0) -> None:
+        self.lines = list(lines)
+
+
+wd.os.popen = lambda _cmd: io.StringIO(
+    '{"class":"TPV","mode":3,"lat":51.5,"lon":-0.1}\n')
+status_api = GPSStatusAPI()
+wd.gps_status(status_api)
+check("GPS status reports powered cap",
+      any(line.startswith("CAP ON") for line in status_api.lines), True)
+
+# A missing sysfs node (other kernel/overlay) must not break sampling.
+wd.CAP_POWER = work / "missing" / "brightness"
+wd._CAP_POWERED = False
+wd.os.popen = lambda _cmd: io.StringIO("")
+check("missing cap sysfs tolerated", wd.poll_gps(), None)
+wd.CAP_POWER = saved_cap
+wd._CAP_POWERED = False
+wd.os.popen = saved_popen
 
 
 # Uploads treat explicit rejection and HTTP errors as failures and never mark

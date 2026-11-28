@@ -12,9 +12,10 @@ GPS-tagged 802.11 wardriving for the M5Stack Cardputer Zero.
   or `GPS:--` and `ALFA:OK`, `WIFI:OK`, `IF:MONI` or `IF:?`.
 - Runs an 8-second **TEST ADAPTER** check that temporarily forces monitor mode,
   captures real beacons with `airodump-ng`, then restores the previous mode.
-- Reads position from the LoRa+GNSS cap on `/dev/ttyS0` through `gpsd` using
-  `gpspipe`, then writes standard **WiGLE WiFi 1.6 CSV** with each BSSID,
-  channel, frequency, RSSI, timestamp, lat/lon, altitude and accuracy.
+- Powers the LoRa+GNSS cap through the `ext_5v_out` rail, then reads position
+  from its ATGM336H receiver on `/dev/ttyS0` through `gpsd` using `gpspipe`.
+  Each scan writes standard **WiGLE WiFi 1.6 CSV** with each BSSID, channel,
+  frequency, RSSI, timestamp, lat/lon, altitude and accuracy.
 - Uploads those CSVs to **WiGLE** (`/api/v2/file/upload`) and/or **WDGoWars**
   (`/api/upload-csv`). Successful uploads are marked with a sibling
   `.uploaded` file so nothing is sent twice. Each file shows its progress and
@@ -43,6 +44,9 @@ GPS-tagged 802.11 wardriving for the M5Stack Cardputer Zero.
 - **Upload lifecycle:** any upload first stops an active scan and releases the
   CSV, so an `.uploaded` marker can never hide APs discovered afterwards. The
   tools-layer retry queue honours the same markers.
+- **Cap GPS is powered:** the payload enables `ext_5v_out` before sampling, so
+  wardriving does not depend on another cap app having left the rail on.
+  `GPS STATUS` shows `CAP ON`, `CAP OFF` or `CAP N/A` alongside the fix mode.
 - **Validated GPS:** out-of-range latitude/longitude, malformed reports and
   implausible altitude or accuracy are discarded; `gpsd` connection failures
   show `GPS:OFF` instead of a stale fix. A fix acquired after an AP was first
@@ -95,8 +99,9 @@ Menu:
 - `GPS:SAT<n>` — `n` satellites are being tracked, still no 2D/3D fix.
 - `GPS:2D/<n>` / `GPS:3D/<n>` — position fix available; coordinates are tagged
   into new observations.
-- `GPS:--` — no fresh data from gpsd. Wait outside or check the GNSS cap.
-- `GPS:OFF` — `gpsd` is not reachable; check the GNSS cap/service.
+- `GPS:--` — no fresh data from gpsd. Wait outside for ~30 s on a cold fix.
+- `GPS:OFF` — `gpsd` is not reachable; check `CAP ON` in **GPS STATUS**.
+- `CAP ON` / `CAP OFF` / `CAP N/A` — ExtPort 5V rail state for the GNSS cap.
 - `ALFA:OK` / `WIFI:OK` — the last adapter test captured real beacons.
 - `IF:MONI` — interface is in monitor mode but has not been tested yet.
 - `IF:?` / `NO TOOL` / `MON FAIL` — adapter, `airodump-ng` or monitor mode

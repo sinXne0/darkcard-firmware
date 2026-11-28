@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 
 # A process may be restarted quickly during one drive. A counter keeps capture
 # and CSV paths unique even when two actions land in the same second.
@@ -59,6 +59,11 @@ GPS_LAST: dict[str, float] = {
     "lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
     "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1,
 }
+# The LoRa+GNSS cap is powered from the Cardputer's ExtPort 5V rail. gpsd opens
+# /dev/ttyS0 but does not raise that rail, so without this write there is no
+# NMEA at all unless another cap app happened to leave the rail enabled.
+CAP_POWER = Path("/sys/class/leds/ext_5v_out/brightness")
+_CAP_POWERED = False
 HARDWARE = {"mode": "", "state": "", "driver": ""}
 MENU = [
     "START/STOP SCAN", "SELECT ADAPTER", "TEST ADAPTER", "GPS STATUS",
@@ -358,9 +363,40 @@ def refresh_hardware() -> dict | None:
 
 # -- GPS -------------------------------------------------------------------
 
+def power_gps_cap() -> bool:
+    """Enable the LoRa+GNSS cap before asking gpsd for reports.
+
+    The udev rule gives the `gpio` group write access to the LED-class sysfs
+    node, so the unprivileged payload can do this directly. A miss must never
+    break the UI; GPS STATUS reports the rail state for diagnosis.
+    """
+    global _CAP_POWERED
+    if _CAP_POWERED:
+        return True
+    try:
+        CAP_POWER.write_text("1\n", encoding="ascii")
+        _CAP_POWERED = True
+        return True
+    except OSError:
+        return False
+
+
+def gps_cap_powered() -> bool | None:
+    """Return the cap rail state, or None when the sysfs node is unavailable."""
+    try:
+        return CAP_POWER.read_text(encoding="ascii").strip() == "1"
+    except OSError:
+        return None
+
+
 def poll_gps() -> dict | None:
     """Read gpsd reports so the indicator works even before a position fix."""
-    output = os.popen("timeout 3 gpspipe -w -n 4 2>&1").read()
+    power_gps_cap()
+    # Socket-activated gpsd needs time to open ttyS0 and recognise NMEA; -x
+    # keeps the sample window open even when only a few reports arrive. -n caps
+    # it once data is flowing. Both stay below the outer timeout so a wedged
+    # daemon can never freeze the menu.
+    output = os.popen("timeout 7 gpspipe -w -n 32 -x 5 2>&1").read()
     fix = None
     saw_report = False
     saw_error = False
@@ -906,7 +942,13 @@ def gps_status(api) -> None:
     indicator = gps_indicator()
     mode = as_int(GPS_LAST.get("mode"))
     sats = as_int(GPS_LAST.get("sats"))
-    lines = [f"GPS {indicator}", f"MODE {mode}  SATS {sats}"]
+    rail = gps_cap_powered()
+    cap = "ON" if rail else "OFF" if rail is False else "N/A"
+    lines = [
+        f"GPS {indicator}",
+        f"MODE {mode}  SATS {sats}",
+        f"CAP {cap:3} /dev/ttyS0",
+    ]
     if gps_fresh() and mode >= 2:
         lines += [
             f"lat {GPS_LAST['lat']:.6f}",
@@ -915,8 +957,8 @@ def gps_status(api) -> None:
         ]
     else:
         hint = ("gpsd unreachable" if not GPS_LAST.get("daemon", 1)
-                else "GNSS cap: /dev/ttyS0")
-        lines += [hint, "Serial data = RX, fix = 2D/3D"]
+                else "Cold fix ~30s; clear sky")
+        lines.append(hint)
     api.message(lines, seconds=5)
 
 
