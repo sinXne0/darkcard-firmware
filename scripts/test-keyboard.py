@@ -62,6 +62,8 @@ def make_launcher(events):
     ui._hero_bg = None
     ui.info_lines = []
     ui.selected = 0
+    ui.mode = "home"
+    ui.panel_item = 0
     ui.last_key = ""
     ui.last_key_at = 0.0
     ui.reset_modifiers()
@@ -124,14 +126,30 @@ ui = make_launcher([
 check("sym tap -> !", ui.read_char(), "!")
 check("sym one-shot ends", ui.read_char(), "q")
 
-# Original Cardputer Zero F/X/Z/C direction keys (APPLaunch fzxc_to_arrow).
+# Original Cardputer Zero F/X/Z/C direction keys drive the dashboard focus.
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 11)
-check("X is down", ui.navigate("x"), 3)
-check("Z is left", ui.navigate("z"), 13)
+check("F is up", ui.navigate("f"), 4)
+check("X is down", ui.navigate("x"), 2)
+check("Z is left", ui.navigate("z"), 1)
 check("C is right", ui.navigate("c"), 1)
-check("F not a tile shortcut", ui.shortcut("f"), None)
-check("C not a tile shortcut", ui.shortcut("c"), None)
+check("F not an app shortcut", ui.shortcut("f"), None)
+check("C not an app shortcut", ui.shortcut("c"), None)
+
+# OK drills into a panel; Esc backs out. Multi-app panels keep their own focus.
+ui = make_launcher([])
+launched: list[int] = []
+ui.launch = lambda idx: launched.append(idx)
+ui.open_panel()
+check("one-app panel opens app", launched, [13])
+ui.selected = 4
+ui.open_panel()
+check("settings panel opens menu", ui.mode, "panel")
+check("settings panel items", ui.panel_entries(), [11, 10, 7, 8])
+check("panel F moves item", ui.navigate("f"), 3)
+ui.panel_item = 1
+ui.open_item()
+check("panel OK launches item", launched[-1], 10)
+check("panel returns home", ui.mode, "home")
 
 ui = make_launcher([("up", 1, 103), ("up", 0, 103)])
 check("fn key name reaches caller", ui.read_key(0), "up")
@@ -202,7 +220,7 @@ check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True
 check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
 check("terminal icon glyph", [a[1] for a in launcher.APPS
                               if a[3] == "terminal"], [">_"])
-check("tile count", len(launcher.APPS), 14)
+check("app count", len(launcher.APPS), 14)
 check("ethernet main tile", any(a[3] == "ethernet" for a in launcher.APPS), True)
 check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
 check("ethernet tile glyph", [a[1] for a in launcher.APPS
@@ -210,12 +228,25 @@ check("ethernet tile glyph", [a[1] for a in launcher.APPS
 check("ethernet tile uses app",
       dict((a[3], a[4]) for a in launcher.APPS)["ethernet"] is apps.EthernetTools,
       True)
-tile_geom = re.search(r"tw, th, gap = (\d+), (\d+), (\d+)", launcher_source)
-check("tile geometry found", tile_geom is not None, True)
-if tile_geom:
-    _tw, _th, _gap = (int(n) for n in tile_geom.groups())
-    last_bottom = 18 + 3 + (len(launcher.APPS) - 1) // 3 * (_th + _gap) + _th
-    check("ethernet tile row fits", last_bottom < 159, True)
+
+# Pager-style homescreen: a small set of dashboard panels that reach every
+# original app. Navigation stays on F/X/Z/C with OK open and Esc back.
+check("dashboard panels", len(launcher.DASHBOARD), 6)
+reachable = {launcher.APP_INDEX[k] for panel in launcher.DASHBOARD
+             for k in panel[5]}
+check("dashboard reaches every app", reachable, set(range(len(launcher.APPS))))
+check("dashboard opens with OK", "self.open_panel()" in launcher_source, True)
+check("dashboard backs out with ESC",
+      re.search(r"k in \(\"esc\", \"bs\"\):\s+self\.mode = \"home\"",
+                launcher_source) is not None, True)
+check("dashboard no auto scan",
+      launcher.Launcher.panel_summary("recon"), "SCAN ON DEMAND")
+panel_geom = re.search(r"pw, ph, gap = (\d+), (\d+), (\d+)", launcher_source)
+check("panel geometry found", panel_geom is not None, True)
+if panel_geom:
+    _pw, _ph, _gap = (int(n) for n in panel_geom.groups())
+    last_bottom = 18 + 3 + (launcher.PANEL_ROWS - 1) * (_ph + _gap) + _ph
+    check("dashboard grid fits", last_bottom < 159, True)
 
 # Virtual Cardputer Zero: a second launcher with injected screen and keys.
 check("virtual web settings item",
@@ -1118,7 +1149,7 @@ check("launcher starts status thread",
 check("launcher hands off after first frame",
       "READY_FLAG.touch(exist_ok=True)" in launcher_source, True)
 check("launcher draws before network work",
-      launcher_source.index("self.screen.show(self.draw_home())") <
+      launcher_source.index("self.screen.show(self.draw_active())") <
       launcher_source.index("READY_FLAG.touch(exist_ok=True)"), True)
 ui_source = (ROOT / "tools/darkcard/ui.py").read_text()
 check("framebuffer numpy fast path",

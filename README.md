@@ -42,11 +42,14 @@ partitions and asks for typed confirmation. It erases the card.
 
 ### 4. First boot
 
-- Navigate tiles with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
-- `OK` opens, `Esc` goes back.
-- Tiles: Wi-Fi, Bluetooth, IR, GPIO/Cap, field utilities, cam/mic,
-  **Terminal**, **App Store**, **Apps**, **Payloads**, **Update**, **Settings**.
-- **Terminal** is a first-class app with its own icon and shortcut `T`.
+- The home screen is a dark Pager-style dashboard with **Events**, **Payloads**,
+  **Recon**, **Wired**, **Settings** and **Terminal** panels.
+- Navigate panels with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
+  `OK` opens the focused panel, `Esc` goes back; letter shortcuts still jump
+  straight to an app.
+- Every original tool stays reachable: Recon holds Wi-Fi, Bluetooth, IR, GPIO,
+  field utilities and cam/mic; Settings holds Update, App Store and Apps.
+- **Terminal** is a first-class panel and shortcut `T`.
 - **App Store** downloads new apps; **Apps** launches the ones already installed.
 - Store password, if prompted: `6454`.
 - Opening **APP STORE** refreshes apt package indexes when they are missing or
@@ -109,8 +112,8 @@ it, `2` stops it, `3`/`R` restarts it and `4` runs a local HTTP self-test. The
 screen shows the current address, service state and whether port 8080 actually
 answers; if the browser cannot connect, press `4` for the last journal lines.
 The browser page streams a virtual LCD and sends keypad
-events into the same launcher code used on the device, so tiles, payloads,
-Wi‑Fi setup and the Kali terminal are available there too. It has an on-screen
+events into the same launcher code used on the device, so the dashboard,
+payloads, Wi‑Fi setup and the Kali terminal are available there too. It has an on-screen
 full keypad (SHIFT, SYM, FN, CTRL, ALT and a symbol layer) and also accepts your
 computer keyboard. Store apps and the official App Store binary still run on the
 physical LCD.

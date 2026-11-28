@@ -39,7 +39,6 @@ BG = (10, 11, 10)
 PANEL2 = PANEL_HI
 GREEN2 = DIM
 SOFT = (150, 153, 142)
-TILE_COLS = 3
 READY_FLAG = Path("/tmp/.darkcard-ui-starting")
 STATUS_INTERVAL = 8.0
 
@@ -79,6 +78,23 @@ SHORTCUTS = {
 # Prefer the memorable letter shortcut on the tile; number keys still work.
 SHORT_LABELS = {idx: key.upper() for key, idx in SHORTCUTS.items()
                 if key.isalpha()}
+# Pager-style dashboard: the home screen is a small set of category panels.
+# D-pad moves focus, OK opens the focused panel, Esc backs out. Each panel
+# points at the original DarkCard apps, so no tool is removed or duplicated.
+APP_INDEX = {key: i for i, (_l, _g, _c, key, _cls) in enumerate(APPS)}
+DASHBOARD = [
+    # label, glyph, color, panel key, shortcut hint, contained app keys
+    ("EVENTS", "EV", RED, "events", "N CASE", ("case",)),
+    ("PAYLOADS", "PL", PURPLE, "payloads", "P PAYLOAD", ("payloads",)),
+    ("RECON", "RC", GREEN, "recon", "W/BT/IR",
+     ("wifi", "bluetooth", "ir", "io", "field", "media")),
+    ("WIRED", "ET", AMBER, "wired", "E ETH", ("ethernet",)),
+    ("SETTINGS", "GE", SOFT, "settings", "G SET  U UPD",
+     ("settings", "update", "store", "apps")),
+    ("TERMINAL", ">_", GREEN, "terminal", "T SHELL", ("terminal",)),
+]
+PANEL_COLS = 2
+PANEL_ROWS = (len(DASHBOARD) + PANEL_COLS - 1) // PANEL_COLS
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 # The official Store delegates dependency resolution to apt-get. The shipped
 # image has no package indexes, so a fresh install would fail with
@@ -101,6 +117,8 @@ class Launcher:
         self.screen = screen or Screen()
         self.keys = keys or Keyboard()
         self.selected = 0
+        self.mode = "home"
+        self.panel_item = 0
         self.frame = 0
         self.status = "initialising"
         self.status_at = 0.0
@@ -312,45 +330,76 @@ class Launcher:
         pulse = ">" if (self.frame // 4) % 2 else "+"
         d.text((9, H - 32), f"SYS {pulse} READY", font=font(9), fill=GREEN)
 
-    def tiles(self, d: ImageDraw.ImageDraw) -> None:
-        # Fourteen tiles fit as three columns by five rows. The tiles are a
-        # little shorter than the old twelve-tile grid so the last row clears
-        # the footer instead of being clipped.
-        x0, y0 = 102, BAR + 3
-        tw, th, gap = 70, 24, 2
-        for i, (label, glyph, color, key, _cls) in enumerate(APPS):
-            col, row = i % TILE_COLS, i // TILE_COLS
-            x = x0 + col * (tw + gap)
-            y = y0 + row * (th + gap)
-            active = i == self.selected
-            d.rectangle((x, y, x + tw, y + th), fill=SELECT if active else PANEL2,
-                        outline=GREEN if active else DIM, width=2 if active else 1)
-            d.rectangle((x, y, x + 2, y + th), fill=color if active else DIM)
+    @staticmethod
+    def panel_summary(key: str) -> str:
+        """Short cached panel summary; never starts a scan or network job."""
+        if key == "events":
+            try:
+                import case
+                import jobs
+                if not case.current():
+                    return "NO CASE / JOBS 0"
+                active = sum(1 for job in jobs.all()
+                             if job.get("status") in ("queued", "running"))
+                return f"CASE ON / JOBS {active}"
+            except Exception:
+                return "CASE + JOBS"
+        return {
+            "payloads": "RUN/INSTALL/SEARCH",
+            "recon": "SCAN ON DEMAND",
+            "wired": "LINK/NMAP/CAPTURE",
+            "settings": "WIFI/WEB/OTA",
+            "terminal": "REAL KALI PTY",
+        }.get(key, "OPEN TOOL")
 
-            number = str(i + 1).zfill(2)
-            d.text((x + 6, y + 1), number, font=font(7),
-                   fill=color if active else SOFT)
-            if key == "terminal":
-                # Dedicated prompt icon so the terminal reads as its own app.
-                d.rectangle((x + 50, y + 1, x + 64, y + 10), outline=color)
-                d.text((x + 52, y + 1), glyph, font=font(7, bold=True), fill=color)
-            d.text((x + 6, y + 8), label[:13], font=font(8, bold=active),
+    def dashboard(self, d: ImageDraw.ImageDraw) -> None:
+        # Pager-style category panels. Each one is a doorway into the original
+        # DarkCard apps; the highlight follows D-pad focus, not a tile index.
+        x0, y0 = 102, BAR + 3
+        pw, ph, gap = 105, 43, 3
+        for i, (label, glyph, color, key, hint, apps) in enumerate(DASHBOARD):
+            col, row = i % PANEL_COLS, i // PANEL_COLS
+            x = x0 + col * (pw + gap)
+            y = y0 + row * (ph + gap)
+            active = self.mode == "home" and i == self.selected
+            d.rectangle((x, y, x + pw, y + ph), fill=SELECT if active else PANEL2,
+                        outline=GREEN if active else DIM, width=2 if active else 1)
+            d.rectangle((x, y, x + 2, y + ph), fill=color if active else DIM)
+            d.text((x + 6, y + 2), glyph, font=font(10, bold=True), fill=color)
+            d.text((x + 24, y + 3), label, font=font(9, bold=active),
                    fill=GREEN if active else WHITE)
-            hint = "OPEN" if active else f"KEY {SHORT_LABELS.get(i, number)}"
-            d.text((x + 6, y + 16), hint, font=font(7),
+            d.text((x + 6, y + 15), self.panel_summary(key)[:25], font=font(7),
+                   fill=WHITE if active else SOFT)
+            d.text((x + 6, y + 25), hint[:25], font=font(7),
                    fill=CYAN if active else SOFT)
+            state = "OK OPEN" if active else f"{len(apps)} TOOLS"
+            d.text((x + 6, y + 34), state, font=font(7),
+                   fill=GREEN if active else DIM)
 
     def draw_home(self) -> Image.Image:
         img, d = self.base("DARKCARD")
         self.hero(d, img)
-        self.tiles(d)
+        self.dashboard(d)
         sbox = d.textbbox((0, 0), self.status, font=font(8))
         d.text((W - 6 - (sbox[2] - sbox[0]), 4), self.status,
                font=font(8), fill=CYAN)
         online = self.status not in ("initialising", "") and "no ip" not in self.status
         link = "LINK UP" if online else "LINK DOWN"
-        self.footer(d, f"{link}  FXZC/JKHL MOVE   OK OPEN   ESC BACK")
+        self.footer(d, f"{link}  FXZC MOVE  OK OPEN  ESC BACK  T TERM  U UPD  G SET")
         return img
+
+    def draw_panel_menu(self) -> Image.Image:
+        """Single-column drill-down for a focused dashboard panel."""
+        label, _glyph, _color, _key, _hint, apps = DASHBOARD[self.selected]
+        entries = [f"{SHORT_LABELS.get(APP_INDEX[k], '?')} {APPS[APP_INDEX[k]][0]}"
+                   for k in apps]
+        return self.draw_menu(f"{label} // {len(entries)}", entries,
+                              self.panel_item, "FXZC MOVE  OK OPEN  ESC BACK")
+
+    def draw_active(self) -> Image.Image:
+        if self.mode == "panel":
+            return self.draw_panel_menu()
+        return self.draw_home()
 
     # -- generic screens --------------------------------------------------
     def draw_lines(self, title: str, lines: list[str], footer: str) -> Image.Image:
@@ -1193,21 +1242,65 @@ class Launcher:
 
     # -- navigation / actions --------------------------------------------
     def shortcut(self, key: str) -> int | None:
-        """Return a tile index for number/letter shortcuts."""
+        """Return an app index for number/letter shortcuts."""
         return SHORTCUTS.get(key)
 
+    def panel_entries(self) -> list[int]:
+        """App indices contained in the currently focused dashboard panel."""
+        return [APP_INDEX[k] for k in DASHBOARD[self.selected][5]]
+
+    @staticmethod
+    def panel_for_app(key: str) -> int:
+        """Keep the dashboard focus near a directly launched shortcut app."""
+        for i, panel in enumerate(DASHBOARD):
+            if key in panel[5]:
+                return i
+        return 0
+
+    def open_panel(self) -> None:
+        """Pager-style OK: drill into the focused panel or open its only app."""
+        entries = self.panel_entries()
+        if len(entries) == 1:
+            self.open_item(entries[0])
+            return
+        self.panel_item = 0
+        self.mode = "panel"
+
+    def open_item(self, index: int | None = None) -> None:
+        """Open the selected app in a panel menu and restore home afterwards."""
+        entries = self.panel_entries()
+        if not entries:
+            return
+        if index is None:
+            index = entries[self.panel_item % len(entries)]
+        self.mode = "home"
+        self.launch(index)
+
     def navigate(self, key: str) -> int | None:
-        """Move within the 3-column tile grid (vi keys + arrows)."""
-        count = len(APPS)
+        """D-pad movement: dashboard panels or entries inside an open panel."""
+        if self.mode == "panel":
+            count = len(self.panel_entries())
+            if not count:
+                return None
+            if key in ("up", "k", "i", "f", "pgup", "left", "h", "z"):
+                return (self.panel_item - 1) % count
+            if key in ("down", "j", "m", "x", "right", "l", "c", "pgdn"):
+                return (self.panel_item + 1) % count
+            return None
+        count = len(DASHBOARD)
+        col = self.selected % PANEL_COLS
+        row = self.selected // PANEL_COLS
         if key in ("up", "k", "i", "f", "pgup"):
-            return (self.selected - TILE_COLS) % count
-        if key in ("down", "j", "m", "x", "pgdn"):
-            return (self.selected + TILE_COLS) % count
-        if key in ("left", "h", "z"):
-            return (self.selected - 1) % count
-        if key in ("right", "l", "c"):
-            return (self.selected + 1) % count
-        return None
+            row = (row - 1) % PANEL_ROWS
+        elif key in ("down", "j", "m", "x", "pgdn"):
+            row = (row + 1) % PANEL_ROWS
+        elif key in ("left", "h", "z"):
+            col = (col - 1) % PANEL_COLS
+        elif key in ("right", "l", "c"):
+            col = (col + 1) % PANEL_COLS
+        else:
+            return None
+        return row * PANEL_COLS + col
 
     def launch(self, index: int) -> None:
         _label, _glyph, _color, key, cls = APPS[index]
@@ -1284,7 +1377,7 @@ class Launcher:
         try:
             first = True
             while True:
-                self.screen.show(self.draw_home())
+                self.screen.show(self.draw_active())
                 if first and not self.virtual:
                     # Exact handoff: stop the boot GIF only after our first
                     # frame is on the LCD, not after a fixed timer.
@@ -1302,16 +1395,29 @@ class Launcher:
                     self.note_key(k)
                     idx = self.shortcut(k)
                     if idx is not None:
-                        self.selected = idx
+                        self.mode = "home"
+                        self.panel_item = 0
+                        self.selected = self.panel_for_app(APPS[idx][3])
                         self.launch(idx)
                         continue
-                    idx = self.navigate(k)
-                    if idx is not None:
-                        self.selected = idx
-                    elif k == "ok":
-                        self.launch(self.selected)
-                    elif k in ("esc", "bs"):
-                        self.selected = 0
+                    if self.mode == "panel":
+                        if k in ("esc", "bs"):
+                            self.mode = "home"
+                            self.panel_item = 0
+                        elif k in ("ok", "enter"):
+                            self.open_item()
+                        else:
+                            item = self.navigate(k)
+                            if item is not None:
+                                self.panel_item = item
+                    else:
+                        panel = self.navigate(k)
+                        if panel is not None:
+                            self.selected = panel
+                        elif k in ("ok", "enter"):
+                            self.open_panel()
+                        elif k in ("esc", "bs"):
+                            self.selected = 0
                 self.frame += 1
         finally:
             try:
