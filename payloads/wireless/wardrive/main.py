@@ -417,7 +417,10 @@ def poll_gps() -> dict | None:
 
 
 def gps_fresh() -> bool:
-    return time.monotonic() - float(GPS_LAST.get("seen", 0.0)) <= 20
+    # A freshly booted device has a monotonic clock near zero. Without the
+    # explicit "never seen" guard, the first 20s would look like a live fix.
+    seen = float(GPS_LAST.get("seen", 0.0))
+    return seen > 0 and time.monotonic() - seen <= 20
 
 
 def gps_indicator() -> str:

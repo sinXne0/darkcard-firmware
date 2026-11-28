@@ -181,7 +181,7 @@
         },
         "main.py": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/main.py",
-          "sha256": "b1b1074923eab08ce9f9b53998ad02b2f0003e0652caa4f8f34d2fb8af02327e"
+          "sha256": "f8e5961cd0fa2acc5064e6f6b7849c7e82cc1a8da962161831434a3b33dd9e4d"
         },
         "payload.json": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/payload.json",

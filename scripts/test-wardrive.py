@@ -251,6 +251,8 @@ wd.os.popen = lambda _cmd: io.StringIO(
 wd.poll_gps()
 check("gpsd failure flagged", wd.GPS_LAST["daemon"], 0.0)
 wd.GPS_LAST["seen"] = 0.0
+check("no GPS freshness before first report", wd.gps_fresh(), False)
+wd.GPS_LAST["seen"] = time.monotonic() - 1000
 check("gpsd offline indicator", wd.gps_indicator(), "GPS:OFF")
 wd.os.popen = saved_popen
 wd.GPS_LAST.update({"lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
@@ -258,7 +260,7 @@ wd.GPS_LAST.update({"lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
 
 
 # Uploads treat explicit rejection and HTTP errors as failures and never mark
-# the file as sent; 2xx without a JSON marker is still accepted.
+# the file as sent; even a 2xx without the success marker is rejected.
 class Response:
     def __init__(self, text: str, status: int = 200) -> None:
         self._body = text.encode("utf-8")
