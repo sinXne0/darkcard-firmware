@@ -180,6 +180,13 @@ try:
     page = html.decode("utf-8")
     check("index serves token panel",
           status == 200 and "WARDRIVE UPLOAD TOKENS" in page, True)
+    check("header API KEYS button",
+          'id="api-keys"' in page and "API KEYS" in page, True)
+    check("token panel is first sidebar panel",
+          page.index('id="token-panel"') < page.index('id="keys"'), True)
+    check("token badge wired",
+          'id="token-badge"' in page and "TOKENS:" in page, True)
+    check("API KEYS jumps to panel", "scrollIntoView" in page, True)
     check("password fields", page.count('type="password"'), 2)
     check("both upload targets named",
           "WiGLE" in page and "WDGoWars" in page and

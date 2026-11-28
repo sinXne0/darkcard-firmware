@@ -177,7 +177,7 @@
       "files": {
         "README.md": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/README.md",
-          "sha256": "af62cddb53cc24fb99a175629919c094030732b33a4121a5ca6649ffee3ece18"
+          "sha256": "74a6770526e4cb28104aac4d76af4db4da92bc43bf0c404a46eca6f8ebfd023a"
         },
         "main.py": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/main.py",

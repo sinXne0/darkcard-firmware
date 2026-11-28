@@ -66,6 +66,8 @@ header{display:flex;align-items:baseline;gap:16px;padding:10px 14px;
 h1{margin:0;font-size:15px;letter-spacing:2px;color:var(--green)}
 #status{color:var(--cyan);font-size:11px}
 #observer{margin-left:auto}
+#api-keys{color:var(--cyan);border-color:var(--cyan)}
+#token-panel{scroll-margin-top:12px}
 main{display:grid;grid-template-columns:minmax(320px,960px) 360px;
      gap:14px;padding:14px;align-items:start}
 .side{display:grid;gap:14px;align-content:start}
@@ -113,6 +115,8 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
 </head>
 <body>
 <header><h1>DARKCARD // VIRTUAL ZERO</h1><span id="status">connecting...</span>
+  <span id="token-badge" class="badge">TOKENS: --</span>
+  <button id="api-keys" type="button">API KEYS</button>
   <button id="observer" type="button">OBSERVER: OFF</button></header>
 <main>
   <section class="panel">
@@ -123,14 +127,7 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
        Physical keyboard also works; F/X/Z/C are the original arrows.</p>
   </section>
   <section class="side">
-  <section class="panel">
-    <div class="legend">Click a modifier once for a one-shot, or use your keyboard.</div>
-    <div id="keys" class="keys"></div>
-    <p class="help">Esc returns. OK opens/runs. SHIFT capitalises, CTRL/ALT
-       send control prefixes, FN toggles function keys. SYM switches this
-       keypad to the blue symbol layer; click SYM again (BASE) to return.</p>
-  </section>
-  <section class="panel">
+  <section class="panel" id="token-panel">
     <div class="legend">WARDRIVE UPLOAD TOKENS // WiGLE + WDGoWars</div>
     <div class="tokenrow">
       <label for="wigle-token">WiGLE API TOKEN <span id="wigle-state" class="badge">...</span></label>
@@ -144,7 +141,15 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
     <div id="config-status">Reading saved state...</div>
     <p class="help">Tokens stay on the card in an owner-only file and are never
        echoed to this page. Blank fields keep the existing value. Use
-       WIGLE UPLOAD, WDG UPLOAD or UPLOAD BOTH in the wardrive payload.</p>
+       WIGLE UPLOAD, WDG UPLOAD or UPLOAD BOTH in the wardrive payload.
+       The header API KEYS button jumps back to this panel.</p>
+  </section>
+  <section class="panel">
+    <div class="legend">Click a modifier once for a one-shot, or use your keyboard.</div>
+    <div id="keys" class="keys"></div>
+    <p class="help">Esc returns. OK opens/runs. SHIFT capitalises, CTRL/ALT
+       send control prefixes, FN toggles function keys. SYM switches this
+       keypad to the blue symbol layer; click SYM again (BASE) to return.</p>
   </section>
   <section class="panel">
     <div class="legend">ACCESS URL / evidence files</div>
@@ -222,6 +227,11 @@ function pressButton(key,kind){
 }
 
 document.getElementById('term').onclick=()=>sendKey('t', []);
+document.getElementById('api-keys').onclick=()=>{
+  document.getElementById('token-panel').scrollIntoView(
+    {behavior:'smooth',block:'start'});
+  document.getElementById('wigle-token').focus({preventScroll:true});
+};
 
 window.addEventListener('keydown',e=>{
   if(e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
@@ -289,10 +299,14 @@ document.getElementById('observer').onclick=()=>{
 async function loadConfig(){
   try{
     const c=await fetch('/api/config',{cache:'no-store'}).then(r=>r.json());
-    document.getElementById('wigle-state').textContent=c.wigle_token?'SET':'EMPTY';
-    document.getElementById('wdg-state').textContent=c.wdgwars_key?'SET':'EMPTY';
+    const w=!!c.wigle_token, d=!!c.wdgwars_key;
+    document.getElementById('wigle-state').textContent=w?'SET':'EMPTY';
+    document.getElementById('wdg-state').textContent=d?'SET':'EMPTY';
+    document.getElementById('token-badge').textContent=
+      `TOKENS: ${w?'W':'-'}${d?'D':'-'}`;
   }catch(_){
     document.getElementById('config-status').textContent='token status unavailable';
+    document.getElementById('token-badge').textContent='TOKENS: ??';
   }
 }
 async function saveTokens(){

@@ -118,8 +118,9 @@ erase them. Legacy `wigle`/`wdg_key`/`wdg` entries are still accepted by all
 upload paths and shown as `SET` in the device UI.
 
 They can also be saved from the **Virtual Zero web UI** at
-`http://<device-ip>:8080`: the **WARDRIVE UPLOAD TOKENS** panel has password
-fields for WiGLE and WDGoWars. The page only reports `SET`/`EMPTY`, never the
+`http://<device-ip>:8080`: the **WARDRIVE UPLOAD TOKENS** panel is the first
+sidebar panel (before the keypad), and the header **API KEYS** button jumps to
+it. It has password fields for WiGLE and WDGoWars. The page only reports `SET`/`EMPTY`, never the
 token itself, and the saved config is excluded from the web file browser. The
 WiGLE field accepts `username:apitoken` or a full `Basic <token>` value; paste
 the WDGoWars key into the other field. Leaving one field blank keeps the token

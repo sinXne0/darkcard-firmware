@@ -101,7 +101,11 @@ to the blue symbol buttons; `FN` selects function/navigation keys), or just
 type on your computer keyboard. `F/X/Z/C` keep their original Cardputer Zero
 arrow behaviour, `OK` opens/runs and `Esc` goes back.
 
-The **WARDRIVE UPLOAD TOKENS** panel saves credentials directly to the card.
+The **WARDRIVE UPLOAD TOKENS** panel is the first panel in the right-hand
+sidebar, directly under the header; on a narrow screen it appears before the
+keypad. The header **API KEYS** button jumps straight to it, and the header
+badge shows `TOKENS: W/D` (`W`/`D` when WiGLE / WDGoWars credentials are set).
+The panel saves credentials directly to the card.
 WiGLE accepts `username:apitoken` (converted to `Basic <base64>` on the card) or
 a complete `Basic <token>` value; WDGoWars accepts its API key. Both fields are
 password inputs, the page reports only `SET`/`EMPTY`, and no saved token is ever
