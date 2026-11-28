@@ -147,6 +147,7 @@ class Launcher:
         self.setup_step = 0
         self.setup_sel = 0
         self.setup_error = ""
+        self.setup_cancelable = False
         self.pin_value = ""
         self.pin_error = ""
         if not setup_state.get("complete"):
@@ -169,12 +170,15 @@ class Launcher:
             "ota_channel": str(state.get("ota_channel", "stable") or "stable"),
         }
 
-    def start_setup(self) -> None:
+    def start_setup(self, cancelable: bool = False) -> None:
         """Enter (or re-enter) the wizard from boot or Settings -> RUN SETUP."""
         self.setup_values = self.setup_defaults(onboarding.load())
         self.setup_step = 0
         self.setup_sel = 0
         self.setup_error = ""
+        # First boot has no previous dashboard to return to. A manual rerun
+        # from Settings can be cancelled at the welcome screen with Esc.
+        self.setup_cancelable = bool(cancelable)
         self.mode = "setup"
 
     def apply_timezone(self, zone: str) -> str:
@@ -187,13 +191,15 @@ class Launcher:
     def draw_setup(self) -> Image.Image:
         step = self.setup_step
         if step == 0:
+            footer = ("OK ACKNOWLEDGE  ESC CANCEL" if self.setup_cancelable
+                      else "OK ACKNOWLEDGE")
             return self.draw_lines("FIRST RUN", [
                 "DARKCARD ZERO // SETUP",
                 "AUTHORISED USE ONLY",
                 "I accept responsibility for",
                 "work under my authorised scope.",
                 "OK ACKNOWLEDGE",
-            ], "OK ACKNOWLEDGE")
+            ], footer)
         if step in (1, 2):
             label = "OPERATOR NAME" if step == 1 else "TIMEZONE"
             return self.draw_lines("FIRST RUN", [
@@ -271,6 +277,8 @@ class Launcher:
         if step == 0:
             if key in ("ok", "c", "l"):
                 self.setup_prompt_text(1)
+            elif self.setup_cancelable and key in ("esc", "bs", "z"):
+                self.mode = "home"
             else:
                 self.setup_error = "OK TO ACKNOWLEDGE"
             return
@@ -1368,7 +1376,7 @@ class Launcher:
                 elif choice == 7:
                     # Hand control back to the run loop so the wizard (or the
                     # PIN lock it may create) actually gets drawn.
-                    self.start_setup()
+                    self.start_setup(cancelable=True)
                     return
                 else:
                     return

@@ -53,7 +53,8 @@ partitions and asks for typed confirmation. It erases the card.
   shows a masked PIN prompt before the dashboard. The PIN is stored as a salted
   PBKDF2 digest, never as plaintext.
 - **Settings → RUN SETUP** replays the wizard when you want to change those
-  choices. The home screen returns as soon as setup finishes.
+  choices. `Esc` at the welcome screen cancels a manual rerun; the home screen
+  returns as soon as setup finishes.
 - The home screen is a dark Pager-style dashboard with **Events**, **Payloads**,
   **Recon**, **Wired**, **Settings**, **Terminal**, **Apps** and **Store** panels.
 - Navigate panels with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).

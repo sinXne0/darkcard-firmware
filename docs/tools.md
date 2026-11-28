@@ -208,7 +208,8 @@ script delays the UI. `OK` moves forward, `Esc` steps back, and the wizard asks
 for:
 
 1. **Authorised-use acknowledgement** — `OK` accepts responsibility for work
-   under the operator's authorised scope.
+   under the operator's authorised scope. On a manual rerun, `Esc` cancels and
+   returns to the dashboard; on first boot the acknowledgement is mandatory.
 2. **Operator name** — free-form text, stored in the setup record.
 3. **Timezone** — a zoneinfo name such as `Europe/Berlin`; blank means `UTC`.
    It is applied with `sudo -n timedatectl set-timezone`.
@@ -223,7 +224,8 @@ for:
 State lives in `$DARKCARD_DATA/setup.json` (`~/.local/share/darkcard/setup.json`
 by default) with owner-only permissions. **Settings → RUN SETUP** replays the
 wizard; it reads the existing values first, and returns control to the launcher
-so the wizard or a newly created PIN lock is drawn immediately.
+so the wizard or a newly created PIN lock is drawn immediately. Cancelling at
+the welcome screen leaves the saved setup untouched.
 
 ## Settings
 

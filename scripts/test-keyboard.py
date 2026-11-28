@@ -1269,7 +1269,8 @@ check("setup handoff unchanged",
       launcher_source.index("self.screen.show(self.draw_active())") <
       launcher_source.index("READY_FLAG.touch(exist_ok=True)"), True)
 check("settings rerun hands back to run loop",
-      "self.start_setup()\n                    return" in launcher_source, True)
+      "self.start_setup(cancelable=True)\n                    return"
+      in launcher_source, True)
 check("virtual sessions skip boot markers",
       "if first and not self.virtual:" in launcher_source, True)
 check("virtual sessions skip rollback",
@@ -1368,9 +1369,11 @@ with tempfile.TemporaryDirectory() as td:
         locked.handle_lock_key(digit)
     locked.handle_lock_key("ok")
     check("pin unlocks launcher", locked.mode, "home")
-    locked.start_setup()
+    locked.start_setup(cancelable=True)
     check("settings rerun enters wizard", locked.mode, "setup")
     check("rerun starts at welcome", locked.setup_step, 0)
+    locked.handle_setup_key("esc")
+    check("settings rerun can cancel", locked.mode, "home")
 
 os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
 onboarding._data()
