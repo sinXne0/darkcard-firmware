@@ -123,6 +123,7 @@ class Launcher:
         self.keys = keys or Keyboard()
         # Virtual sessions run the same feedback code but never touch ALSA.
         self.sound = soundfx.Sound(virtual=self.virtual)
+        self.sound_status = ""
         self.selected = 0
         self.mode = "home"
         self.panel_item = 0
@@ -1383,11 +1384,12 @@ class Launcher:
         while True:
             state = self.sound.state()
             enable = "ON" if state["enabled"] else "OFF"
+            status = self.sound_status or "3 PLAYS TEST CUE"
             self.screen.show(self.draw_lines("SOUND", [
                 "AUDIO FEEDBACK",
                 f"SOUND {enable}",
                 f"VOLUME {state['volume']}% SOFTVOL",
-                "NAV / SCAN / CAPTURE / OTA",
+                f"TEST {status}",
                 "OK TOGGLE  1 VOL-  2 VOL+",
                 "3 TEST  ESC BACK",
             ], "OK TOGGLE  1/2 VOLUME  3 TEST  ESC BACK"))
@@ -1405,7 +1407,7 @@ class Launcher:
                 self.sound.set_volume(state["volume"] + 10)
                 self.play_sound("nav")
             elif k == "3":
-                self.play_sound("scan")
+                _played, self.sound_status = self.sound.test("scan")
             self.frame += 1
 
     def show_settings(self) -> None:

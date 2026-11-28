@@ -246,7 +246,8 @@ The launcher's **SETTINGS** tile opens:
 - **Run setup** — replays the first-run wizard in place. Existing values are
   preloaded; completing it with a PIN immediately locks the launcher.
 - **Sound** — toggles UI feedback (`OK`), adjusts the softvol in 10% steps
-  (`1` down, `2` up) and plays a test cue (`3`).
+  (`1` down, `2` up) and plays a test cue (`3`) that reports whether ALSA
+  accepted it.
 
 ## UI sounds
 
@@ -257,10 +258,14 @@ start/completion, OTA results and boot. Cues are synthesised once with the
 Python standard library and cached under `$DARKCARD_DATA/sounds`; settings live
 in `$DARKCARD_DATA/sound.json` with owner-only permissions. Feedback is enabled
 by default at **55%**, and the player sets the ES8389 `Master` softvol to that
-value before the first cue. Playback is fire-and-forget through
-`aplay -q -D default`; if ALSA or the speaker is unavailable, the UI simply
-stays silent. Virtual web sessions use the same code paths but skip ALSA and
-mixer access entirely.
+value. The softvol control only appears after the first PCM open, so a failed
+mixer call is retried instead of being cached as configured. Before playback the
+player also forces the DAPM `Speaker` pin on and sets both DAC playback volumes
+to maximum; the softvol keeps the actual output quiet. Playback is
+fire-and-forget through `aplay -q -D default`; if ALSA or the speaker is
+unavailable, the UI simply stays silent. **Settings → SOUND → 3** plays the cue
+synchronously and displays the ALSA result on the panel. Virtual web sessions
+use the same code paths but skip ALSA and mixer access entirely.
 
 ## Kali Terminal
 

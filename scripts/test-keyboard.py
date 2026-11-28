@@ -78,6 +78,7 @@ def make_launcher(events):
     ui.panel_item = 0
     ui.last_key = ""
     ui.last_key_at = 0.0
+    ui.sound_status = ""
     ui.reset_modifiers()
     return ui
 
@@ -1379,8 +1380,8 @@ with tempfile.TemporaryDirectory() as td:
 os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
 onboarding._data()
 
-# UI sounds: generated WAVs, default-on low volume, full feedback and no
-# hardware access from virtual sessions.
+# UI sounds: generated WAVs, default-on low volume, forced ES8389 speaker
+# route, mixer retries and no hardware access from virtual sessions.
 sound_source = Path(sound.__file__).read_text()
 check("sound settings item", "SOUND" in launcher.SETTINGS_ITEMS, True)
 check("sound default volume", sound.DEFAULT_VOLUME, 55)
@@ -1388,7 +1389,16 @@ check("sound cues present", all(cue in sound.CUES for cue in (
     "nav", "select", "back", "error", "pin", "scan", "done", "capture",
     "capture_done", "ota", "boot")), True)
 check("sound uses quiet aplay",
-      '["aplay", "-q", "-D", "default"' in sound_source, True)
+      '["aplay", "-q", "-D", "default", str(wav)]' in sound_source, True)
+check("sound route enables speaker", all(text in sound_source for text in (
+    '"Speaker", "on"', '"DACL Playback Volume", "255"',
+    '"DACR Playback Volume", "255"', "def configure_route")), True)
+check("sound retries failed mixer",
+      "self._volume_applied = ok" in sound_source and
+      "apply_volume(force=True)" in sound_source, True)
+check("sound test status",
+      'def test(self, cue: str = "scan")' in sound_source and
+      "TEST {status}" in launcher_source, True)
 check("sound never raises from playback",
       "def play(self, cue: str) -> bool" in sound_source and
       "except (OSError, ValueError):" in sound_source, True)
@@ -1434,8 +1444,20 @@ with tempfile.TemporaryDirectory() as td:
         def poll(self):
             return 0
 
+    class FakeSoundResult:
+        def __init__(self, returncode=0, stderr=b""):
+            self.returncode = returncode
+            self.stdout = b""
+            self.stderr = stderr
+
+    master_fail = [True]
+
     def fake_sound_run(command, **kwargs):
-        mixer.append(command)
+        mixer.append(list(command))
+        if (list(command[:6]) == sound._MASTER_CONTROL and master_fail[0]):
+            master_fail[0] = False
+            return FakeSoundResult(1, b"no softvol control")
+        return FakeSoundResult(0, b"")
 
     real_popen, real_sound_run = sound.subprocess.Popen, sound.subprocess.run
     real_monotonic = sound.time.monotonic
@@ -1450,8 +1472,16 @@ with tempfile.TemporaryDirectory() as td:
               ["aplay", "-q", "-D", "default", str(wav)])
         check("aplay output detached", spawned[-1].kwargs["stdout"],
               sound.subprocess.DEVNULL)
-        check("softvol applied", mixer[0],
-              ["amixer", "-q", "-D", "default", "sset", "Master", "55%"])
+        check("speaker route forced", all(control in mixer for control in (
+              ["amixer", "-q", "-D", "default", "sset", "Speaker", "on"],
+              ["amixer", "-q", "-D", "default", "sset",
+               "DACL Playback Volume", "255"],
+              ["amixer", "-q", "-D", "default", "sset",
+               "DACR Playback Volume", "255"])), True)
+        master_calls = [c for c in mixer if c[:6] == sound._MASTER_CONTROL]
+        check("softvol control retried", len(master_calls) >= 2, True)
+        check("softvol marked only on success", player._volume_applied, True)
+        check("speaker route remembered", player._route_ready, True)
         clock[0] += 0.01
         check("sound debounced", player.play("nav"), False)
         clock[0] += 1.0
@@ -1463,6 +1493,25 @@ with tempfile.TemporaryDirectory() as td:
         check("volume clamps low", player.set_volume(10)["volume"], 20)
         check("volume saved", sound.load()["volume"], 20)
         check("aplay never waited", len(spawned), 2)
+        check("sound test reports success", player.test("scan"),
+              (True, "TEST SENT"))
+        check("sound test played a cue",
+              [c for c in mixer if c[0] == "aplay"][-1],
+              ["aplay", "-q", "-D", "default", str(sound.wav_path("scan"))])
+
+        def fake_aplay_fail(command, **kwargs):
+            mixer.append(list(command))
+            if command[0] == "aplay":
+                return FakeSoundResult(1, b"ALSA lib: Device busy\n")
+            return FakeSoundResult(0, b"")
+
+        sound.subprocess.run = fake_aplay_fail
+        try:
+            ok, status = player.test("scan")
+            check("sound test reports ALSA failure",
+                  (ok, "Device busy" in status), (False, True))
+        finally:
+            sound.subprocess.run = fake_sound_run
     finally:
         sound.subprocess.Popen = real_popen
         sound.subprocess.run = real_sound_run
@@ -1489,14 +1538,19 @@ with tempfile.TemporaryDirectory() as td:
     key_ui.note_key("z")
     check("wizard confirm and back cues", played, ["select", "back"])
 
-    sound.subprocess.Popen = lambda *a, **kw: (_ for _ in ()).throw(
-        AssertionError("virtual session called aplay"))
+    def no_hardware(*args, **kwargs):
+        raise AssertionError("virtual session touched ALSA")
+
+    sound.subprocess.Popen = no_hardware
+    sound.subprocess.run = no_hardware
     try:
         virtual_ui = make_launcher([])
         virtual_ui.sound = sound.Sound(virtual=True)
         for key in ("x", "ok", "esc"):
             virtual_ui.note_key(key)
         virtual_ui.play_sound("scan")
+        check("virtual sound test is silent",
+              virtual_ui.sound.test("scan"), (False, "VIRTUAL SILENT"))
         toggle_keys = FakeKeys([("ok", 1, 28), ("esc", 1, 1)])
         toggle_ui = make_launcher([])
         toggle_ui.keys = toggle_keys
@@ -1507,6 +1561,7 @@ with tempfile.TemporaryDirectory() as td:
         check("virtual sessions skip ALSA", True, True)
     finally:
         sound.subprocess.Popen = real_popen
+        sound.subprocess.run = real_sound_run
 
 os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
 onboarding._data()

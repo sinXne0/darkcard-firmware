@@ -3,7 +3,10 @@
 
 Every cue is a short WAV synthesised with the standard library and cached under
 ``$DARKCARD_DATA/sounds``.  Playback is fire-and-forget through ALSA's
-``aplay``; if ALSA or the speaker is unavailable the UI keeps working silently.
+``aplay``. Before each cue the player also forces the card's DAPM speaker pin
+and DAC volumes on, and retries the softvol control after the first PCM open;
+the ES8389 softvol does not exist until ALSA has opened the device. If ALSA or
+the speaker is unavailable the UI keeps working silently.
 
 The cues are deliberately short, low and monotonic: field-hardware blips, not
 chimes or cartoon effects.  State lives in ``sound.json`` beside the other
@@ -33,6 +36,19 @@ MIN_VOLUME = 20
 MAX_VOLUME = 80
 # Peak sample amplitude. The tones stay quiet even before the softvol control.
 PEAK = 0.16
+
+# The ES8389 softvol control only appears after the first PCM open, so mixer
+# setup has to be retried rather than marked applied after one failure.
+ROUTE_CONTROLS = (
+    ("Speaker", "on"),
+    ("DACL Playback Volume", "255"),
+    ("DACR Playback Volume", "255"),
+)
+OPTIONAL_ROUTE_CONTROLS = (
+    ("Speaker Switch", "on"),
+)
+ROUTE_RETRY_SECONDS = 0.5
+_MASTER_CONTROL = ["amixer", "-q", "-D", "default", "sset", "Master"]
 
 # Each cue is a short list of (start_hz, end_hz, seconds, level) segments.
 # A zero-frequency segment is a pause between notes. Everything is generated
@@ -185,6 +201,8 @@ class Sound:
         self._last: dict[str, float] = {}
         self._children: deque = deque()
         self._volume_applied = False
+        self._route_ready = False
+        self._route_at = 0.0
 
     def state(self) -> dict:
         return load()
@@ -203,19 +221,80 @@ class Sound:
         self._volume_applied = False
         return save(state)
 
-    def apply_volume(self) -> None:
-        """Best-effort softvol setup for the ES8389 default PCM."""
-        if self.virtual or self._volume_applied:
-            return
-        self._volume_applied = True
-        command = ["amixer", "-q", "-D", "default", "sset", "Master",
-                   f"{load()['volume']}%"]
+    def _run(self, command: list[str], timeout: float) -> subprocess.CompletedProcess | None:
+        """Run a short ALSA helper; failures never reach the launcher."""
         try:
-            subprocess.run(command, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=2, check=False)
+            return subprocess.run(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=timeout, check=False)
         except (OSError, subprocess.SubprocessError):
-            pass
+            return None
+
+    def _set_control(self, control: str, value: str) -> bool:
+        if control == "Master":
+            command = _MASTER_CONTROL + [value]
+        else:
+            command = ["amixer", "-q", "-D", "default", "sset", control, value]
+        result = self._run(command, 2.0)
+        return result is not None and result.returncode == 0
+
+    def configure_route(self, force: bool = False) -> bool:
+        """Enable the speaker pin and undo any muted ES8389 DAC defaults."""
+        if self.virtual:
+            return False
+        now = time.monotonic()
+        if self._route_ready:
+            return True
+        if not force and now - self._route_at < ROUTE_RETRY_SECONDS:
+            return False
+        self._route_at = now
+        ok = True
+        for control, value in ROUTE_CONTROLS:
+            # Call every control; a failed one must not skip the rest.
+            ok = self._set_control(control, value) and ok
+        for control, value in OPTIONAL_ROUTE_CONTROLS:
+            self._set_control(control, value)
+        if ok:
+            self._route_ready = True
+        return ok
+
+    def apply_volume(self, force: bool = False) -> bool:
+        """Best-effort softvol setup for the ES8389 default PCM."""
+        if self.virtual:
+            return False
+        if self._volume_applied and not force:
+            return True
+        ok = self._set_control("Master", f"{load()['volume']}%")
+        # Only remember success: the softvol control appears on first PCM open.
+        self._volume_applied = ok
+        return ok
+
+    def test(self, cue: str = "scan") -> tuple[bool, str]:
+        """Synchronously play one cue and report what ALSA accepted."""
+        if self.virtual:
+            return False, "VIRTUAL SILENT"
+        if cue not in CUES:
+            return False, "BAD CUE"
+        if not load()["enabled"]:
+            return False, "SOUND OFF"
+        wav = ensure(cue)
+        if wav is None:
+            return False, "WAV FAILED"
+        route_ok = self.configure_route(force=True)
+        volume_ok = self.apply_volume(force=True)
+        result = self._run(["aplay", "-q", "-D", "default", str(wav)], 6.0)
+        if result is None:
+            return False, "APLAY MISSING"
+        if result.returncode not in (0, None):
+            detail = (result.stderr or result.stdout or b"")
+            if isinstance(detail, str):
+                lines = detail.strip().splitlines()
+            else:
+                lines = detail.decode("utf-8", "replace").strip().splitlines()
+            return False, (lines[-1][:36] if lines else "APLAY FAILED")
+        if not route_ok or not volume_ok:
+            return True, "PLAYED / MIXER RETRY"
+        return True, "TEST SENT"
 
     def _reap(self) -> None:
         while self._children:
@@ -242,6 +321,7 @@ class Sound:
         wav = ensure(cue)
         if wav is None:
             return False
+        self.configure_route()
         self.apply_volume()
         command = ["aplay", "-q", "-D", "default", str(wav)]
         try:
@@ -250,4 +330,10 @@ class Sound:
                 stderr=subprocess.DEVNULL, close_fds=True))
         except (OSError, ValueError):
             return False
+        # Opening the PCM creates the ES8389 softvol control. Retry immediately
+        # so the next cue (and the SOUND test) uses the configured volume.
+        if not self._volume_applied:
+            self.apply_volume(force=True)
+        if not self._route_ready:
+            self.configure_route()
         return True

@@ -74,7 +74,9 @@ partitions and asks for typed confirmation. It erases the card.
 - **Settings → VIRTUAL WEB UI** shows the address and start/stop controls for the
   browser-accessible virtual Cardputer Zero (`http://<device-ip>:8080`).
 - **Settings → SOUND** toggles the quiet UI feedback. It is on by default at a
-  low 55% softvol; `1`/`2` lower/raise the volume and `3` plays a test cue.
+  low 55% softvol; `1`/`2` lower/raise the volume and `3` plays a test cue and
+  shows the ALSA result. The player also forces the ES8389 speaker pin and DAC
+  volumes on and retries the softvol control after the first PCM opens.
   Movement, selection, back, scans, captures, OTA results, PIN rejection and
   boot each have a short generated tone. Virtual browser sessions are silent and
   never touch the card's ALSA device.
