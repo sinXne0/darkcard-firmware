@@ -89,6 +89,14 @@ to the blue symbol buttons; `FN` selects function/navigation keys), or just
 type on your computer keyboard. `F/X/Z/C` keep their original Cardputer Zero
 arrow behaviour, `OK` opens/runs and `Esc` goes back.
 
+The **OPEN KALI TERMINAL (T)** button above the virtual LCD (or the `T`
+shortcut) opens the real on-device Kali shell. It is a PTY running `bash` on
+the Cardputer itself, not JavaScript in the browser: keystrokes are sent into
+the launcher and the shell's output is rendered back into the virtual LCD. Type
+normally with the on-screen keypad or computer keyboard, press `OK`/`Enter` to
+run a command and `Esc` to return to the launcher. `Fn+Esc` sends a raw ESC to
+programs such as `vi`.
+
 Payloads, Wi‑Fi setup and the Kali terminal work in the virtual session; the
 official **APP STORE** binary and Store apps remain device-only because they
 take over the real LCD. The service listens on `0.0.0.0:8080` with **no

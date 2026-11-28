@@ -92,6 +92,12 @@ full keypad (SHIFT, SYM, FN, CTRL, ALT and a symbol layer) and also accepts your
 computer keyboard. Store apps and the official App Store binary still run on the
 physical LCD.
 
+Use **OPEN KALI TERMINAL (T)** on the web page, or press `T`, to open a complete
+Kali terminal in the virtual session. It is a real interactive `bash` PTY
+running on the Cardputer, not a browser emulator: commands execute on the card
+and output is drawn into the virtual LCD. Type with the on-screen or computer
+keyboard, press `OK`/`Enter` to run and `Esc` to go back.
+
 The web service has no authentication and listens on the local network only by
 convention; use it on a network you trust.
 

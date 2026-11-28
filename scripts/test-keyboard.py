@@ -8,6 +8,7 @@ import json
 import struct
 import sys
 import tempfile
+import threading
 from collections import deque
 from pathlib import Path
 
@@ -234,6 +235,9 @@ check("web symbol layer", "const SYM_ROWS" in web_source and
 check("web app read shim", "def read(self, timeout" in web_source, True)
 check("web frame endpoint", 'path == "/frame.png"' in web_source, True)
 check("web key endpoint", 'path != "/api/key"' in web_source, True)
+check("web terminal button",
+      'OPEN KALI TERMINAL' in web_source and
+      "sendKey('t', [])" in web_source, True)
 build_source = (ROOT / "packaging/build_deb.sh").read_text()
 check("web launcher packaged", "$PKG/usr/bin/darkcard-web" in build_source,
       True)
@@ -494,5 +498,46 @@ check("package ships boot gif", "assets/boot.gif" in build_source, True)
 check("package ships boot service", "darkcard-boot.service" in build_source, True)
 check("boot service masks static splash", "ln -sfn /dev/null" in build_source, True)
 
+# The web session drives the same real PTY as the LCD session: the command must
+# reach bash on this host and the terminal thread must exit cleanly on Esc.
 launcher.time.monotonic = _real_monotonic
+terminal.time.monotonic = _real_monotonic
+seen: list[str] = []
+done = threading.Event()
+real_render = terminal.Renderer.render
+
+
+def capture_render(self, scr, buf, status, cursor):
+    text = "".join("".join(line) for line in buf.lines)
+    seen.append(text)
+    if "dcweb" in text:
+        done.set()
+    return real_render(self, scr, buf, status, cursor)
+
+
+web_term_keys = webdevice.WebKeys()
+web_term_ui = launcher.Launcher(screen=webdevice.WebScreen(),
+                                keys=web_term_keys)
+terminal.Renderer.render = capture_render
+term_thread = threading.Thread(target=terminal.run_terminal,
+                               args=(web_term_ui,), daemon=True)
+try:
+    term_thread.start()
+    for ch in "echo dcweb":
+        key = "space" if ch == " " else ch
+        web_term_keys.push(key, 1)
+        web_term_keys.push(key, 0)
+    web_term_keys.push("ok", 1)
+    web_term_keys.push("ok", 0)
+    done.wait(6)
+    web_term_keys.push("esc", 1)
+    web_term_keys.push("esc", 0)
+    term_thread.join(5)
+finally:
+    terminal.Renderer.render = real_render
+    web_term_keys.close()
+check("web terminal command", done.is_set(), True)
+check("web terminal output", any("dcweb" in text for text in seen), True)
+check("web terminal exits", term_thread.is_alive(), False)
+
 print("all keyboard checks passed")

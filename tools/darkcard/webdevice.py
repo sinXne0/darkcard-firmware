@@ -70,6 +70,9 @@ button:hover{border-color:var(--green);color:var(--green)}
 button.active{background:#1c241d;border-color:var(--green);color:var(--green)}
 button.wide{grid-column:span 2}
 button.ok{color:var(--green);border-color:var(--dim)}
+button.term{display:block;width:100%;min-height:38px;margin:8px 0 0;
+       color:var(--green);border-color:var(--green);background:#182018;
+       letter-spacing:1px}
 .legend{margin-bottom:8px;color:var(--cyan);font-size:11px}
 </style>
 </head>
@@ -78,7 +81,9 @@ button.ok{color:var(--green);border-color:var(--dim)}
 <main>
   <section class="panel">
     <img id="lcd" src="/frame.png" alt="Virtual Cardputer Zero LCD" width="960" height="510">
+    <button id="term" class="term" type="button">OPEN KALI TERMINAL (T) // runs on the card</button>
     <p class="help">Same launcher, payloads and Kali terminal as the device.
+       The button (or `T`) opens a real Kali shell on the card, not in the browser.
        Physical keyboard also works; F/X/Z/C are the original arrows.</p>
   </section>
   <section class="panel">
@@ -148,6 +153,8 @@ function pressButton(key,kind){
   }
   sendKey(key,[...latched]);
 }
+
+document.getElementById('term').onclick=()=>sendKey('t', []);
 
 window.addEventListener('keydown',e=>{
   if(['Shift','Control','Alt','Meta','Fn'].includes(e.key)){e.preventDefault();return;}
