@@ -114,7 +114,9 @@ to reconnect each time.
 
 **Settings → WIFI TOOLS** is an original DarkCard menu that works with or
 without the Alfa/USB adapter. It prefers the Alfa when present;
-**SCAN TARGETS** also works with the built-in `wlan0` via a passive `iw` scan.
+**SCAN TARGETS** also works with the built-in `wlan0`: it tries every managed
+radio with passive `iw` and falls back to NetworkManager when a driver reports
+no results while associated.
 **CAPTURE HANDSHAKE** and **DEAUTH BURST** use an existing monitor adapter when
 one is available, otherwise they create a temporary `darkcardmon` monitor VIF on
 the selected radio and remove it when the action finishes. Select a WPA network

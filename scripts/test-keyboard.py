@@ -553,6 +553,7 @@ IW_SCAN_OUTPUT = (
     "    SSID: HomeNet\n"
     "    RSN:     * Version: 1\n"
 )
+NMCLI_SCAN_OUTPUT = "HomeNet|AA:BB:CC:DD:EE:FF|6|70|WPA2\n"
 
 
 with tempfile.TemporaryDirectory() as td:
@@ -614,7 +615,7 @@ class FakeProc:
 
 
 tool_calls: list[list[str]] = []
-wifi_env = {"ifaces": ["wlan1"], "monitor": True}
+wifi_env = {"ifaces": ["wlan1"], "monitor": True, "iw_empty": False}
 monitor_vif = {"added": 0, "deleted": 0, "up": 0, "tuned": 0}
 
 
@@ -627,6 +628,8 @@ def fake_tools_run(command, timeout=15):
         iface = command[2]
         if iface not in wifi_env["ifaces"]:
             return "error: no such device"
+        if wifi_env.get("iw_empty"):
+            return ""
         return IW_SCAN_OUTPUT.replace("(on wlan1)", f"(on {iface})")
     if len(command) == 4 and command[:2] == ["iw", "dev"] and \
             command[3] == "info":
@@ -646,6 +649,8 @@ def fake_tools_run(command, timeout=15):
     if command == ["iw", "dev", apps.MONITOR_IFACE, "set", "channel", "6"]:
         monitor_vif["tuned"] += 1
         return ""
+    if command[:1] == ["nmcli"]:
+        return NMCLI_SCAN_OUTPUT
     if command[:3] == ["ip", "-br", "link"]:
         return f"{wifi_env['ifaces'][0]} UP\n"
     return ""
@@ -738,6 +743,24 @@ with tempfile.TemporaryDirectory() as td:
               ["iw", "dev", "wlan0", "scan"] in tool_calls, True)
         check("built-in scan stays managed",
               [c for c in tool_calls if "monitor" in c], [])
+
+        # Some built-in radios return no iw scan results while associated;
+        # NetworkManager still sees nearby APs and must be used as fallback.
+        wifi_env["iw_empty"] = True
+        tool_calls.clear()
+        fallback = apps.WifiTools(screen=webdevice.WebScreen(),
+                                  keys=webdevice.WebKeys())
+        fallback.selected = 1
+        fallback.on_key("ok")
+        finish_scan(fallback)
+        check("nmcli fallback target found",
+              [n["ssid"] for n in fallback.networks], ["HomeNet"])
+        check("nmcli fallback command",
+              any(c[:1] == ["nmcli"] for c in tool_calls), True)
+        check("nmcli fallback reports targets", fallback.status,
+              "1 targets [wlan0]")
+        fallback.keys.close()
+        wifi_env["iw_empty"] = False
 
         # Capture and deauth also work without Alfa: capture creates a
         # temporary monitor VIF on the phy behind wlan0 and removes it when

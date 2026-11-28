@@ -74,24 +74,13 @@ class WifiRecon(App):
     def rescan(self):
         self.status = "scanning ..."
         self.sound.play("scan")
-        out = run(["iw", "dev"], timeout=5)
-        ifaces = re.findall(r"Interface\s+(\S+)", out)
-        if not ifaces:
-            self.networks = []
-            self.status = "no Wi-Fi interface (USB adapter?)"
-            self.sound.play("error")
-            return
-        # Passive recon should use the Alfa/USB adapter, not the connected
-        # wlan0 that is carrying the device's own network access.
-        iface = preferred_wifi_adapter()
-        if iface not in ifaces:
-            iface = ifaces[0]
-        scan = run(["iw", "dev", iface, "scan"], timeout=18)
+        found, iface, error = scan_wifi_targets()
         self.networks = [
             (net["ssid"], net["bssid"], net["sig"], net["chan"], net["sec"])
-            for net in parse_iw_scan(scan)
+            for net in found
         ]
-        self.status = f"{len(self.networks)} networks  [{iface}]"
+        self.status = (f"{len(self.networks)} networks  [{iface}]"
+                       if found else (error or "no networks found"))
         self.sound.play("done" if self.networks else "error")
 
     def tick(self):
@@ -192,6 +181,38 @@ def parse_iw_scan(raw: str) -> list[dict[str, str]]:
     return found[:8]
 
 
+def parse_nmcli_scan(iface: str) -> list[dict[str, str]]:
+    """Fallback target list for radios whose ``iw scan`` returns nothing."""
+    command = ["nmcli", "--terse", "--separator", "|",
+               "-f", "SSID,BSSID,CHAN,SIGNAL,SECURITY",
+               "device", "wifi", "list", "ifname", iface, "--rescan", "yes"]
+    raw = run(command, timeout=20)
+    if command_error(raw):
+        return []
+    found: list[dict[str, str]] = []
+    for line in raw.splitlines():
+        parts = line.split("|")
+        if len(parts) < 5:
+            continue
+        ssid, bssid, chan, sig, sec = (part.strip() for part in parts[:5])
+        if not re.fullmatch(r"[0-9A-Fa-f:]{17}", bssid):
+            continue
+        upper = sec.upper()
+        if "SAE" in upper or "WPA3" in upper:
+            sec = "WPA3"
+        elif "WPA2" in upper:
+            sec = "WPA2"
+        elif "WPA" in upper:
+            sec = "WPA"
+        else:
+            sec = sec or "open"
+        found.append({
+            "ssid": ssid or "(hidden)", "bssid": bssid,
+            "sig": sig or "?", "chan": chan or "?", "sec": sec,
+        })
+    return found[:8]
+
+
 def wifi_info(iface: str) -> dict[str, str]:
     raw = run(["iw", "dev", iface, "info"], timeout=5)
     match = re.search(r"type\s+(\S+)", raw)
@@ -283,6 +304,43 @@ def release_monitor(iface: str, created: bool, mode_changed: bool) -> None:
         run(["iw", "dev", iface, "del"], timeout=5)
     if mode_changed and iface:
         set_wifi_mode(iface, False)
+
+
+def scan_wifi_targets(preferred: str = "") -> tuple[list[dict[str, str]], str, str]:
+    """Passive scan across radios; no Alfa, monitor mode or injection needed.
+
+    ``iw`` is tried first. Radios that report nothing or reject the scan fall
+    back to NetworkManager, which often sees APs when a driver's ``iw`` scan
+    is restricted. Every candidate radio is tried, so a busy or unassociated
+    interface cannot hide nearby networks.
+    """
+    ifaces = [n for n in wifi_interfaces() if not n.endswith("mon")]
+    if not ifaces:
+        return [], "", "no Wi-Fi interface"
+    if preferred not in ifaces:
+        preferred = preferred_wifi_adapter()
+        if preferred not in ifaces:
+            preferred = ifaces[0]
+    ordered = [preferred] + [n for n in ifaces if n != preferred]
+    last_error = ""
+    for iface in ordered:
+        if wifi_info(iface)["mode"] == "monitor":
+            state = set_wifi_mode(iface, False)
+            if state.startswith("MODE FAIL"):
+                last_error = state
+                continue
+        raw = run(["iw", "dev", iface, "scan"], timeout=18)
+        if not command_error(raw):
+            found = parse_iw_scan(raw)
+            if found:
+                return found, iface, ""
+            last_error = "no targets"
+        else:
+            last_error = raw[:40] or "scan failed"
+        found = parse_nmcli_scan(iface)
+        if found:
+            return found, iface, ""
+    return [], ordered[0], last_error or "no targets"
 
 
 def parse_scan_csv(path: Path) -> list[dict[str, str]]:
@@ -489,20 +547,8 @@ class WifiTools(App):
             self.refresh_status()
 
     def _passive_scan_worker(self) -> None:
-        """Scan with ``iw`` in managed mode; no Alfa or monitor mode needed."""
-        ifaces = [n for n in wifi_interfaces() if not n.endswith("mon")]
-        if not ifaces:
-            self.scan_result = ([], "", "no Wi-Fi interface")
-            return
-        preferred = self.iface if self.iface in ifaces else ifaces[0]
-        ordered = [preferred] + [n for n in ifaces if n != preferred]
-        for iface in ordered:
-            raw = run(["iw", "dev", iface, "scan"], timeout=18)
-            if command_error(raw):
-                continue
-            self.scan_result = (parse_iw_scan(raw), iface, "")
-            return
-        self.scan_result = ([], ordered[0], "scan failed")
+        """Scan every radio in managed mode; no Alfa or monitor mode needed."""
+        self.scan_result = scan_wifi_targets(self.iface)
 
     def start_scan(self) -> None:
         """List targets with a passive scan that works on any Wi-Fi adapter."""

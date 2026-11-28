@@ -139,9 +139,11 @@ Alfa when present. Passive scanning never takes over the connected adapter or
 switches it to monitor mode.
 
 - **ADAPTER** — shows `iface mode state`; `OK` toggles managed/monitor mode.
-- **SCAN TARGETS** — runs a passive `iw dev <iface> scan` in the background and
-  lists up to eight WPA/WPA2 networks with channel and privacy. It works with
-  or without the Alfa adapter and shows `scanning ...` while it runs. `R`
+- **SCAN TARGETS** — runs a passive scan in the background and lists up to
+  eight WPA/WPA2 networks with channel and privacy. It tries every managed
+  radio, starting with the Alfa when present, and falls back to NetworkManager
+  when a built-in radio's `iw scan` sees nothing while associated. It works
+  with or without the Alfa adapter and shows `scanning ...` while it runs. `R`
   rescans; `OK` selects.
 - **CAPTURE HANDSHAKE** — starts a 90-second passive capture with
   `airodump-ng --bssid ... --channel ...`. It reuses an existing monitor
