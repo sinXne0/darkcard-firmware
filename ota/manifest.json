@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "1.0.14",
-  "package": "darkcard-tools_1.0.14_all.deb",
-  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.14/darkcard-tools_1.0.14_all.deb",
-  "sha256": "652d2cf39ca192d17d9b79e1c167270abc741dda116c105df4fe096cabd472ca",
-  "notes": "Add a local HTTP self-test to the virtual web UI, show service journal lines on failure, and explicitly bind port 8080 on all interfaces"
+  "version": "1.0.15",
+  "package": "darkcard-tools_1.0.15_all.deb",
+  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.15/darkcard-tools_1.0.15_all.deb",
+  "sha256": "5c6e32f500da50b4647c84afa9c0cd816a39b6a753a3c5b2cc7c0193a96ea128",
+  "notes": "Add an OPEN KALI TERMINAL button to the web UI for the real on-card bash PTY, with an end-to-end terminal test"
 }
