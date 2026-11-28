@@ -305,8 +305,11 @@ check("wifi tools settings action",
       "WifiTools(screen=self.screen, keys=self.keys).run()" in launcher_source,
       True)
 check("airodump privileged", "airodump-ng" in PRIVILEGED, True)
-check("wifi tools passive",
-      "no deauth" in Path(apps.__file__).read_text().lower(), True)
+check("aireplay privileged", "aireplay-ng" in PRIVILEGED, True)
+check("wifi tools deauth item",
+      "DEAUTH BURST" in Path(apps.__file__).read_text(), True)
+check("wifi tools deauth confirmed",
+      "PRESS OK AGAIN" in Path(apps.__file__).read_text(), True)
 
 apps_run = apps.run
 apps_calls: list[list[str]] = []
@@ -353,6 +356,9 @@ with tempfile.TemporaryDirectory() as td:
     check("handshake missing", apps.handshake_seen(log), False)
     log.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n")
     check("handshake found", apps.handshake_seen(log), True)
+check("deauth command shape",
+      apps.deauth_command("AA:BB:CC:DD:EE:FF", "wlan1"),
+      ["aireplay-ng", "--deauth", "5", "-a", "AA:BB:CC:DD:EE:FF", "wlan1"])
 
 
 class FakeProc:
@@ -374,7 +380,11 @@ class FakeProc:
         return 0
 
 
+tool_calls: list[list[str]] = []
+
+
 def fake_tools_run(command, timeout=15):
+    tool_calls.append(command)
     if command == ["iw", "dev"]:
         return "Interface wlan1\n"
     if command == ["iw", "dev", "wlan1", "info"]:
@@ -424,6 +434,20 @@ with tempfile.TemporaryDirectory() as td:
         tools.tick()
         check("wifi tools handshake result", tools.status, "HS CAPTURED")
         check("wifi tools capture done", tools.view, "menu")
+        tool_calls.clear()
+        tools.selected = 3
+        tools.on_key("ok")
+        check("wifi tools deauth view", tools.view, "deauth")
+        tools.on_key("ok")
+        check("wifi tools deauth armed", tools.confirm, True)
+        check("wifi tools no send before second OK", tool_calls, [])
+        tools.on_key("ok")
+        check("wifi tools deauth sent", tools.status, "DEAUTH SENT")
+        check("wifi tools deauth command", tool_calls[-1], [
+            "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
+            "AA:BB:CC:DD:EE:FF", "wlan1",
+        ])
+        check("wifi tools deauth back", tools.view, "menu")
         tools.keys.close()
     finally:
         apps.WIFI_DIR = old_dir

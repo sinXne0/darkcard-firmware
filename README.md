@@ -88,8 +88,10 @@ then list saved `.cap` files under
 `~/.local/share/darkcard/wifi/`. Use `OK` to run an item, `F/X` to move and
 `Esc` to go back or stop a running capture.
 
-Capture is passive: DarkCard sends no deauthentication or injection frames. Only
-test networks you own or are explicitly authorised to test.
+Capture is passive. A separate **DEAUTH BURST** item can send a short,
+confirmed 5-frame `aireplay-ng` burst at a WPA target you selected from the scan
+(`OK`, then `OK` again); it never floods. There is no injection or WPS attack.
+Only test networks you own or are explicitly authorised to test.
 
 ## Virtual Cardputer Zero (web UI)
 

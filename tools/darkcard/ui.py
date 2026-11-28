@@ -354,7 +354,7 @@ def menu_index(key: str, count: int, current: int) -> int | None:
 PRIVILEGED = {
     "iw", "ip", "nmcli", "bluetoothctl", "i2cdetect", "gpioinfo", "mode2",
     "pinctrl", "arecord", "libcamera-still", "rpicam-still", "ffmpeg",
-    "airodump-ng", "airmon-ng", "aircrack-ng", "iwlist",
+    "airodump-ng", "aireplay-ng", "airmon-ng", "aircrack-ng", "iwlist",
 }
 
 

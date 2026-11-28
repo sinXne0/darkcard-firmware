@@ -113,14 +113,20 @@ authentication** by design, so only expose it on a network you control.
 - **CAPTURE HANDSHAKE** — starts a 90-second passive capture with
   `airodump-ng --bssid ... --channel ...`. The screen counts down and shows
   `HS CAPTURED` if a WPA handshake appears in the log. `Esc` stops early.
+- **DEAUTH BURST** — after a WPA target is selected, shows the target BSSID and
+  requires `OK`, then `OK` again, before sending a short 5-frame `aireplay-ng`
+  burst to that AP. It is bounded by an 8-second timeout and never floods.
+  `Esc` cancels without sending anything.
 - **CAPTURES** — lists saved `~/.local/share/darkcard/wifi/hs_*.cap` files and
   marks those with a handshake in the matching log.
 - **AUTH NOTE** — on-screen reminder of the authorised-use rule.
 
-This is deliberately passive: no deauthentication, injection or WPS attack is
-sent. `airodump-ng`, `iw` and `ip` are added to the privileged-command list so
-the launcher can run them through `sudo -n` without prompting. Only capture on
-networks you own or are explicitly authorised to test.
+Capture itself stays passive. Deauthentication is a separate, explicitly
+confirmed action and is only offered for a WPA target already selected from the
+scan. There is no injection or WPS attack. `airodump-ng`, `aireplay-ng`, `iw`
+and `ip` are added to the privileged-command list so the launcher can run them
+through `sudo -n` without prompting. Use these tools only on networks you own
+or are explicitly authorised to test.
 
 ## Remembered Wi‑Fi
 

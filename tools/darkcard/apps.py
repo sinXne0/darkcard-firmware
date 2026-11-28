@@ -201,6 +201,11 @@ def handshake_seen(log: Path) -> bool:
     return "WPA handshake" in text or "WPA HALF" in text
 
 
+def deauth_command(bssid: str, iface: str, count: int = 5) -> list[str]:
+    """Short, targeted deauth burst; never a continuous flood."""
+    return ["aireplay-ng", "--deauth", str(count), "-a", bssid, iface]
+
+
 def capture_files() -> list[Path]:
     try:
         files = [p for p in WIFI_DIR.glob("hs_*")
@@ -215,8 +220,8 @@ class WifiTools(App):
 
     title = "DARKCARD // WIFI TOOLS"
     subtitle = "own networks only"
-    ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "CAPTURES",
-             "AUTH NOTE"]
+    ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "DEAUTH BURST",
+             "CAPTURES", "AUTH NOTE"]
     SCAN_SECONDS = 10
     CAPTURE_SECONDS = 90
 
@@ -228,6 +233,7 @@ class WifiTools(App):
         self.networks: list[dict[str, str]] = []
         self.target_sel = 0
         self.target: dict[str, str] | None = None
+        self.confirm = False
         self.files: list[Path] = []
         self.proc: subprocess.Popen | None = None
         self._log_fh = None
@@ -333,6 +339,28 @@ class WifiTools(App):
             self.view = "capture"
             self.status = "waiting for WPA handshake"
 
+    def send_deauth(self) -> None:
+        """Send a short confirmed burst; only on an authorised target."""
+        if self.proc is not None:
+            self.status = "BUSY: stop capture"
+            return
+        if self.target is None:
+            self.status = "scan targets first"
+            return
+        if "WPA" not in self.target["sec"].upper():
+            self.status = "WPA target only"
+            return
+        if wifi_info(self.iface)["mode"] != "monitor":
+            state = set_wifi_mode(self.iface, True)
+            if state.startswith("MODE FAIL"):
+                self.status = state
+                return
+        command = ["timeout", "8"] + deauth_command(
+            self.target["bssid"], self.iface)
+        result = run(command, timeout=10)
+        self.status = ("DEAUTH SENT" if not result.startswith("error:")
+                       else "DEAUTH FAIL")
+
     def tick(self) -> None:
         if self.proc is None:
             return
@@ -382,6 +410,18 @@ class WifiTools(App):
                      end=H - 22, size=8)
             d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
             return img
+        if self.view == "deauth":
+            target = self.target or {}
+            text_block(d, "DEAUTH BURST (5 FRAMES)\n"
+                       f"TARGET: {target.get('ssid', '')[:22]}\n"
+                       f"BSSID : {target.get('bssid', '')}\n\n"
+                       "OWN / AUTHORISED NETWORK ONLY\n"
+                       + ("PRESS OK AGAIN TO SEND" if self.confirm
+                          else "OK ARM   ESC CANCEL"),
+                       8, BAR + 10, W - 16, size=9)
+            d.text((6, H - 12), "SHORT BURST / NO FLOOD",
+                   font=font(8), fill=CYAN)
+            return img
         if self.view == "auth":
             text_block(d, "Use only on networks you own or are\n"
                        "authorised to test. Capture is passive:\n"
@@ -401,10 +441,21 @@ class WifiTools(App):
                 self._stop_proc()
                 self.status = ("HS CAPTURED" if handshake_seen(self.log)
                                else "CAPTURE STOPPED")
+            if self.view == "deauth":
+                self.confirm = False
             self.view = "menu"
             return True
         if key in ("esc", "bs", "z", "h"):
             return False
+        if self.view == "deauth":
+            if key == "ok":
+                if not self.confirm:
+                    self.confirm = True
+                else:
+                    self.send_deauth()
+                    self.confirm = False
+                    self.view = "menu"
+            return True
         if self.view in ("capture", "auth"):
             return True
         if self.view == "files":
@@ -437,10 +488,13 @@ class WifiTools(App):
             elif choice == 2:
                 self.start_capture()
             elif choice == 3:
+                self.confirm = False
+                self.view = "deauth"
+            elif choice == 4:
                 self.files = capture_files()
                 self.target_sel = 0
                 self.view = "files"
-            elif choice == 4:
+            elif choice == 5:
                 self.view = "auth"
         return True
 
