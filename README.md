@@ -81,9 +81,10 @@ uses the full 46-key keyboard, scrolls output and returns to the main menu on
 
 The **Payloads** tile on the main menu lists community payloads,
 installs/updates them and can run them. Payload files are also SHA-256
-verified. The first published payload
-is **Kali Terminal**: a full-screen bash shell on the LCD driven by all 46 keys
-(Shift, Sym, Fn arrows/F-keys, Ctrl, Alt, Enter, Backspace, Tab and Space).
+verified. Published payloads include **Kali Terminal** (a full-screen bash
+shell driven by all 46 keys) and **Wardrive**: GPS-tagged 802.11 capture with a
+USB adapter such as the Alfa AWUS036ACS, WiGLE 1.6 CSV export, WiGLE/WDGoWars
+uploads and on-device API-key entry.
 Plain `Esc` returns to the payload menu; `Fn+Esc` sends a raw ESC to programs
 such as `vi`. See [`docs/payloads.md`](docs/payloads.md) for details.
 

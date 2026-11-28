@@ -246,6 +246,21 @@ for entry in published["payloads"]:
         check(f"{entry['id']} URL includes id",
               f"/{entry['id']}/{name}" in info["url"], True)
 
+# Wardrive payload: monitor capture, GNSS, WiGLE-format export and both uploads.
+wardrive = ROOT / "payloads/wardrive"
+wardrive_src = (wardrive / "main.py").read_text()
+check("wardrive published",
+      any(e["id"] == "wardrive" for e in published["payloads"]), True)
+check("wardrive monitor capture", "airodump-ng" in wardrive_src, True)
+check("wardrive GNSS cap", "gpspipe" in wardrive_src and
+      "/dev/ttyS0" in wardrive_src, True)
+check("wardrive WiGLE format", "WigleWifi-1.6" in wardrive_src, True)
+check("wardrive upload endpoints",
+      "api.wigle.net/api/v2/file/upload" in wardrive_src and
+      "wdgwars.pl/api/upload-csv" in wardrive_src, True)
+check("wardrive key entry", "def api_keys" in wardrive_src and
+      "def enter_text" in wardrive_src, True)
+
 # Kali terminal capability: full keyboard translation and ANSI rendering.
 check("terminal API", hasattr(payloads.PayloadAPI, "terminal"), True)
 check("terminal key q", terminal.key_to_bytes("q", {}), b"q")
