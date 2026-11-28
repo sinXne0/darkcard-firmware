@@ -5,6 +5,7 @@ Run with: python3 scripts/test-field-extras.py
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -51,6 +52,59 @@ def main() -> int:
         import eth_extras  # noqa: E402
         import diagnostics  # noqa: E402
         import playbooks  # noqa: E402
+
+        # The tools layer must honour wardrive's .uploaded markers and write
+        # them on success so payload and tools cannot double-submit a CSV.
+        upload_dir = Path(td) / "wardrive" / "files"
+        upload_dir.mkdir(parents=True)
+        marked = upload_dir / "wd-marked.csv"
+        pending = upload_dir / "wd-pending.csv"
+        marked.write_text("csv\n", encoding="utf-8")
+        pending.write_text("csv\n", encoding="utf-8")
+        Path(str(marked) + ".wigle.uploaded").write_text("ok\n", encoding="utf-8")
+
+        class UploadResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args) -> bool:
+                return False
+
+            def read(self) -> bytes:
+                return b"<html>captive portal</html>"
+
+        saved_urlopen = wifi_extras.urllib.request.urlopen
+        wifi_extras.urllib.request.urlopen = \
+            lambda _req, timeout: UploadResponse()
+        try:
+            ok, _msg = wifi_extras._post_upload(
+                "wigle", pending, {"wigle_token": "user:token"})
+        finally:
+            wifi_extras.urllib.request.urlopen = saved_urlopen
+        check("200 without success marker rejected", ok, False)
+
+        queue = Path(td) / "uploads.jsonl"
+        queue.write_text(
+            json.dumps({"service": "wigle", "path": str(marked)}) + "\n" +
+            json.dumps({"service": "wdg", "path": str(pending)}) + "\n",
+            encoding="utf-8",
+        )
+        posted: list[tuple[str, Path]] = []
+        old_post = wifi_extras._post_upload
+        wifi_extras._post_upload = lambda service, path, cfg: (
+            posted.append((service, path)) or (True, "uploaded"))
+        try:
+            messages = wifi_extras.retry_uploads()
+        finally:
+            wifi_extras._post_upload = old_post
+        check("marked CSV not reposted", posted,
+              [("wdg", pending)])
+        check("tools upload writes marker",
+              Path(str(pending) + ".wdg.uploaded").exists(), True)
+        check("queue drained", queue.exists(), False)
+        check("upload messages", messages, ["uploaded"])
 
         # channel_plan
         plan = wifi_extras.channel_plan("abg", count=6, dwell=5)

@@ -291,7 +291,8 @@ class Keyboard:
             if event is None:
                 return None
             name, value, _code = event
-            if value in (1, 2):
+            # 2 is an evdev auto-repeat, not a new key press.
+            if value == 1:
                 return name
 
     def close(self) -> None:
@@ -378,6 +379,8 @@ def text_block(d: ImageDraw.ImageDraw, text: str, x: int, y: int, width: int,
 
 
 def menu_index(key: str, count: int, current: int) -> int | None:
+    if count <= 0:
+        return None
     # F/X/Z/C are the original Cardputer Zero direction keys (up/down/left/
     # right). Single-column menus use F/X for previous/next; Z/C are handled
     # by the caller as back/confirm.

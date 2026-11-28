@@ -20,3 +20,5 @@ jobs:
         run: python3 scripts/validate-payloads.py
       - name: Build package
         run: bash packaging/build_deb.sh . /tmp/darkcard-test.deb
+      - name: Check boot service enablement and cleanup
+        run: sh scripts/check-deb-units.sh /tmp/darkcard-test.deb

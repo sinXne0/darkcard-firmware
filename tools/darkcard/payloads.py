@@ -105,34 +105,59 @@ def needs_update(entry: dict) -> bool:
 def ensure_installed(entry: dict) -> None:
     """Install or update a payload only when it is missing or outdated."""
     payload_id = entry["id"]
-    entry_file = LOCAL_ROOT / payload_id / entry.get("entry", "main.py")
-    if not entry_file.is_file() or needs_update(entry):
+    base = LOCAL_ROOT / payload_id
+    entry_file = base / entry.get("entry", "main.py")
+    missing = any(not (base / name).is_file()
+                  for name in entry.get("files", {}))
+    if not entry_file.is_file() or missing or needs_update(entry):
         install(entry)
 
 
 def install(entry: dict) -> None:
-    """Download and verify every file for one payload."""
+    """Download and verify every file, then swap the payload directory atomically."""
     target = LOCAL_ROOT / entry["id"]
-    target.mkdir(parents=True, exist_ok=True)
-    for name, info in entry.get("files", {}).items():
-        # Reject path traversal from a remote index.
-        relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"unsafe payload path: {name}")
-        url, expected = info["url"], info["sha256"]
-        request = urllib.request.Request(url, headers={"User-Agent": "DarkCard-OTA/1.0"})
-        with urllib.request.urlopen(request, timeout=TIMEOUT * 3) as response:
-            data = response.read()
-        actual = hashlib.sha256(data).hexdigest()
-        if actual.lower() != expected.strip().lower():
-            raise ValueError(f"{name}: checksum mismatch")
-        destination = target / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
-            handle.write(data)
-            temporary = handle.name
-        os.replace(temporary, destination)
-    debug(f"payload installed {entry['id']} {entry.get('version')}")
+    LOCAL_ROOT.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(
+        prefix="." + entry["id"] + "-stage-", dir=str(LOCAL_ROOT)))
+    previous: Path | None = None
+    try:
+        for name, info in entry.get("files", {}).items():
+            # Reject path traversal from a remote index.
+            relative = Path(name)
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"unsafe payload path: {name}")
+            url, expected = info["url"], info["sha256"]
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "DarkCard-OTA/1.0"})
+            with urllib.request.urlopen(request, timeout=TIMEOUT * 3) as response:
+                data = response.read()
+            actual = hashlib.sha256(data).hexdigest()
+            if actual.lower() != expected.strip().lower():
+                raise ValueError(f"{name}: checksum mismatch")
+            destination = staging / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+        # All bytes are verified before the installed directory changes. A
+        # failed download cannot leave a half-installed payload.json behind.
+        if target.exists():
+            previous = Path(tempfile.mkdtemp(
+                prefix="." + entry["id"] + "-old-", dir=str(LOCAL_ROOT)))
+            previous.rmdir()
+            os.replace(target, previous)
+        try:
+            os.replace(staging, target)
+        except OSError:
+            if previous is not None:
+                os.replace(previous, target)
+                previous = None
+            raise
+        if previous is not None:
+            shutil.rmtree(previous, ignore_errors=True)
+        debug(f"payload installed {entry['id']} {entry.get('version')}")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        if previous is not None:
+            shutil.rmtree(previous, ignore_errors=True)
 
 
 def sync(index: dict | None = None) -> list[str]:

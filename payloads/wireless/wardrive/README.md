@@ -26,19 +26,27 @@ GPS-tagged 802.11 wardriving for the M5Stack Cardputer Zero.
 - **Verified start:** the selected adapter must exist, `airodump-ng` must be
   installed and the interface must actually enter monitor mode before a scan
   is reported as running. The scanner PID is checked one second after launch;
-  if it died, monitor mode is restored and the error is shown.
-- **One file per scan:** progress rewrites a single `wd-<UTC>.csv` atomically
+  if it died, monitor mode is restored and the error is shown. A repeated OK
+  during the start delay is rejected instead of launching a second scanner.
+- **One file per scan:** progress rewrites a single `wd-<UTC>-<n>.csv` atomically
   (via a temporary file and rename) instead of creating a new full snapshot
-  every 15 seconds. A crashed write cannot leave a truncated CSV.
+  every 15 seconds. Every scan gets a unique capture prefix and CSV, so rapid
+  restarts cannot overwrite an earlier run. A crashed write cannot leave a
+  truncated CSV.
 - **Liveness watch:** if `airodump-ng` exits during a scan the payload stops,
   restores managed mode, saves the final CSV and shows `SCAN ENDED`.
+  `kill -0` EPERM against the root-owned scanner is not mistaken for death.
 - **PID-based stop:** `Esc` kills the recorded PID, waits for it to exit and
-  only then restores managed mode; a pattern kill is a fallback, not the
-  primary path. The footer shows `MODE CHECK` if restoration cannot be
-  confirmed.
-- **Validated GPS:** out-of-range latitude/longitude and implausible altitude
-  or accuracy are discarded; `gpsd` connection failures show `GPS:OFF` instead
-  of a stale fix.
+  then sweeps by capture prefix so a root-owned `airodump-ng` child cannot
+  survive. Managed mode is restored only afterwards; the footer shows
+  `MODE CHECK` if restoration cannot be confirmed.
+- **Upload lifecycle:** any upload first stops an active scan and releases the
+  CSV, so an `.uploaded` marker can never hide APs discovered afterwards. The
+  tools-layer retry queue honours the same markers.
+- **Validated GPS:** out-of-range latitude/longitude, malformed reports and
+  implausible altitude or accuracy are discarded; `gpsd` connection failures
+  show `GPS:OFF` instead of a stale fix. A fix acquired after an AP was first
+  seen is backfilled into that AP before export.
 - **Honest indicators:** starting a scan no longer fakes an adapter `OK` test;
   `ALFA:OK`/`WIFI:OK` only appear after a real beacon capture.
 
@@ -64,9 +72,11 @@ have their own rows so both targets are obvious.
 
 ## Controls
 
-`F/X/Z/C` or `J/K/H/L` move through the actions, `OK` runs the highlighted
-action, number keys `1`–`8` jump straight to one, `Esc` exits (and stops an
-active scan).
+`F/X` (or `K/J`) move one row and `Z/C` (or `H/L`) move one column in the
+two-column grid, matching the launcher. `OK` (or `Enter`) runs the highlighted
+action; `C` never activates by itself. Number keys `1`–`8` jump straight to
+an action, and `Esc` exits (stopping an active scan). In the adapter list all
+four arrows move one row.
 
 Menu:
 
@@ -102,8 +112,10 @@ a full `Basic <token>` string. Get a WDGoWars key from
 <https://wdgwars.pl/profile/> and paste the 64-character hex key.
 
 Keys are stored in `/home/kali/.local/share/darkcard/wardrive/config.json`
-with mode `0600`, outside the payload install directory so OTA payload updates
-never erase them.
+(or `$DARKCARD_DATA/wardrive/config.json` when that variable is set) with mode
+`0600`, outside the payload install directory so OTA payload updates never
+erase them. Legacy `wigle`/`wdg_key`/`wdg` entries are still accepted by all
+upload paths and shown as `SET` in the device UI.
 
 They can also be saved from the **Virtual Zero web UI** at
 `http://<device-ip>:8080`: the **WARDRIVE UPLOAD TOKENS** panel has password
@@ -117,7 +129,7 @@ already saved on the card.
 
 Data lives in `/home/kali/.local/share/darkcard/wardrive/`:
 
-- `files/wd-<UTC>.csv` — WiGLE 1.6 observation files
+- `files/wd-<UTC>-<n>.csv` — WiGLE 1.6 observation files (one per scan)
 - `airodump.log` — raw scanner and adapter-test output
 - `state.json` — last adapter / scan state
 - `config.json` — API keys

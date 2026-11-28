@@ -452,8 +452,13 @@ class Launcher:
                        timeout=10)
         for line in profiles.splitlines():
             parts = line.split(":", 1)
-            if len(parts) == 2 and parts[1] == "802-11-wireless":
-                run(["nmcli", "connection", "up", parts[0]], timeout=25)
+            if len(parts) != 2 or parts[1] != "802-11-wireless":
+                continue
+            run(["nmcli", "connection", "up", parts[0]], timeout=25)
+            ip = run(["ip", "-4", "-brief", "addr"], timeout=4)
+            if re.search(
+                    r"\b(10\.\d+|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)\S*",
+                    ip):
                 return True
         return False
 
@@ -564,6 +569,9 @@ class Launcher:
             timeout = 0  # drain the rest of this evdev batch without waiting
             name, pressed, code = event
             self.keys.last_code = code
+            # evdev value 2 is auto-repeat; never treat it as a new press.
+            if pressed not in (0, 1):
+                continue
             if name in ("sym", "shift", "fn"):
                 self.update_modifier(name, bool(pressed))
                 continue
@@ -735,29 +743,41 @@ class Launcher:
     # -- OTA update --------------------------------------------------------
     def show_ota(self) -> None:
         """Pull signed firmware and payload updates over Wi-Fi, no SD card."""
-        self.message(["CHECKING GITHUB...", "device pull / wifi"], seconds=1)
-        channel = ota.get_channel()
-        try:
-            manifest = ota.fetch_manifest()
-            current = ota.current_version()
-            available = manifest["version"]
-            firmware_update = ota.is_newer(available, current)
-            notes = manifest.get("notes", "")
-            signed = ota.signature_status(manifest)
-        except Exception as exc:
-            self.play_sound("error")
-            self.message(["OTA CHECK FAILED", str(exc)[:38],
-                          f"channel {channel}"], seconds=6)
+        channel = ""
+        manifest: dict = {}
+        current = available = notes = signed = ""
+        firmware_update = pending = False
+        index = None
+        payload_updates: list = []
+
+        def recheck() -> bool:
+            nonlocal channel, manifest, current, available, firmware_update
+            nonlocal notes, signed, index, payload_updates, pending
+            self.message(["CHECKING GITHUB...", "device pull / wifi"], seconds=1)
+            channel = ota.get_channel()
+            try:
+                manifest = ota.fetch_manifest()
+                current = ota.current_version()
+                available = manifest["version"]
+                firmware_update = ota.is_newer(available, current)
+                notes = manifest.get("notes", "")
+                signed = ota.signature_status(manifest)
+            except Exception as exc:
+                self.play_sound("error")
+                self.message(["OTA CHECK FAILED", str(exc)[:38],
+                              f"channel {channel}"], seconds=6)
+                return False
+            try:
+                index = payloads.fetch_index()
+                payload_updates = [e for e in index.get("payloads", [])
+                                   if payloads.needs_update(e)]
+            except Exception:
+                index, payload_updates = None, []
+            pending = firmware_update or bool(payload_updates)
+            return True
+
+        if not recheck():
             return
-
-        try:
-            index = payloads.fetch_index()
-            payload_updates = [e for e in index.get("payloads", [])
-                               if payloads.needs_update(e)]
-        except Exception:
-            index, payload_updates = None, []
-
-        pending = firmware_update or bool(payload_updates)
         while True:
             lines = [
                 f"DEVICE PULL / {channel.upper()}",
@@ -780,11 +800,14 @@ class Launcher:
                 except Exception as exc:
                     self.play_sound("error")
                     self.message(["CHANNEL FAILED", str(exc)[:38]], seconds=4)
-                self.show_ota()
-                return
+                    continue
+                if not recheck():
+                    return
+                continue
             if not pending and k in ("ok", "c", "l"):
-                self.show_ota()  # recheck without touching the SD card
-                return
+                if not recheck():
+                    return
+                continue
             if pending and k in ("ok", "c", "l"):
                 installed = None
                 if firmware_update:
@@ -806,8 +829,15 @@ class Launcher:
                     self.screen.show(self.draw_lines(
                         "OTA COMPLETE",
                         [f"installed {installed}", f"payloads {len(changed)}"],
-                        "restarting..."))
+                        "restarting..." if not self.virtual
+                        else "virtual session stays up"))
                     time.sleep(2)
+                    if self.virtual:
+                        # SystemExit would only kill the web launcher thread and
+                        # leave the browser UI frozen with a live HTTP server.
+                        self.message(["OTA COMPLETE", f"installed {installed}",
+                                      "reload UI when ready"], seconds=4)
+                        return
                     # darkcard-ui.service has Restart=always; exiting applies
                     # the new package without killing the updater mid-install.
                     raise SystemExit(0)
@@ -1526,10 +1556,12 @@ class Launcher:
             ssid, signal, security = parts[0], parts[1], parts[2]
             try:
                 strength = int(signal)
-            except ValueError:
+            except (TypeError, ValueError):
                 strength = 0
             if ssid not in found or strength > int(found[ssid][1] or 0):
-                found[ssid] = (ssid, signal, security)
+                # Store the parsed number so duplicate/sort paths cannot crash
+                # on nmcli's occasional '--' or malformed signal values.
+                found[ssid] = (ssid, str(strength), security)
         return sorted(found.values(), key=lambda n: -int(n[1] or 0))[:8]
 
     def draw_networks(self, nets: list[tuple[str, str, str]], sel: int) -> Image.Image:
@@ -1685,8 +1717,14 @@ class Launcher:
                             sound=self.sound).run()
                     else:
                         cls(sound=self.sound).run()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    debug(f"app {key} failed: "
+                          f"{type(exc).__name__}: {exc}")
+                    try:
+                        self.message(["APP ERROR", str(exc)[:38],
+                                      "OK/ESC BACK"], seconds=5)
+                    except Exception:
+                        pass
             elif key == "store":
                 if self.virtual:
                     self.message(["STORE ON DEVICE",

@@ -16,7 +16,7 @@ from PIL import Image
 
 from ui import (
     BAR, CYAN, DIM, GREEN, H, PANEL_HI, RED, WHITE, W,
-    App, base_frame, font, menu_index, run, text_block,
+    App, base_frame, default_fb, font, menu_index, run, text_block,
 )
 
 HOME = Path(os.environ.get("HOME", "/home/kali"))
@@ -1165,7 +1165,14 @@ class IRToolkit(App):
         self.selected = 0
         self.status = self.find_devices()
         self.store = DATA / "ir.json"
-        self.signals = json.loads(self.store.read_text()) if self.store.exists() else {}
+        try:
+            value = json.loads(self.store.read_text(encoding="utf-8")) \
+                if self.store.exists() else {}
+            self.signals = value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            # A truncated hand-edited store must not make the whole app
+            # unavailable; start with an empty collection instead.
+            self.signals = {}
 
     def find_devices(self) -> str:
         devs = sorted(str(p) for p in Path("/dev").glob("lirc*"))
@@ -1302,7 +1309,12 @@ class FieldUtilities(App):
         self.mode = "menu"
         self.scroll = 0
         self.note = (DATA / "notes.txt")
-        self.buffer = self.note.read_text() if self.note.exists() else ""
+        try:
+            self.buffer = self.note.read_text(encoding="utf-8",
+                                              errors="replace") \
+                if self.note.exists() else ""
+        except OSError:
+            self.buffer = ""
         self.path = HOME
 
     def network_text(self):
@@ -1320,11 +1332,19 @@ class FieldUtilities(App):
         return items
 
     def screenshot(self):
-        fb = os.environ.get("DARKCARD_FB", "/dev/fb0")
-        raw = Path(fb).read_bytes()[:W * H * 2]
-        img = Image.frombytes("RGB", (W, H), self._to_rgb(raw))
-        out = PICS / f"shot-{int(time.time())}.png"
-        img.save(out)
+        # Capture the framebuffer the UI actually draws to; virtual sessions
+        # have no framebuffer path and simply report that instead of crashing.
+        fb = os.environ.get("DARKCARD_FB") or \
+            getattr(self.screen, "path", None) or default_fb()
+        if not str(fb).startswith("/dev/"):
+            return "NO PHYSICAL FB"
+        try:
+            raw = Path(fb).read_bytes()[:W * H * 2]
+            img = Image.frombytes("RGB", (W, H), self._to_rgb(raw))
+            out = PICS / f"shot-{int(time.time())}.png"
+            img.save(out)
+        except (OSError, ValueError):
+            return "SHOT FAILED"
         return str(out)
 
     @staticmethod
@@ -1369,7 +1389,10 @@ class FieldUtilities(App):
 
         if key in ("esc", "bs"):
             if self.mode == "notes":
-                self.note.write_text(self.buffer)
+                try:
+                    self.note.write_text(self.buffer, encoding="utf-8")
+                except OSError:
+                    self.status_note = "NOTE SAVE FAILED"
             self.mode = "menu"
             self.selected = 0
             return True

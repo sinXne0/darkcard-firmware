@@ -163,6 +163,11 @@ WantedBy=default.target
 UNIT
 chmod 644 "$PKG/usr/lib/systemd/user/darkcard-web.service"
 install -d -m755 "$PKG/home/kali/.config/systemd/user/default.target.wants"
+# Enable both user units in the package itself: a pure dpkg -i (including an
+# OTA install into an image without darkcardize.sh) must start the launcher
+# and the browser UI after autologin. postinst repairs the ownership.
+ln -sfn /usr/lib/systemd/user/darkcard-ui.service \
+    "$PKG/home/kali/.config/systemd/user/default.target.wants/darkcard-ui.service"
 ln -sfn /usr/lib/systemd/user/darkcard-web.service \
     "$PKG/home/kali/.config/systemd/user/default.target.wants/darkcard-web.service"
 
@@ -231,6 +236,12 @@ if [ "$1" = "configure" ]; then
     # configure so OTA heals images built with the wrong home ownership too.
     if getent passwd kali >/dev/null 2>&1; then
         chown -R kali:kali /home/kali || true
+        # The enable symlinks are shipped by the package and therefore arrive
+        # root-owned; make them writable by the kali user like systemctl enable
+        # would. Repair on every configure for OTA-healed images too.
+        chown -h kali:kali \
+            /home/kali/.config/systemd/user/default.target.wants/darkcard-ui.service \
+            /home/kali/.config/systemd/user/default.target.wants/darkcard-web.service || true
         install -d -o kali -g kali -m 755 /home/kali/Pictures/darkcard || true
         touch /home/kali/.Xauthority || true
         chown kali:kali /home/kali/.Xauthority || true
@@ -246,6 +257,11 @@ cat > "$PKG/DEBIAN/postrm" <<'SH'
 set -e
 if [ "$1" = "remove" ]; then
     rm -f /etc/systemd/system/sysinit.target.wants/darkcard-boot.service
+    # These symlinks are shipped by the package. Remove them explicitly as
+    # well, so an interrupted dpkg or a stale copy left by an older install
+    # cannot keep broken user units in default.target.wants.
+    rm -f /home/kali/.config/systemd/user/default.target.wants/darkcard-ui.service
+    rm -f /home/kali/.config/systemd/user/default.target.wants/darkcard-web.service
     unit=/etc/systemd/system/fb_load.service
     if [ -L "$unit" ] && [ "$(readlink "$unit")" = "/dev/null" ]; then
         rm -f "$unit"

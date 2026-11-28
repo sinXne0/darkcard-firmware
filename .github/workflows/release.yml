@@ -92,15 +92,8 @@ jobs:
           openssl pkeyutl -sign -rawin -inkey /tmp/darkcard-ota.key \
             -in ota/manifest-beta.json -out ota/manifest-beta.sig
           rm -f /tmp/darkcard-ota.key
-      - name: Commit generated files
-        run: |
-          git config user.name "DarkCard Bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ota/manifest.json ota/manifest-beta.json \
-            ota/manifest.sig ota/manifest-beta.sig \
-            payloads/index.json packaging/build_deb.sh
-          git commit -m "OTA release v${{ steps.version.outputs.version }} [skip ota]" || echo "nothing to commit"
-          git push
+      - name: Check boot service enablement and cleanup
+        run: sh scripts/check-deb-units.sh "dist/darkcard-tools_${{ steps.version.outputs.version }}_all.deb"
       - name: Publish release asset
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,6 +111,17 @@ jobs:
             || gh release upload "v${{ steps.version.outputs.version }}" \
               "${assets[@]}" \
               --repo "${{ github.repository }}" --clobber
+      - name: Commit generated files
+        # Publish the manifest only after the release asset exists. Otherwise
+        # OTA clients can see a new version pointing at a 404 URL.
+        run: |
+          git config user.name "DarkCard Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ota/manifest.json ota/manifest-beta.json \
+            ota/manifest.sig ota/manifest-beta.sig \
+            payloads/index.json packaging/build_deb.sh
+          git commit -m "OTA release v${{ steps.version.outputs.version }} [skip ota]" || echo "nothing to commit"
+          git push
       - name: Notify Discord
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

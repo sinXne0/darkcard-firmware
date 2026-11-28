@@ -1,7 +1,7 @@
 {
   "id": "wardrive",
   "name": "Wardrive",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "DarkCard Project",
   "description": "GPS-tagged Wi-Fi wardriver for the GNSS cap and Alfa AWUS036ACS: live status dashboard, verified monitor-mode capture, one atomic WiGLE 1.6 CSV per scan, validated GPS, explicit WiGLE and WDGoWars uploads, and API tokens entered from the device or web UI.",
   "entry": "main.py",

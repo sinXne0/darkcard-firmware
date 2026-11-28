@@ -94,8 +94,20 @@ try:
         raise SystemExit("FAIL unsigned manifest accepted")
     except ValueError:
         print("ok  unsigned manifest rejected")
-    check("unverified rollback fetch",
+    check("explicit unverified fetch remains available",
           ota.fetch_manifest(target, verify=False)["_signed"], False)
+
+    # prepare_rollback() must refuse an unsigned previous manifest: rollback
+    # later feeds the manifest straight into update()/install_package().
+    ota.VERSION_FILE = WORK / "version"
+    ota.VERSION_FILE.write_text("1.0.24\n", encoding="utf-8")
+    ota.RAW_BASE = "https://example.invalid/main/ota/"
+    rollback_url = ("https://example.invalid/v1.0.24/ota/"
+                    "manifest.json")
+    downloads[rollback_url] = data
+    downloads.pop(ota.signature_url(rollback_url), None)
+    ota.prepare_rollback()
+    check("unsigned rollback rejected", ota.ROLLBACK_FILE.exists(), False)
 finally:
     ota._download = original_download
 

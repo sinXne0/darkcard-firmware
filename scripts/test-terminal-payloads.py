@@ -7,6 +7,7 @@ DARKCARD_DATA is redirected to a temporary directory *before* importing the
 device modules so no real device state is touched. No PTY is started here.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -181,6 +182,78 @@ spy = ScreenSpy()
 terminal.Renderer().render(spy, terminal.TerminalBuffer(), "main", False,
                            terminal.CHEAT_SHEET)
 check("cheat sheet overlay rendered", len(spy.frames), 1)
+
+
+# A failed download must not leave a partially installed payload that looks
+# current. Files are staged and verified before the installed dir is swapped.
+class FakeResponse:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> bool:
+        return False
+
+    def read(self) -> bytes:
+        return self.data
+
+
+payload_root = Path(TMP.name) / "atomic-payloads"
+payloads.LOCAL_ROOT = payload_root
+main_data = b"print('atomic')\n"
+manifest_data = json.dumps({
+    "id": "atomic", "version": "1.0.0", "entry": "main.py",
+}).encode() + b"\n"
+extra_data = b"extra = 1\n"
+entry = {
+    "id": "atomic", "version": "1.0.0", "entry": "main.py",
+    "files": {
+        "main.py": {"url": "http://x/main.py",
+                    "sha256": hashlib.sha256(main_data).hexdigest()},
+        "payload.json": {"url": "http://x/payload.json",
+                         "sha256": hashlib.sha256(manifest_data).hexdigest()},
+        "extra.py": {"url": "http://x/extra.py",
+                     "sha256": hashlib.sha256(extra_data).hexdigest()},
+    },
+}
+responses = {
+    "http://x/main.py": main_data,
+    "http://x/payload.json": manifest_data,
+    "http://x/extra.py": extra_data,
+}
+saved_urlopen = payloads.urllib.request.urlopen
+payloads.urllib.request.urlopen = lambda req, timeout: FakeResponse(
+    responses[req.full_url])
+
+
+def install_bad_extra() -> None:
+    responses["http://x/extra.py"] = b"corrupt\n"
+    try:
+        payloads.install(entry)
+    except ValueError:
+        pass
+
+
+try:
+    install_bad_extra()
+    check("failed install leaves no payload", (payload_root / "atomic").exists(),
+          False)
+    responses["http://x/extra.py"] = extra_data
+    payloads.install(entry)
+    installed = payload_root / "atomic"
+    check("atomic install has every file",
+          sorted(p.name for p in installed.iterdir()),
+          ["extra.py", "main.py", "payload.json"])
+    check("installed version visible",
+          payloads.installed_version("atomic"), "1.0.0")
+    (installed / "extra.py").unlink()
+    payloads.ensure_installed(entry)
+    check("ensure_installed repairs missing file",
+          (installed / "extra.py").read_bytes(), extra_data)
+finally:
+    payloads.urllib.request.urlopen = saved_urlopen
 
 TMP.cleanup()
 print("all terminal/payload checks passed")

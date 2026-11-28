@@ -331,13 +331,22 @@ def _post_upload(service: str, file_path: Path, cfg: dict) -> tuple[bool, str]:
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             text = resp.read().decode("utf-8", errors="replace")
-            if ok_marker in text.lower() or resp.status in (200, 201):
+            # A captive portal or maintenance page can answer 200 without
+            # accepting the CSV. Only an explicit success marker counts.
+            low = text.lower().replace(" ", "")
+            if ok_marker in low:
                 return True, f"uploaded {service} {file_path.name}"
-            return False, f"upload rejected {service} {file_path.name}"
+            return False, (f"upload rejected {service} {file_path.name} "
+                           f"(status {resp.status})")
     except urllib.error.HTTPError as exc:
         return False, f"http {exc.code} {service} {file_path.name}"
     except Exception as exc:
         return False, f"upload failed {service} {file_path.name}: {exc}"
+
+
+def _wardrive_marker(service: str, file_path: Path) -> Path:
+    suffix = ".wigle.uploaded" if service == "wigle" else ".wdg.uploaded"
+    return Path(str(file_path) + suffix)
 
 
 def retry_uploads() -> list[str]:
@@ -387,9 +396,19 @@ def retry_uploads() -> list[str]:
         file_path = Path(str(raw_path)).expanduser()
         if not file_path.is_absolute():
             file_path = (data_root / file_path).resolve()
+        marker = _wardrive_marker(service, file_path)
+        if marker.exists():
+            # The wardrive payload already uploaded this exact file; honour
+            # its marker so the tools layer cannot submit it twice.
+            continue
         ok, msg = _post_upload(service, file_path, cfg)
         messages.append(msg)
-        if not ok:
+        if ok:
+            try:
+                marker.write_text("ok\n", encoding="utf-8")
+            except OSError:
+                pass
+        else:
             remaining.append(entry)
 
     try:

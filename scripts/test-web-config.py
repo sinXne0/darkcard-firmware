@@ -7,6 +7,8 @@ routes, file-browsing exclusion and browser markup are exercised end to end.
 
 from __future__ import annotations
 
+import base64
+import http.client
 import json
 import os
 import sys
@@ -61,6 +63,20 @@ def get_json(path: str) -> dict:
     return json.loads(body)
 
 
+def raw_post(path: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
+    conn = http.client.HTTPConnection(
+        "127.0.0.1", server.server_address[1], timeout=5)
+    conn.putrequest("POST", path)
+    for name, value in headers.items():
+        conn.putheader(name, value)
+    conn.endheaders()
+    conn.send(body)
+    reply = conn.getresponse()
+    status, data = reply.status, reply.read()
+    conn.close()
+    return status, data
+
+
 try:
     check("config initially empty", get_json("/api/config"),
           {"wigle_token": False, "wdgwars_key": False})
@@ -87,10 +103,11 @@ try:
           {"wigle_token": True, "wdgwars_key": True})
 
     # A full Basic value passes through; a partial update keeps the other key.
-    request("/api/config", "POST", {"wigle_token": "Basic alreadyencoded"})
+    basic_value = "Basic dXNlcjphcGl0b2tlbg=="
+    request("/api/config", "POST", {"wigle_token": basic_value})
     request("/api/config", "POST", {"wdgwars_key": "wdg-only"})
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
-    check("Basic value passthrough", cfg["wigle_token"], "Basic alreadyencoded")
+    check("Basic value passthrough", cfg["wigle_token"], basic_value)
     check("partial update keeps wigle", cfg["wdgwars_key"], "wdg-only")
     check("unrelated config preserved", cfg.get("operator"), None)
 
@@ -108,6 +125,33 @@ try:
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     check("rejected POST did not change config", cfg["wigle_token"],
           "Basic dXNlcjpzZWNvbmQ=")
+
+    # Two simultaneous saves must not race on the temp file or lose a token.
+    barrier = threading.Barrier(2)
+    outcomes: list[int] = []
+
+    def post_wigle() -> None:
+        barrier.wait()
+        outcomes.append(request("/api/config", "POST",
+                                {"wigle_token": "user:parallel"})[0])
+
+    def post_wdg() -> None:
+        barrier.wait()
+        outcomes.append(request("/api/config", "POST",
+                                {"wdgwars_key": "parallel-key"})[0])
+
+    workers = [threading.Thread(target=post_wigle),
+               threading.Thread(target=post_wdg)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=10)
+    check("parallel saves both accepted", sorted(outcomes), [200, 200])
+    cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+    check("parallel saves keep both keys",
+          (cfg.get("wigle_token"), cfg.get("wdgwars_key")),
+          ("Basic " + base64.b64encode(b"user:parallel").decode(),
+           "parallel-key"))
 
     # Tokens must not be reachable through the unauthenticated file browser.
     decoy = webdevice._data_root() / "wardrive" / "files" / "wd-check.csv"
@@ -129,7 +173,7 @@ try:
     check("observer blocks token write",
           request("/api/config", "POST", {"wdgwars_key": "nope"})[0], 403)
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
-    check("observer write ignored", cfg["wdgwars_key"], "wdg-only")
+    check("observer write ignored", cfg["wdgwars_key"], "parallel-key")
     request("/api/observer", "POST", {"observer": False})
 
     status, html = request("/")
@@ -141,9 +185,65 @@ try:
           "WiGLE" in page and "WDGoWars" in page and
           "UPLOAD BOTH" in page, True)
     check("browser never echoes saved tokens",
-          "wdg-only" in page or "alreadyencoded" in page, False)
+          any(value in page for value in
+              ("parallel-key", "wdg-only", "dXNlcjphcGl0b2tlbg==",
+               "user:parallel")),
+          False)
     check("keypad text entry isolated",
           "/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)" in page, True)
+    check("button focus isolated", "closest('button')" in page, True)
+    check("file links use textContent", "a.textContent=x.name" in page, True)
+
+    # Protocol hardening: no request smuggling, no unbounded/degenerate lengths.
+    status, _ = raw_post(
+        "/api/config",
+        {"Content-Type": "application/json", "Transfer-Encoding": "chunked"},
+        b"3\r\nabc\r\n0\r\n\r\n")
+    check("chunked POST rejected", status, 400)
+    status, _ = raw_post(
+        "/api/config",
+        {"Content-Type": "application/json", "Content-Length": "-1"}, b"")
+    check("negative length rejected", status, 400)
+    status, _ = raw_post(
+        "/api/config",
+        {"Content-Type": "application/json", "Content-Length": "99999999"},
+        b"")
+    check("oversized length rejected", status, 400)
+    status, _ = raw_post(
+        "/api/config", {"Content-Type": "text/plain", "Content-Length": "2"},
+        b"{}")
+    check("wrong content type rejected", status, 400)
+    check("invalid Basic token rejected",
+          request("/api/config", "POST",
+                  {"wigle_token": "Basic not-base64"})[0], 400)
+
+    # A rejected observer-mode POST must close the connection so a pipelined
+    # observer toggle cannot be parsed as the next request.
+    request("/api/observer", "POST", {"observer": True})
+    toggle_body = json.dumps({"observer": False}).encode("utf-8")
+    toggle = (
+        f"POST /api/observer HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Content-Length: {len(toggle_body)}\r\n\r\n").encode("utf-8")
+    first_body = b'{"wdgwars_key":"smuggled"}'
+    status, _ = raw_post(
+        "/api/config", {"Content-Type": "application/json",
+                        "Content-Length": str(len(first_body) + len(toggle))},
+        first_body + toggle)
+    check("observer POST closes connection", status, 403)
+    check("pipelined toggle ignored", get_json("/api/status")["observer"], True)
+    request("/api/observer", "POST", {"observer": False})
+
+    conn = http.client.HTTPConnection(
+        "127.0.0.1", server.server_address[1], timeout=5)
+    conn.request("HEAD", "/")
+    reply = conn.getresponse()
+    head_body = reply.read()
+    check("HEAD status", reply.status, 200)
+    check("HEAD has no body", head_body, b"")
+    check("HEAD length matches GET",
+          reply.getheader("Content-Length"), str(len(webdevice.HTML.encode())))
+    conn.close()
 finally:
     server.shutdown()
     server.server_close()

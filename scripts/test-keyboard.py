@@ -802,6 +802,9 @@ def fake_wifi_run(command, timeout=15):
     wifi_calls.append(command)
     if command[:3] == ["nmcli", "-t", "-f"]:
         return "HomeNet:802-11-wireless\nWired:802-3-ethernet"
+    if command[:2] == ["ip", "-4"] and any(
+            call[:3] == ["nmcli", "connection", "up"] for call in wifi_calls):
+        return "wlan0: UP 192.168.1.50/24"
     return ""
 
 launcher.run = fake_wifi_run
@@ -816,8 +819,34 @@ wifi_calls.clear()
 check("saved wifi rejoined", make_launcher([]).ensure_saved_wifi(), True)
 check("wifi radio enabled on boot", wifi_calls[0],
       ["nmcli", "radio", "wifi", "on"])
-check("saved wifi activated", wifi_calls[-1],
-      ["nmcli", "connection", "up", "HomeNet"])
+check("saved wifi activated",
+      ["nmcli", "connection", "up", "HomeNet"] in wifi_calls, True)
+check("saved wifi address verified",
+      any(call[:2] == ["ip", "-4"] for call in wifi_calls), True)
+
+# A profile that is out of range must not stop the boot rejoin from trying the
+# next saved network.
+def fake_wifi_run_fallback(command, timeout=15):
+    wifi_calls.append(command)
+    if command[:3] == ["nmcli", "-t", "-f"]:
+        return ("DeadNet:802-11-wireless\nHomeNet:802-11-wireless\n"
+                "Wired:802-3-ethernet")
+    if command[:3] == ["nmcli", "connection", "up"]:
+        return "" if command[3] == "DeadNet" else "successfully activated"
+    if command[:2] == ["ip", "-4"] and any(
+            call[:3] == ["nmcli", "connection", "up"] and
+            call[3] == "HomeNet" for call in wifi_calls):
+        return "wlan0: UP 192.168.1.50/24"
+    return ""
+
+wifi_calls.clear()
+launcher.run = fake_wifi_run_fallback
+check("saved wifi fallback rejoined", make_launcher([]).ensure_saved_wifi(),
+      True)
+check("failed profile did not block fallback",
+      [call[3] for call in wifi_calls
+       if call[:3] == ["nmcli", "connection", "up"]],
+      ["DeadNet", "HomeNet"])
 launcher.run = real_run
 
 with tempfile.TemporaryDirectory() as td:

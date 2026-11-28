@@ -215,7 +215,8 @@ def prepare_rollback() -> None:
     url = (RAW_BASE.replace("/main/ota/", f"/v{current}/ota/")
            + "manifest.json")
     try:
-        previous = fetch_manifest(url, verify=False)
+        # A rollback drives a real install, so it must be authenticated too.
+        previous = fetch_manifest(url)
     except Exception:
         return
     previous.pop("_signed", None)

@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import io
 import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -38,6 +40,8 @@ DATA = Path(os.environ.get(
 FILE_SUFFIXES = {".cap", ".pcap", ".csv", ".json", ".jsonl", ".log",
                  ".md", ".html", ".pdf", ".txt", ".zip"}
 MODIFIERS = {"shift", "sym", "fn", "ctrl", "alt"}
+MAX_BODY = 65536
+MAX_DOWNLOAD = 64 * 1024 * 1024
 KEY_CODES: dict[str, int] = {}
 for _code, _name in KEY_NAMES.items():
     KEY_CODES.setdefault(_name, _code)
@@ -221,6 +225,7 @@ document.getElementById('term').onclick=()=>sendKey('t', []);
 
 window.addEventListener('keydown',e=>{
   if(e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if(e.target && e.target.closest && e.target.closest('button')) return;
   if(['Shift','Control','Alt','Meta','Fn'].includes(e.key)){e.preventDefault();return;}
   let key=NAMED[e.key]; let mods=[];
   if(!key && /^F\d+$/.test(e.key)) key=e.key.toLowerCase();
@@ -244,8 +249,15 @@ async function refreshAux(){
       fetch('/api/files',{cache:'no-store'}).then(r=>r.json()),
       fetch('/api/logs',{cache:'no-store'}).then(r=>r.json())]);
     document.getElementById('url').textContent=u.url||'device-ip';
-    document.getElementById('files').innerHTML=(f.files||[]).map(x=>
-      `<a href="/api/download?path=${encodeURIComponent(x.path)}">${x.name}</a>`).join('')||'no evidence files yet';
+    const list=document.getElementById('files');
+    list.replaceChildren();
+    for(const x of (f.files||[])){
+      const a=document.createElement('a');
+      a.href='/api/download?path='+encodeURIComponent(x.path);
+      a.textContent=x.name;
+      list.appendChild(a);
+    }
+    if(!(f.files||[]).length) list.textContent='no evidence files yet';
     document.getElementById('logs').textContent=(l.lines||[]).slice(-20).join('\n')||'no log lines';
   }catch(_){}
 }
@@ -267,7 +279,8 @@ async function poll(){
   setTimeout(poll,150);
 }
 document.getElementById('observer').onclick=()=>{
-  fetch('/api/observer',{method:'POST'}).then(r=>r.json()).then(s=>{
+  fetch('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({observer:!observer})}).then(r=>r.json()).then(s=>{
     observer=!!s.observer;
     document.getElementById('observer').textContent=
       `OBSERVER: ${observer?'ON':'OFF'}`;
@@ -448,6 +461,9 @@ def _log_lines() -> list[str]:
 
 WARDROVE_CONFIG = Path("wardrive") / "config.json"
 TOKEN_KEYS = ("wigle_token", "wdgwars_key")
+# The HTTP server is threaded: serialise the read-modify-write cycle so two
+# simultaneous token saves cannot clobber each other or share one temp file.
+_TOKEN_LOCK = threading.RLock()
 
 
 def _wardrive_config() -> Path:
@@ -464,11 +480,12 @@ def _is_hidden_file(path: Path, root: Path) -> bool:
 
 
 def _read_tokens() -> dict:
-    try:
-        value = json.loads(_wardrive_config().read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    with _TOKEN_LOCK:
+        try:
+            value = json.loads(_wardrive_config().read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
 
 def _token_flags() -> dict[str, bool]:
@@ -483,43 +500,59 @@ def _token_flags() -> dict[str, bool]:
 
 def _normalise_wigle(value: str) -> str:
     value = value.strip()
+    if any(c in value for c in "\r\n"):
+        raise ValueError("token contains a line break")
     if value.lower().startswith("basic "):
-        return value
-    if ":" in value:
-        encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+        encoded = value[6:].strip()
+        try:
+            base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("invalid Basic token") from exc
+        if not encoded:
+            raise ValueError("invalid Basic token")
         return "Basic " + encoded
+    if ":" in value:
+        token = base64.b64encode(value.encode("utf-8")).decode("ascii")
+        return "Basic " + token
     return value
 
 
 def _save_tokens(updates: dict[str, str]) -> list[str]:
     """Merge only supported token keys and preserve unrelated config values."""
-    cfg = _read_tokens()
-    saved: list[str] = []
-    if updates.get("wigle_token"):
-        cfg["wigle_token"] = _normalise_wigle(updates["wigle_token"])
-        saved.append("wigle_token")
-    if updates.get("wdgwars_key"):
-        cfg["wdgwars_key"] = updates["wdgwars_key"].strip()
-        saved.append("wdgwars_key")
-    if not saved:
-        return []
-    path = _wardrive_config()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(str(path) + ".tmp")
-    try:
-        tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    finally:
+    with _TOKEN_LOCK:
+        cfg = _read_tokens()
+        saved: list[str] = []
+        if updates.get("wigle_token"):
+            cfg["wigle_token"] = _normalise_wigle(updates["wigle_token"])
+            saved.append("wigle_token")
+        if updates.get("wdgwars_key"):
+            key = updates["wdgwars_key"].strip()
+            if any(c in key for c in "\r\n"):
+                raise ValueError("token contains a line break")
+            cfg["wdgwars_key"] = key
+            saved.append("wdgwars_key")
+        if not saved:
+            return []
+        path = _wardrive_config()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # mkstemp creates the file 0600 before any secret is written.
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+        tmp = Path(tmp_name)
         try:
-            tmp.unlink()
-        except OSError:
-            pass
-    return saved
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(cfg, indent=2) + "\n")
+            os.replace(tmp, path)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return saved
 
 
 def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
-    state = {"observer": False}
+    state = {"observer": False, "lock": threading.RLock()}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "DarkCardVirtual/1.0"
@@ -530,6 +563,11 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
 
         def reply(self, status: int, body: bytes, ctype: str,
                   extra: dict[str, str] | None = None) -> None:
+            # Never reuse a connection after an error: the request body may not
+            # have been consumed, and leaving it in the socket allows the next
+            # pipelined request to bypass observer mode.
+            if status >= 400:
+                self.close_connection = True
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
@@ -539,15 +577,51 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
             self.end_headers()
             self.wfile.write(body)
 
-        def do_GET(self) -> None:  # noqa: N802
+        def fail_json(self, status: int, error: str) -> None:
+            body = json.dumps({"ok": False, "error": error}).encode("utf-8")
+            self.reply(status, body, "application/json")
+
+        def json_body(self) -> dict | None:
+            """Read one bounded JSON object, rejecting desync-prone requests."""
+            transfer = self.headers.get("Transfer-Encoding", "").strip().lower()
+            if transfer and transfer != "identity":
+                self.fail_json(400, "chunked bodies are not supported")
+                return None
+            ctype = self.headers.get(
+                "Content-Type", "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self.fail_json(400, "application/json required")
+                return None
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except (TypeError, ValueError):
+                self.fail_json(400, "invalid content length")
+                return None
+            if length < 0 or length > MAX_BODY:
+                self.fail_json(400, "invalid content length")
+                return None
+            data = self.rfile.read(length)
+            if len(data) != length:
+                self.fail_json(400, "short request body")
+                return None
+            try:
+                payload = json.loads(data.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError) as exc:
+                self.fail_json(400, str(exc))
+                return None
+            if not isinstance(payload, dict):
+                self.fail_json(400, "JSON object required")
+                return None
+            return payload
+
+        def get_response(self):
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                self.reply(200, HTML.encode("utf-8"),
-                           "text/html; charset=utf-8")
-            elif path == "/frame.png":
+                return 200, HTML.encode("utf-8"), "text/html; charset=utf-8", {}
+            if path == "/frame.png":
                 data, seq = screen.png()
-                self.reply(200, data, "image/png", {"X-Screen-Seq": str(seq)})
-            elif path == "/api/status":
+                return 200, data, "image/png", {"X-Screen-Seq": str(seq)}
+            if path == "/api/status":
                 body = json.dumps({
                     "ok": True,
                     "version": launcher.ota.current_version(),
@@ -555,117 +629,130 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
                     "status": ui.status,
                     "observer": state["observer"],
                 }).encode("utf-8")
-                self.reply(200, body, "application/json")
-            elif path == "/api/url":
-                body = json.dumps({"url": local_address(self.server.server_port)}).encode()
-                self.reply(200, body, "application/json")
-            elif path == "/api/config":
+                return 200, body, "application/json", {}
+            if path == "/api/url":
+                body = json.dumps(
+                    {"url": local_address(self.server.server_port)}).encode()
+                return 200, body, "application/json", {}
+            if path == "/api/config":
                 body = json.dumps(_token_flags()).encode("utf-8")
-                self.reply(200, body, "application/json")
-            elif path == "/api/files":
+                return 200, body, "application/json", {}
+            if path == "/api/files":
                 body = json.dumps({"files": _list_files()}).encode()
-                self.reply(200, body, "application/json")
-            elif path == "/api/logs":
+                return 200, body, "application/json", {}
+            if path == "/api/logs":
                 body = json.dumps({"lines": _log_lines()}).encode()
-                self.reply(200, body, "application/json")
-            elif path == "/api/download":
+                return 200, body, "application/json", {}
+            if path == "/api/download":
                 query = urllib.parse.parse_qs(
                     urllib.parse.urlsplit(self.path).query)
                 target = _safe_file((query.get("path") or [""])[0])
                 if target is None:
-                    self.reply(404, b"not found", "text/plain")
-                    return
-                self.reply(200, target.read_bytes(),
-                           "application/octet-stream",
-                           {"Content-Disposition":
-                            f'attachment; filename="{target.name}"'})
-            else:
-                self.reply(404, b"not found", "text/plain")
+                    return 404, b"not found", "text/plain", {}
+                try:
+                    with target.open("rb") as handle:
+                        data = handle.read(MAX_DOWNLOAD + 1)
+                except OSError:
+                    return 404, b"not found", "text/plain", {}
+                if len(data) > MAX_DOWNLOAD:
+                    return 413, b"file too large", "text/plain", {}
+                name = urllib.parse.quote(target.name)
+                extra = {"Content-Disposition":
+                         f"attachment; filename*=UTF-8''{name}"}
+                return 200, data, "application/octet-stream", extra
+            return 404, b"not found", "text/plain", {}
+
+        def do_GET(self) -> None:  # noqa: N802
+            status, body, ctype, extra = self.get_response()
+            self.reply(status, body, ctype, extra)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            status, body, ctype, extra = self.get_response()
+            if status >= 400:
+                self.close_connection = True
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
 
         def do_POST(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             if path == "/api/observer":
-                length = int(self.headers.get("Content-Length", "0"))
-                if length:
-                    try:
-                        payload = json.loads(self.rfile.read(length).decode())
-                        if isinstance(payload.get("observer"), bool):
-                            state["observer"] = payload["observer"]
-                        else:
-                            state["observer"] = not state["observer"]
-                    except (ValueError, TypeError, UnicodeDecodeError):
-                        pass
-                else:
-                    state["observer"] = not state["observer"]
-                body = json.dumps({"ok": True, "observer": state["observer"]}).encode()
+                payload = self.json_body()
+                if payload is None:
+                    return
+                desired = payload.get("observer")
+                if not isinstance(desired, bool):
+                    self.fail_json(400, "observer must be a boolean")
+                    return
+                with state["lock"]:
+                    state["observer"] = desired
+                    if desired:
+                        with keys.condition:
+                            keys.events.clear()
+                body = json.dumps({"ok": True, "observer": desired}).encode()
                 self.reply(200, body, "application/json")
                 return
             if path == "/api/config":
-                if state["observer"]:
-                    body = json.dumps({"ok": False,
-                                       "error": "observer mode"}).encode()
-                    self.reply(403, body, "application/json")
-                    return
-                try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    payload = json.loads(
-                        self.rfile.read(length).decode("utf-8"))
-                    if not isinstance(payload, dict):
-                        raise ValueError("invalid config")
+                with state["lock"]:
+                    if state["observer"]:
+                        self.fail_json(403, "observer mode")
+                        return
+                    payload = self.json_body()
+                    if payload is None:
+                        return
                     updates: dict[str, str] = {}
                     for key in TOKEN_KEYS:
                         value = payload.get(key)
                         if value is None:
                             continue
                         if not isinstance(value, str) or len(value) > 256:
-                            raise ValueError("invalid token")
+                            self.fail_json(400, "invalid token")
+                            return
                         value = value.strip()
                         if value:
                             updates[key] = value
                     if not updates:
-                        raise ValueError("no tokens supplied")
-                except (ValueError, TypeError, UnicodeDecodeError) as exc:
-                    body = json.dumps({"ok": False, "error": str(exc)}).encode()
-                    self.reply(400, body, "application/json")
-                    return
-                try:
-                    saved = _save_tokens(updates)
-                except OSError as exc:
-                    body = json.dumps({"ok": False,
-                                       "error": str(exc)}).encode()
-                    self.reply(500, body, "application/json")
-                    return
-                result = {"ok": True, "saved": saved}
-                result.update(_token_flags())
+                        self.fail_json(400, "no tokens supplied")
+                        return
+                    try:
+                        saved = _save_tokens(updates)
+                    except (OSError, ValueError) as exc:
+                        status = 400 if isinstance(exc, ValueError) else 500
+                        self.fail_json(status, str(exc))
+                        return
+                    result = {"ok": True, "saved": saved}
+                    result.update(_token_flags())
                 body = json.dumps(result).encode()
                 self.reply(200, body, "application/json")
                 return
             if path != "/api/key":
-                self.reply(404, b"not found", "text/plain")
+                self.fail_json(404, "not found")
                 return
-            if state["observer"]:
-                body = json.dumps({"ok": False, "error": "observer mode"}).encode()
-                self.reply(403, body, "application/json")
-                return
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            with state["lock"]:
+                if state["observer"]:
+                    self.fail_json(403, "observer mode")
+                    return
+                payload = self.json_body()
+                if payload is None:
+                    return
                 key = payload.get("key")
                 mods = payload.get("mods") or []
                 if key not in ALLOWED_KEYS or not isinstance(mods, list):
-                    raise ValueError("invalid key")
+                    self.fail_json(400, "invalid key")
+                    return
                 if any(mod not in MODIFIERS for mod in mods):
-                    raise ValueError("invalid modifier")
-            except (ValueError, TypeError, UnicodeDecodeError) as exc:
-                body = json.dumps({"ok": False, "error": str(exc)}).encode()
-                self.reply(400, body, "application/json")
-                return
-            for mod in mods:
-                keys.push(mod, 1)
-            keys.push(key, 1)
-            keys.push(key, 0)
-            for mod in reversed(mods):
-                keys.push(mod, 0)
+                    self.fail_json(400, "invalid modifier")
+                    return
+                for mod in mods:
+                    keys.push(mod, 1)
+                keys.push(key, 1)
+                keys.push(key, 0)
+                for mod in reversed(mods):
+                    keys.push(mod, 0)
             body = json.dumps({"ok": True, "key": key, "mods": mods}).encode()
             self.reply(200, body, "application/json")
 

@@ -293,6 +293,14 @@ class Sound:
                 lines = detail.decode("utf-8", "replace").strip().splitlines()
             return False, (lines[-1][:36] if lines else "APLAY FAILED")
         if not route_ok or not volume_ok:
+            # The ES8389 softvol control can appear only after this first PCM
+            # open, so retry now instead of reporting a false mixer failure.
+            if not volume_ok:
+                volume_ok = self.apply_volume(force=True)
+            if not route_ok:
+                route_ok = self.configure_route(force=True)
+            if route_ok and volume_ok:
+                return True, "TEST SENT"
             return True, "PLAYED / MIXER RETRY"
         return True, "TEST SENT"
 
