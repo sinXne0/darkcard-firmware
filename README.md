@@ -197,7 +197,9 @@ not build or upload releases themselves.
 5. CI validates the PR. After a maintainer merges it, the release workflow
    regenerates `payloads/index.json`, bumps the firmware patch version, builds
    the `.deb`, writes the checksummed manifest and publishes a GitHub release.
-   Devices pick it up from the main-menu **Update** tile.
+   Devices pick it up from the main-menu **Update** tile. The workflow also
+   posts the merged commit subjects (the new features and fixes) to Discord via
+   the repository's `DISCORD_WEBHOOK_URL` secret.
 
 ## Manual OTA release (maintainers)
 

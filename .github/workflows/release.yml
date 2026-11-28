@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -40,6 +42,25 @@ jobs:
           IFS=. read -r major minor patch <<< "$current"
           next="$major.$minor.$((patch + 1))"
           echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "previous=$current" >> "$GITHUB_OUTPUT"
+      - name: Collect release changes
+        id: changes
+        run: |
+          before="${{ github.event.before }}"
+          if [[ "$before" =~ ^0+$ ]]; then
+            log=$(git log -1 --pretty=format:'- %s' "${{ github.sha }}")
+          else
+            log=$(git log --no-merges --pretty=format:'- %s' \
+              "$before..${{ github.sha }}")
+          fi
+          {
+            echo 'features<<EOF'
+            printf '%s\n' "$log" \
+              | grep -v '\[skip ota\]' \
+              | grep -v '^[-] OTA release v' \
+              | head -30 || true
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
       - name: Stamp package version
         run: sed -i 's/^VERSION=.*/VERSION=${{ steps.version.outputs.version }}/' packaging/build_deb.sh
       - name: Build OTA package
@@ -95,3 +116,60 @@ jobs:
             || gh release upload "v${{ steps.version.outputs.version }}" \
               "${assets[@]}" \
               --repo "${{ github.repository }}" --clobber
+      - name: Notify Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          FEATURES: ${{ steps.changes.outputs.features }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY' > /tmp/darkcard-discord.json
+          import json
+          import os
+
+          version = os.environ.get("VERSION", "unknown")
+          previous = os.environ.get("PREVIOUS", "")
+          repo = os.environ.get("REPOSITORY", "sinXne0/darkcard-firmware")
+          sha = os.environ.get("SHA", "")[:7]
+          compare = (f"https://github.com/{repo}/compare/"
+                     f"v{previous}...v{version}" if previous else
+                     f"https://github.com/{repo}/releases/tag/v{version}")
+          features = os.environ.get("FEATURES", "").strip()
+          if not features:
+              features = "- Maintenance update"
+          if len(features) > 1800:
+              features = features[:1797] + "..."
+
+          payload = {
+              "username": "DarkCard Releases",
+              "embeds": [{
+                  "title": f"DarkCard v{version} released",
+                  "description": f"**New features / changes**\n{features}",
+                  "color": 0x2E7D32,
+                  "fields": [
+                      {"name": "OTA", "value": "stable + beta", "inline": True},
+                      {"name": "Commit", "value": sha or "unknown",
+                       "inline": True},
+                      {"name": "Compare", "value": compare,
+                       "inline": False},
+                      {"name": "Download",
+                       "value": (f"https://github.com/{repo}/releases/"
+                                 f"download/v{version}/"
+                                 f"darkcard-tools_{version}_all.deb"),
+                       "inline": False},
+                  ],
+                  "footer": {"text": f"{repo} · OTA update available"},
+              }],
+          }
+          print(json.dumps(payload))
+          PY
+          if [[ -n "${DISCORD_WEBHOOK_URL:-}" ]]; then
+            curl -fsS -H 'Content-Type: application/json' \
+              --data-binary @/tmp/darkcard-discord.json \
+              "$DISCORD_WEBHOOK_URL" \
+              || echo "::warning::Discord notification failed"
+          else
+            echo "::warning::DISCORD_WEBHOOK_URL secret is not set"
+          fi
