@@ -739,4 +739,25 @@ check("web terminal command", done.is_set(), True)
 check("web terminal output", any("dcweb" in text for text in seen), True)
 check("web terminal exits", term_thread.is_alive(), False)
 
+# Startup resilience: a broken /home/kali must not crash apps.py at import time
+# and leave the boot GIF frozen on the LCD. A regular file as the parent always
+# fails to become a directory, even when the tests run as root.
+with tempfile.TemporaryDirectory() as td:
+    base = Path(td)
+    blocker = base / "not-a-directory"
+    blocker.write_text("x")
+    fallback = base / "fallback"
+    got = apps._ensure_dir(blocker / "Pictures/darkcard", fallback)
+    check("startup fallback dir", got, fallback)
+    check("startup fallback created", fallback.is_dir(), True)
+
+apps_src = (ROOT / "tools/darkcard/apps.py").read_text()
+check("launcher temp media fallback", "/tmp/darkcard-media" in apps_src, True)
+build_src = (ROOT / "packaging/build_deb.sh").read_text()
+check("package repairs home ownership",
+      "chown -R kali:kali /home/kali" in build_src, True)
+check("package creates Pictures dir",
+      "/home/kali/Pictures/darkcard" in build_src, True)
+check("package creates Xauthority", "/home/kali/.Xauthority" in build_src, True)
+
 print("all keyboard checks passed")

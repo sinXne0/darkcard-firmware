@@ -20,12 +20,27 @@ from ui import (
 )
 
 HOME = Path(os.environ.get("HOME", "/home/kali"))
-DATA = HOME / ".local/share/darkcard"
-PICS = HOME / "Pictures/darkcard"
-WIFI_DIR = DATA / "wifi"
-DATA.mkdir(parents=True, exist_ok=True)
-PICS.mkdir(parents=True, exist_ok=True)
-WIFI_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _ensure_dir(path: Path, fallback: Path) -> Path:
+    """Use a temp fallback if the user's home is not writable.
+
+    A root-owned /home/kali must never keep the launcher from drawing its first
+    frame: that leaves the boot GIF frozen on the LCD.
+    """
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    except OSError:
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+DATA = _ensure_dir(HOME / ".local/share/darkcard",
+                   Path("/tmp/darkcard-data"))
+PICS = _ensure_dir(HOME / "Pictures/darkcard",
+                   Path("/tmp/darkcard-media"))
+WIFI_DIR = _ensure_dir(DATA / "wifi", Path("/tmp/darkcard-wifi"))
 
 
 def rows(d, items: list[str], selected: int, start: int = BAR + 6,

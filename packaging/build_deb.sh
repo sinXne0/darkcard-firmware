@@ -224,6 +224,17 @@ if [ "$1" = "configure" ]; then
     mkdir -p /etc/systemd/system/sysinit.target.wants
     ln -sfn /etc/systemd/system/darkcard-boot.service \
         /etc/systemd/system/sysinit.target.wants/darkcard-boot.service
+    # A root-owned /home/kali makes the launcher die before its first frame:
+    # apps.py cannot create ~/Pictures/darkcard, so the boot GIF stays frozen.
+    # It also stops lightdm from writing ~/.Xauthority. Repair on every
+    # configure so OTA heals images built with the wrong home ownership too.
+    if getent passwd kali >/dev/null 2>&1; then
+        chown -R kali:kali /home/kali || true
+        install -d -o kali -g kali -m 755 /home/kali/Pictures/darkcard || true
+        touch /home/kali/.Xauthority || true
+        chown kali:kali /home/kali/.Xauthority || true
+        chmod 600 /home/kali/.Xauthority || true
+    fi
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 SH
