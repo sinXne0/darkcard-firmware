@@ -539,6 +539,10 @@ try:
         ["iw", "dev", "wlan1", "set", "monitor", "none"],
         ["ip", "link", "set", "wlan1", "up"],
     ])
+    check("stderr command failure detected",
+          apps.command_error("Command failed: Operation not supported (-95)"),
+          True)
+    check("empty command output is not failure", apps.command_error(""), False)
 finally:
     apps.run = apps_run
 
@@ -611,6 +615,7 @@ class FakeProc:
 
 tool_calls: list[list[str]] = []
 wifi_env = {"ifaces": ["wlan1"], "monitor": True}
+monitor_vif = {"added": 0, "deleted": 0, "up": 0, "tuned": 0}
 
 
 def fake_tools_run(command, timeout=15):
@@ -625,8 +630,22 @@ def fake_tools_run(command, timeout=15):
         return IW_SCAN_OUTPUT.replace("(on wlan1)", f"(on {iface})")
     if len(command) == 4 and command[:2] == ["iw", "dev"] and \
             command[3] == "info":
-        mode = "monitor" if wifi_env["monitor"] else "managed"
-        return f"type {mode}\n"
+        mode = ("monitor" if wifi_env["monitor"] or
+                command[2] == apps.MONITOR_IFACE else "managed")
+        return f"type {mode}\n\twiphy 0\n"
+    if command == ["iw", "dev", apps.MONITOR_IFACE, "del"]:
+        monitor_vif["deleted"] += 1
+        return ""
+    if command == ["iw", "phy", "phy0", "interface", "add",
+                   apps.MONITOR_IFACE, "type", "monitor"]:
+        monitor_vif["added"] += 1
+        return ""
+    if command == ["ip", "link", "set", apps.MONITOR_IFACE, "up"]:
+        monitor_vif["up"] += 1
+        return ""
+    if command == ["iw", "dev", apps.MONITOR_IFACE, "set", "channel", "6"]:
+        monitor_vif["tuned"] += 1
+        return ""
     if command[:3] == ["ip", "-br", "link"]:
         return f"{wifi_env['ifaces'][0]} UP\n"
     return ""
@@ -676,6 +695,9 @@ with tempfile.TemporaryDirectory() as td:
               cmd[cmd.index("--bssid") + 1], "AA:BB:CC:DD:EE:FF")
         check("wifi tools capture channel",
               cmd[cmd.index("--channel") + 1], "6")
+        check("existing Alfa monitor reused", cmd[-1], "wlan1")
+        check("Alfa capture creates no virtual monitor",
+              monitor_vif["added"], 0)
         tools.proc.log.write(b"WPA handshake: AA:BB:CC:DD:EE:FF\n")
         tools.proc.log.flush()
         tools.proc.result = 0
@@ -716,6 +738,50 @@ with tempfile.TemporaryDirectory() as td:
               ["iw", "dev", "wlan0", "scan"] in tool_calls, True)
         check("built-in scan stays managed",
               [c for c in tool_calls if "monitor" in c], [])
+
+        # Capture and deauth also work without Alfa: capture creates a
+        # temporary monitor VIF on the phy behind wlan0 and removes it when
+        # the capture stops.
+        monitor_vif.update(added=0, deleted=0, up=0, tuned=0)
+        tool_calls.clear()
+        builtin.on_key("ok")  # select target from the targets view
+        builtin.on_key("ok")  # run CAPTURE HANDSHAKE
+        check("built-in capture view", builtin.view, "capture")
+        cap_cmd = builtin.proc.command
+        check("built-in capture uses temporary monitor",
+              cap_cmd[-1], apps.MONITOR_IFACE)
+        check("built-in capture bssid",
+              cap_cmd[cap_cmd.index("--bssid") + 1], "AA:BB:CC:DD:EE:FF")
+        check("built-in capture created monitor VIF",
+              (monitor_vif["added"], monitor_vif["up"], monitor_vif["tuned"]),
+              (1, 1, 1))
+        check("built-in capture status shows monitor",
+              "darkcardmon" in builtin.status, True)
+        builtin.proc.log.write(b"WPA handshake: AA:BB:CC:DD:EE:FF\n")
+        builtin.proc.log.flush()
+        builtin.proc.result = 0
+        builtin.tick()
+        check("built-in capture handshake result",
+              builtin.status.startswith("HS CAPTURED"), True)
+        check("built-in capture removed monitor VIF",
+              monitor_vif["deleted"] >= 1, True)
+
+        monitor_vif.update(added=0, deleted=0, up=0, tuned=0)
+        tool_calls.clear()
+        builtin.selected = 3
+        builtin.on_key("ok")
+        builtin.on_key("ok")
+        check("built-in deauth armed", builtin.confirm, True)
+        builtin.on_key("ok")
+        check("built-in deauth sent", builtin.status, "DEAUTH SENT")
+        check("built-in deauth uses temporary monitor",
+              [c for c in tool_calls if c[:1] == ["timeout"]][-1:], [[
+                  "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
+                  "AA:BB:CC:DD:EE:FF", apps.MONITOR_IFACE,
+              ]])
+        check("built-in deauth removed monitor VIF",
+              monitor_vif["deleted"] >= monitor_vif["added"] and
+              monitor_vif["deleted"] > 0, True)
         builtin.keys.close()
     finally:
         apps.WIFI_DIR = old_dir

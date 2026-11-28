@@ -112,12 +112,14 @@ to reconnect each time.
 
 ## Wi-Fi tools (authorized networks only)
 
-**Settings → WIFI TOOLS** is an original DarkCard menu. It prefers the
-Alfa/USB adapter when present, but **SCAN TARGETS** also works with the
-built-in `wlan0`: it uses a passive `iw` scan and never switches the connected
-adapter to monitor mode. With a monitor-capable adapter you can still select a
-WPA network and capture its 4-way handshake with `airodump-ng`, then list saved
-`.cap` files under
+**Settings → WIFI TOOLS** is an original DarkCard menu that works with or
+without the Alfa/USB adapter. It prefers the Alfa when present;
+**SCAN TARGETS** also works with the built-in `wlan0` via a passive `iw` scan.
+**CAPTURE HANDSHAKE** and **DEAUTH BURST** use an existing monitor adapter when
+one is available, otherwise they create a temporary `darkcardmon` monitor VIF on
+the selected radio and remove it when the action finishes. Select a WPA network
+and capture its 4-way handshake with `airodump-ng`, then list saved `.cap`
+files under
 `~/.local/share/darkcard/wifi/`. Use `OK` to run an item, `F/X` to move and
 `Esc` to go back or stop a running capture.
 

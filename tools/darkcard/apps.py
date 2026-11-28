@@ -203,6 +203,21 @@ def wifi_info(iface: str) -> dict[str, str]:
     }
 
 
+def command_error(result: str) -> bool:
+    """Recognise command failures even when stderr has no ``error:`` prefix."""
+    text = result.strip()
+    if not text:
+        return False
+    low = text.lower()
+    if text.startswith("error:"):
+        return True
+    return any(marker in low for marker in (
+        "command failed", "does not exist", "no such device", "not found",
+        "permission denied", "operation not permitted", "not supported",
+        "invalid argument", "device or resource busy", "is busy",
+    ))
+
+
 def set_wifi_mode(iface: str, monitor: bool) -> str:
     if monitor:
         commands = [
@@ -218,9 +233,56 @@ def set_wifi_mode(iface: str, monitor: bool) -> str:
         ]
     for command in commands:
         result = run(command, timeout=8)
-        if result.startswith("error:"):
-            return f"MODE FAIL {result[7:][:24]}"
+        if command_error(result):
+            return f"MODE FAIL {result[:24]}"
     return "MONITOR ON" if monitor else "MANAGED ON"
+
+
+MONITOR_IFACE = "darkcardmon"
+
+
+def wifi_phy(iface: str) -> str:
+    """Return the phy name behind an interface, e.g. ``phy0``."""
+    raw = run(["iw", "dev", iface, "info"], timeout=5)
+    match = re.search(r"(?:wiphy|phy)\s+#?(\d+)", raw)
+    return f"phy{match.group(1)}" if match else ""
+
+
+def ensure_monitor(iface: str, channel: str = "") -> tuple[str, bool, bool, str]:
+    """Get a monitor interface for capture without requiring an Alfa card.
+
+    Returns ``(iface, created_vif, changed_mode, error)``. A temporary virtual
+    monitor interface leaves the connected wlan0 alone; changing the interface
+    itself is only a fallback for drivers that cannot add or tune a VIF.
+    """
+    if wifi_info(iface)["mode"] == "monitor":
+        return iface, False, False, ""
+    phy = wifi_phy(iface)
+    if not phy:
+        return "", False, False, "NO WI-FI PHY"
+    run(["iw", "dev", MONITOR_IFACE, "del"], timeout=5)
+    result = run(["iw", "phy", phy, "interface", "add", MONITOR_IFACE,
+                  "type", "monitor"], timeout=8)
+    if not command_error(result):
+        result = run(["ip", "link", "set", MONITOR_IFACE, "up"], timeout=5)
+        if not command_error(result) and channel.isdigit():
+            result = run(["iw", "dev", MONITOR_IFACE, "set", "channel",
+                          channel], timeout=5)
+        if not command_error(result):
+            return MONITOR_IFACE, True, False, ""
+        run(["iw", "dev", MONITOR_IFACE, "del"], timeout=5)
+    state = set_wifi_mode(iface, True)
+    if state.startswith("MODE FAIL"):
+        return "", False, False, state
+    return iface, False, True, ""
+
+
+def release_monitor(iface: str, created: bool, mode_changed: bool) -> None:
+    """Undo :func:`ensure_monitor` without touching an existing Alfa card."""
+    if created and iface:
+        run(["iw", "dev", iface, "del"], timeout=5)
+    if mode_changed and iface:
+        set_wifi_mode(iface, False)
 
 
 def parse_scan_csv(path: Path) -> list[dict[str, str]]:
@@ -294,6 +356,10 @@ class WifiTools(App):
         self.proc: subprocess.Popen | None = None
         self.scan_thread: threading.Thread | None = None
         self.scan_result: tuple[list[dict[str, str]], str, str] | None = None
+        self.capture_iface = ""
+        self.capture_created = False
+        self.capture_mode_changed = False
+        self.pmkid_job = ""
         self._log_fh = None
         self.started = 0.0
         self.log = WIFI_DIR / "tools.log"
@@ -340,6 +406,24 @@ class WifiTools(App):
         if self._log_fh is not None:
             self._log_fh.close()
             self._log_fh = None
+
+    def _release_capture_interface(self) -> None:
+        if self.capture_iface:
+            release_monitor(self.capture_iface, self.capture_created,
+                            self.capture_mode_changed)
+        self.capture_iface = ""
+        self.capture_created = False
+        self.capture_mode_changed = False
+
+    def _pmkid_running(self) -> bool:
+        if not self.pmkid_job:
+            return False
+        try:
+            import jobs
+            entry = jobs.get(self.pmkid_job)
+        except Exception:
+            return False
+        return bool(entry and entry.get("status") in ("queued", "running"))
 
     def refresh_status(self) -> None:
         info = wifi_info(self.iface)
@@ -414,7 +498,7 @@ class WifiTools(App):
         ordered = [preferred] + [n for n in ifaces if n != preferred]
         for iface in ordered:
             raw = run(["iw", "dev", iface, "scan"], timeout=18)
-            if raw.startswith("error:"):
+            if command_error(raw):
                 continue
             self.scan_result = (parse_iw_scan(raw), iface, "")
             return
@@ -454,55 +538,72 @@ class WifiTools(App):
             self.sound.play("error")
 
     def start_capture(self) -> None:
-        if self.proc is not None:
+        if self.proc is not None or self._pmkid_running():
+            self.status = "BUSY: stop job first"
             return
         if not self.networks:
             self.status = "scan targets first"
             return
-        if wifi_info(self.iface)["mode"] != "monitor":
-            state = set_wifi_mode(self.iface, True)
-            if state.startswith("MODE FAIL"):
-                self.status = state
-                return
+        self._release_capture_interface()
         self.target = self.networks[self.target_sel]
+        iface, created, changed, error = ensure_monitor(
+            self.iface, self.target.get("chan", ""))
+        if error:
+            self.status = error
+            self.message(["CAPTURE NEEDS MONITOR", error[:30],
+                          "OK/ESC: back"], seconds=4)
+            return
         stamp = time.strftime("%Y%m%dT%H%M%S")
         prefix = WIFI_DIR / f"hs_{stamp}"
         command = ["sudo", "-n", "airodump-ng",
                    "--bssid", self.target["bssid"],
                    "--channel", self.target["chan"],
                    "--write", str(prefix), "--output-format", "pcap",
-                   self.iface]
-        if self._start_proc(command, Path(str(prefix) + ".log")):
-            self.view = "capture"
-            self.status = "waiting for WPA handshake"
-            self.sound.play("capture")
+                   iface]
+        self.capture_iface = iface
+        self.capture_created = created
+        self.capture_mode_changed = changed
+        if not self._start_proc(command, Path(str(prefix) + ".log")):
+            self._release_capture_interface()
+            return
+        self.view = "capture"
+        self.status = f"waiting for WPA handshake [{iface}]"
+        self.sound.play("capture")
 
     def start_pmkid(self) -> None:
         """Queue a bounded PMKID/EAPOL capture as a background job."""
         import jobs
-        if self.proc is not None:
+        if self.proc is not None or self._pmkid_running():
             self.status = "BUSY: stop capture"
             return
-        if wifi_info(self.iface)["mode"] != "monitor":
-            state = set_wifi_mode(self.iface, True)
-            if state.startswith("MODE FAIL"):
-                self.status = state
-                return
+        self._release_capture_interface()
         channel = self.networks[self.target_sel].get("chan", "") if self.networks else ""
+        iface, created, changed, error = ensure_monitor(self.iface, channel)
+        if error:
+            self.status = error
+            self.message(["CAPTURE NEEDS MONITOR", error[:30],
+                          "OK/ESC: back"], seconds=4)
+            return
         stamp = time.strftime("%Y%m%dT%H%M%S")
         prefix = WIFI_DIR / f"pmkid_{stamp}"
         command = ["sudo", "-n", "timeout", "30", "airodump-ng",
                    "--output-format", "pcap,csv", "-w", str(prefix)]
         if channel.isdigit():
             command += ["--channel", channel]
-        command.append(self.iface)
+        command.append(iface)
+        self.capture_iface = iface
+        self.capture_created = created
+        self.capture_mode_changed = changed
         try:
             job_id = jobs.start("PMKID CAPTURE", command, timeout=40,
                                 evidence_kind="wifi-capture")
-            self.status = f"PMKID JOB {job_id[:8]}"
+            self.pmkid_job = job_id
+            self.status = f"PMKID JOB {job_id[:8]} [{iface}]"
             self.sound.play("scan")
         except Exception as exc:
             self.status = f"PMKID FAIL {str(exc)[:28]}"
+            self.pmkid_job = ""
+            self._release_capture_interface()
 
     def show_channel_plan(self) -> None:
         import wifi_extras
@@ -522,7 +623,7 @@ class WifiTools(App):
 
     def send_deauth(self) -> None:
         """Send a short confirmed burst; only on an in-scope target."""
-        if self.proc is not None:
+        if self.proc is not None or self._pmkid_running():
             self.status = "BUSY: stop capture"
             return
         if self.target is None:
@@ -540,18 +641,27 @@ class WifiTools(App):
         if "WPA" not in self.target["sec"].upper():
             self.status = "WPA target only"
             return
-        if wifi_info(self.iface)["mode"] != "monitor":
-            state = set_wifi_mode(self.iface, True)
-            if state.startswith("MODE FAIL"):
-                self.status = state
-                return
+        self._release_capture_interface()
+        iface, created, changed, error = ensure_monitor(self.iface)
+        if error:
+            self.status = error
+            self.message(["BURST NEEDS MONITOR", error[:30],
+                          "OK/ESC: back"], seconds=4)
+            return
         command = ["timeout", "8"] + deauth_command(
-            self.target["bssid"], self.iface)
-        result = run(command, timeout=10)
-        self.status = ("DEAUTH SENT" if not result.startswith("error:")
-                       else "DEAUTH FAIL")
+            self.target["bssid"], iface)
+        try:
+            result = run(command, timeout=10)
+            self.status = ("DEAUTH SENT" if not command_error(result)
+                           else "DEAUTH FAIL")
+        finally:
+            if created or changed:
+                release_monitor(iface, created, changed)
 
     def tick(self) -> None:
+        if self.pmkid_job and not self._pmkid_running():
+            self.pmkid_job = ""
+            self._release_capture_interface()
         if self.scan_thread is not None:
             if self.scan_thread.is_alive():
                 return
@@ -572,11 +682,23 @@ class WifiTools(App):
         if self.proc is None:
             return
         elapsed = time.monotonic() - self.started
+        exit_code = self.proc.poll()
         if self.view == "capture" and (
-                self.proc.poll() is not None or elapsed >= self.CAPTURE_SECONDS):
+                exit_code is not None or elapsed >= self.CAPTURE_SECONDS):
             self._stop_proc()
+            self._release_capture_interface()
             captured = handshake_seen(self.log)
             self.status = "HS CAPTURED" if captured else "NO HANDSHAKE"
+            if exit_code not in (None, 0) and not captured:
+                self.status = f"CAPTURE EXIT {exit_code}"
+                try:
+                    detail = self.log.read_text(
+                        encoding="utf-8", errors="replace").strip().splitlines()
+                except OSError:
+                    detail = []
+                self.message(["CAPTURE FAILED", f"exit {exit_code}",
+                              (detail[-1] if detail else "see tools.log")[:38]],
+                             seconds=5)
             try:
                 import wifi_extras
                 quality = wifi_extras.handshake_quality(self.log)
@@ -651,6 +773,7 @@ class WifiTools(App):
         if key in ("esc", "bs", "z", "h") and self.view != "menu":
             if self.view == "capture":
                 self._stop_proc()
+                self._release_capture_interface()
                 self.status = ("HS CAPTURED" if handshake_seen(self.log)
                                else "CAPTURE STOPPED")
             if self.view == "deauth":
@@ -658,6 +781,11 @@ class WifiTools(App):
             self.view = "menu"
             return True
         if key in ("esc", "bs", "z", "h"):
+            if self._pmkid_running():
+                import jobs
+                jobs.cancel(self.pmkid_job)
+            self.pmkid_job = ""
+            self._release_capture_interface()
             return False
         if self.view == "deauth":
             if key == "ok":

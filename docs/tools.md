@@ -133,10 +133,10 @@ set a UI PIN, the browser session asks for it before showing the dashboard.
 
 ## Wi-Fi tools (authorized networks only)
 
-**Settings → WIFI TOOLS** is an original DarkCard app. An Alfa AWUS036ACS (or
-another non-`wlan0` adapter) is preferred for capture, but target scanning also
-works with the built-in `wlan0`. Passive scanning never takes over the
-connected adapter or switches it to monitor mode.
+**Settings → WIFI TOOLS** is an original DarkCard app that works with or
+without an Alfa AWUS036ACS (or another non-`wlan0` adapter). It prefers the
+Alfa when present. Passive scanning never takes over the connected adapter or
+switches it to monitor mode.
 
 - **ADAPTER** — shows `iface mode state`; `OK` toggles managed/monitor mode.
 - **SCAN TARGETS** — runs a passive `iw dev <iface> scan` in the background and
@@ -144,11 +144,16 @@ connected adapter or switches it to monitor mode.
   or without the Alfa adapter and shows `scanning ...` while it runs. `R`
   rescans; `OK` selects.
 - **CAPTURE HANDSHAKE** — starts a 90-second passive capture with
-  `airodump-ng --bssid ... --channel ...`. The screen counts down and shows
-  `HS CAPTURED` if a WPA handshake appears in the log. `Esc` stops early.
+  `airodump-ng --bssid ... --channel ...`. It reuses an existing monitor
+  adapter, otherwise it creates a temporary `darkcardmon` monitor VIF on the
+  selected radio (including built-in `wlan0`) and deletes it when capture ends.
+  The screen counts down and shows `HS CAPTURED` if a WPA handshake appears in
+  the log; a failed launch shows the `airodump-ng` error instead of closing
+  silently. `Esc` stops early.
 - **DEAUTH BURST** — after a WPA target is selected, shows the target BSSID and
   requires `OK`, then `OK` again, before sending a short 5-frame `aireplay-ng`
-  burst to that AP. It is bounded by an 8-second timeout and never floods.
+  burst to that AP. It uses the same temporary monitor VIF when no monitor
+  adapter is present. It is bounded by an 8-second timeout and never floods.
   `Esc` cancels without sending anything.
 - **CAPTURES** — lists saved `~/.local/share/darkcard/wifi/hs_*.cap` files and
   marks those with a handshake in the matching log.
