@@ -277,12 +277,36 @@ scrolling and `Fn+PgUp/PgDn` scrollback. Plain `Esc` returns to the main menu;
 `Fn+Esc` sends a raw ESC to programs such as `vi`. All 46 keys work, including
 Ctrl/Alt prefixes and Shift/Sym layers.
 
+## Ethernet
+
+The `E` shortcut opens the wired toolkit. It covers link status, DHCP renewal,
+bounded captures, host discovery, port scans, LLDP/CDP, DHCP fingerprinting,
+mDNS/LLMNR discovery and link trends. The last four rows launch separate
+authorised extraction payloads:
+
+- **NTLM CAPTURE** — Responder-style LLMNR/NBT-NS/MDNS poisoning that captures
+  NetNTLM hashes, with an optional WPAD forced-auth mode.
+- **PCAP EXTRACT** — passive wired capture, then tshark extraction of cleartext
+  HTTP/FTP logins, DNS queries, NTLMSSP material and exported HTTP objects.
+- **ROGUE PORTAL** — rogue DHCP/DNS plus a local sign-in portal that records
+  submitted credentials. The card takes a temporary static address, which is
+  removed and returned to DHCP on exit.
+- **ARP RELAY** — two-way ARP spoofing between a target and the gateway with IP
+  forwarding, NAT and a capture of the relayed traffic. Forwarding, firewall
+  rules and the `ip_forward` value are restored on exit.
+
+Every extraction payload asks for confirmation before it starts, runs until
+`Esc`, and writes logs, captures and a JSON summary to the active case's
+`evidence/` folder (or `$DARKCARD_DATA/ethernet/<id>/evidence/` when no case is
+open). Use them only on networks you own or are authorised to test.
+
 ## Payloads
 
 The **PAYLOADS** tile on the main menu opens the PR-contributed payload
 manager. It lists published payloads, installs or updates them from GitHub with
 SHA-256 verification, and runs the selected payload. A copy of Kali Terminal is
 also published there as a payload, but the main-menu tile is the direct way in.
+The four wired extraction payloads above are listed here too.
 
 ## Official Store
 

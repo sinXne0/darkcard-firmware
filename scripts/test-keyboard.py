@@ -748,7 +748,11 @@ real_eth_payload_calls = (payloads.fetch_index, payloads.ensure_installed,
                           payloads.load_module)
 payloads.fetch_index = lambda: {"payloads": [
     {"id": "eth-offensive", "version": "1.0.0"},
-    {"id": "eth-defensive", "version": "1.0.0"}]}
+    {"id": "eth-defensive", "version": "1.0.0"},
+    {"id": "eth-ntlm-capture", "version": "1.0.0"},
+    {"id": "eth-pcap-extract", "version": "1.0.0"},
+    {"id": "eth-rogue-dhcp", "version": "1.0.0"},
+    {"id": "eth-arp-mitm", "version": "1.0.0"}]}
 payloads.ensure_installed = lambda entry: None
 payloads.load_module = fake_eth_payload_load
 try:
@@ -760,9 +764,13 @@ try:
     eth_payload_app.on_key("ok")
     eth_payload_app.selected = 9
     eth_payload_app.on_key("ok")
+    for index in range(15, 19):
+        eth_payload_app.selected = index
+        eth_payload_app.on_key("ok")
     check("eth payloads launched from section",
           [item[0] for item in ran_eth_payloads],
-          ["eth-offensive", "eth-defensive"])
+          ["eth-offensive", "eth-defensive", "eth-ntlm-capture",
+           "eth-pcap-extract", "eth-rogue-dhcp", "eth-arp-mitm"])
     check("eth payload api type",
           all(isinstance(item[1], payloads.PayloadAPI)
               for item in ran_eth_payloads), True)

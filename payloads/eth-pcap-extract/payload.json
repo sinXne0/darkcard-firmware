@@ -1,0 +1,8 @@
+{
+  "id": "eth-pcap-extract",
+  "name": "PCAP Extract",
+  "version": "1.0.0",
+  "author": "DarkCard Project",
+  "description": "Passive wired capture with tshark extraction of cleartext HTTP/FTP credentials, DNS queries, NTLMSSP material and exported HTTP objects. Explicit start confirmation, runs until Esc, and saves every extract to the active case.",
+  "entry": "main.py"
+}

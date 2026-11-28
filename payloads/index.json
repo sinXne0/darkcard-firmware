@@ -2,6 +2,24 @@
   "schema": 1,
   "payloads": [
     {
+      "id": "eth-arp-mitm",
+      "name": "ARP Relay",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "ARP man-in-the-middle relay for authorised wired tests: positions the card in-path between a target and the gateway, forwards traffic and captures it for inspection. Explicit start confirmation, runs until Esc, restores forwarding and iptables, and saves evidence.",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-arp-mitm/main.py",
+          "sha256": "a68ddf732e9db5837e165628a56fbcd152b09874c409e035c38fd30bd3277c57"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-arp-mitm/payload.json",
+          "sha256": "40895a994d36605007053eb714faaebe57046182c5c094e7cd4e1fb7c4ee99fe"
+        }
+      }
+    },
+    {
       "id": "eth-defensive",
       "name": "Eth Defensive",
       "version": "1.0.0",
@@ -20,6 +38,24 @@
       }
     },
     {
+      "id": "eth-ntlm-capture",
+      "name": "NTLM Capture",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Responder-style NetNTLM capture over a wired segment: LLMNR, NBT-NS and MDNS poisoning with optional WPAD forced authentication. Explicit start confirmation, runs until Esc, restores state and saves evidence to the active case.",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-ntlm-capture/main.py",
+          "sha256": "ebec03788d15083c172a799aa47cf728a782a1059a74355c79193954db94bc8b"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-ntlm-capture/payload.json",
+          "sha256": "e54645bc5b289883974e3003bf1d3a6c653c9d75e1caecada1406f0361d97954"
+        }
+      }
+    },
+    {
       "id": "eth-offensive",
       "name": "Eth Offensive",
       "version": "1.0.0",
@@ -34,6 +70,46 @@
         "payload.json": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-offensive/payload.json",
           "sha256": "60d1f6b15a53c135c7e42d128d1a57e19ff4030533f43c34bce648480fc8b515"
+        }
+      }
+    },
+    {
+      "id": "eth-pcap-extract",
+      "name": "PCAP Extract",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Passive wired capture with tshark extraction of cleartext HTTP/FTP credentials, DNS queries, NTLMSSP material and exported HTTP objects. Explicit start confirmation, runs until Esc, and saves every extract to the active case.",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-pcap-extract/main.py",
+          "sha256": "854b96e9c788746eaa1e16493b5c2f6d31f48e16d676dab08295fd035c092169"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-pcap-extract/payload.json",
+          "sha256": "d64c48c899943ccd7c44e1fc689e96270ce3834d2b5151bb9ce89d7275f7df9c"
+        }
+      }
+    },
+    {
+      "id": "eth-rogue-dhcp",
+      "name": "Rogue Portal",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Rogue DHCP and DNS portal over a wired segment with a local credential-capture web server. Explicit start confirmation, runs until Esc, restores DHCP and saves every submitted credential to the active case.",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/main.py",
+          "sha256": "7332b0543622bbe4e2029bc5b887a2249bee62698a176bbd486a6f1b129e5af7"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/payload.json",
+          "sha256": "cc30b14854df924e562563e78b58d8d659df8b452c26755f73352610d1013fb3"
+        },
+        "portal.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/eth-rogue-dhcp/portal.py",
+          "sha256": "fb2b3cb9e656b929dce9ea7a9fdd6992c15c252d08c453c9a3a7807e49d39782"
         }
       }
     },

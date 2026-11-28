@@ -39,6 +39,7 @@ RECENT_LIMIT = 20
 KNOWN_TOOLS = (
     "nmap", "tcpdump", "arp-scan", "ethtool", "nc", "ping",
     "airodump-ng", "aireplay-ng", "nmcli", "iw", "curl",
+    "responder", "dnsmasq", "arpspoof", "tshark",
 )
 TOOL_PATTERNS = tuple(
     (tool, re.compile(r"(?<!\w)" + re.escape(tool) + r"(?!\w)", re.IGNORECASE))

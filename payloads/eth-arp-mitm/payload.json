@@ -1,0 +1,8 @@
+{
+  "id": "eth-arp-mitm",
+  "name": "ARP Relay",
+  "version": "1.0.0",
+  "author": "DarkCard Project",
+  "description": "ARP man-in-the-middle relay for authorised wired tests: positions the card in-path between a target and the gateway, forwards traffic and captures it for inspection. Explicit start confirmation, runs until Esc, restores forwarding and iptables, and saves evidence.",
+  "entry": "main.py"
+}

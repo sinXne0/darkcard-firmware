@@ -87,6 +87,25 @@ adapter, then restores the original mode. See `payloads/wardrive/README.md` for
 how to read `GPS:RX`, `GPS:SAT<n>`, `GPS:2D/<n>`, `GPS:3D/<n>`, `ALFA:OK` and
 `IF:?`.
 
+## Bundled wired extraction payloads
+
+Four separate payloads are published for authorised wired penetration tests.
+They are reachable both from **PAYLOADS** and from the `E` **ETHERNET** tile:
+
+| Payload id | What it does |
+| --- | --- |
+| `eth-ntlm-capture` | Responder LLMNR/NBT-NS/MDNS poisoning for NetNTLM hashes, optional WPAD forced auth |
+| `eth-pcap-extract` | Passive capture plus tshark extraction of HTTP/FTP logins, DNS, NTLMSSP and HTTP objects |
+| `eth-rogue-dhcp` | Rogue DHCP/DNS and a local portal that records submitted credentials |
+| `eth-arp-mitm` | Two-way ARP spoofing, NAT forwarding and relayed-traffic capture |
+
+Each one requires an explicit on-screen confirmation, runs until `Esc`, restores
+any interface/forwarding changes it made, and writes captures, logs and a JSON
+summary under the active case's `evidence/` directory. When no case is open the
+files land in `$DARKCARD_DATA/ethernet/<payload-id>/evidence/`. The portal is a
+small stdlib HTTP server in `portal.py` next to its `main.py`; credentials are
+only written to the evidence log, never shown on the LCD.
+
 Forbidden in payloads: `eval`, `exec`, `__import__`, `compile`, and imports of
 `subprocess`, `pty` or `ctypes`. These are enforced by CI so PRs stay reviewable.
 

@@ -705,7 +705,8 @@ class EthernetTools(App):
     ITEMS = ["LINK STATUS", "DHCP RENEW", "SNIFF 60S", "HOST DISCOVERY",
              "PORT SCAN", "TCP TEST", "CAPTURES", "AUTH NOTE",
              "OFFENSIVE PL", "DEFENSIVE PL", "LLDP/CDP", "DHCP FP",
-             "MDNS", "LLMNR", "LINK TREND"]
+             "MDNS", "LLMNR", "LINK TREND",
+             "NTLM CAPTURE", "PCAP EXTRACT", "ROGUE PORTAL", "ARP RELAY"]
     SNIFF_SECONDS = 60
 
     def __init__(self, screen=None, keys=None, sound=None):
@@ -1084,6 +1085,14 @@ class EthernetTools(App):
                 self.run_eth_extra("LLMNR")
             elif choice == 14:
                 self.run_eth_extra("LINK TREND")
+            elif choice == 15:
+                self.run_payload("eth-ntlm-capture")
+            elif choice == 16:
+                self.run_payload("eth-pcap-extract")
+            elif choice == 17:
+                self.run_payload("eth-rogue-dhcp")
+            elif choice == 18:
+                self.run_payload("eth-arp-mitm")
         return True
 
 
