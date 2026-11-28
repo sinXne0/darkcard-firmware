@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "1.0.38",
-  "package": "darkcard-tools_1.0.38_all.deb",
-  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.38/darkcard-tools_1.0.38_all.deb",
-  "sha256": "9bb0cb4975e499a3dd12043ec5d0c0644101aacb65cf647a7ef5ead77e4b01ba",
+  "version": "1.0.39",
+  "package": "darkcard-tools_1.0.39_all.deb",
+  "url": "https://github.com/sinXne0/darkcard-firmware/releases/download/v1.0.39/darkcard-tools_1.0.39_all.deb",
+  "sha256": "7e6771e3f68d85b28fba670de706ffd7224ab8814f8d09fbe224d9133c4085c5",
   "notes": "Automated OTA release from main"
 }
