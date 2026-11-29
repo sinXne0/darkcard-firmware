@@ -53,6 +53,19 @@ ANSI_RE = re.compile(
     r"|\x1b[@-Z\\-_]"
 )
 
+
+def sanitize_prefill(value: str) -> str:
+    """Keep a seeded shell command printable, single-line and short.
+
+    A payload may prefill a command for convenience, but it must never be able
+    to smuggle a newline into the PTY and execute it without the operator
+    pressing Enter.
+    """
+    return "".join(
+        ch if 32 <= ord(ch) < 127 else " " for ch in str(value or "")
+    )[:80]
+
+
 SEQUENCES = {
     "up": b"\x1b[A", "down": b"\x1b[B", "left": b"\x1b[D",
     "right": b"\x1b[C", "home": b"\x1b[H", "end": b"\x1b[F",
@@ -370,13 +383,16 @@ def _cleanup(pid: int, master: int) -> None:
         pass
 
 
-def run_terminal(launcher, name: str = "main") -> None:
+def run_terminal(launcher, name: str = "main", prefill: str = "") -> None:
     """Interactive Kali shell driven by the internal keyboard.
 
     The session name labels the status line and any case transcript. The shell
     itself stays the same PTY bash session; no external multiplexer is used.
+    ``prefill`` is written once after the first prompt as text only; the
+    operator still presses Enter to run it.
     """
     session = str(name or "main")
+    seed = sanitize_prefill(prefill).encode("ascii")
     case = _case_api()
     transcript = bytearray() if _case_active(case) else None
     mods = {key: False for key in MODIFIER_KEYS}
@@ -422,6 +438,7 @@ def run_terminal(launcher, name: str = "main") -> None:
     help_until = 0.0
     flash = ""
     flash_until = 0.0
+    seeded = not seed
     try:
         while True:
             ready, _, _ = select.select([master], [], [], 0.02)
@@ -440,6 +457,12 @@ def run_terminal(launcher, name: str = "main") -> None:
                     buf.feed(data)
                     if transcript is not None:
                         transcript.extend(data)
+                    if not seeded:
+                        try:
+                            os.write(master, seed)
+                        except OSError:
+                            pass
+                        seeded = True
 
             event = launcher.keys.read_event(0.01)
             if event is not None:

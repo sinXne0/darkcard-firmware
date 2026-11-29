@@ -1,0 +1,9 @@
+{
+  "id": "wifite2",
+  "name": "Wifite2",
+  "version": "1.0.0",
+  "author": "DarkCard Project",
+  "description": "Kali's packaged wifite2 wireless auditor with aircrack-ng, reaver, tshark and every attack helper it invokes preinstalled; opens a ready-to-run sudo wifite shell on the LCD.",
+  "category": "wireless",
+  "entry": "main.py"
+}

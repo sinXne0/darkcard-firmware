@@ -170,8 +170,25 @@ check("terminal fn esc sends esc",
 check("terminal esc exits", terminal.key_to_bytes("esc", {}), None)
 
 check("named session signature",
-      "def run_terminal(launcher, name: str = \"main\")" in
+      "def run_terminal(launcher, name: str = \"main\", prefill: str = \"\")" in
       Path(terminal.__file__).read_text(), True)
+check("prefill drops newlines",
+      terminal.sanitize_prefill("sudo wifite\nreboot"), "sudo wifite reboot")
+check("prefill keeps short printable commands",
+      terminal.sanitize_prefill("sudo wifite -i wlan1"),
+      "sudo wifite -i wlan1")
+check("prefill is capped", len(terminal.sanitize_prefill("a" * 200)), 80)
+
+seen_terminal: dict[str, str] = {}
+_saved_run_terminal = terminal.run_terminal
+try:
+    terminal.run_terminal = lambda launcher, name, prefill: seen_terminal.update(
+        name=name, prefill=prefill)
+    api.terminal("wifite2", "sudo wifite")
+finally:
+    terminal.run_terminal = _saved_run_terminal
+check("api forwards prefilled command", seen_terminal,
+      {"name": "wifite2", "prefill": "sudo wifite"})
 check("cheat sheet has six lines", len(terminal.CHEAT_SHEET), 6)
 check("status line shows session name",
       "field" in terminal.status_line({}, "field"), True)
@@ -270,6 +287,23 @@ try:
           (installed / "extra.py").read_bytes(), extra_data)
 finally:
     payloads.urllib.request.urlopen = saved_urlopen
+
+
+# -- shipped wifite2 stack -------------------------------------------------
+control = (ROOT / "packaging" / "build_deb.sh").read_text()
+image = (ROOT / "scripts" / "darkcardize.sh").read_text()
+WIFITE_STACK = (
+    "wifite", "aircrack-ng", "reaver", "tshark", "ieee-data",
+    "net-tools", "python3-chardet", "bully", "cowpatty", "hashcat",
+    "hcxdumptool", "hcxtools", "macchanger",
+)
+for package in WIFITE_STACK:
+    check(f"deb declares {package}", package in control, True)
+    check(f"image installs {package}", package in image, True)
+check("wifite payload ships",
+      (ROOT / "payloads" / "wireless" / "wifite2" / "payload.json").is_file(),
+      True)
+check("wifite is a known tool", "wifite" in payloads.KNOWN_TOOLS, True)
 
 TMP.cleanup()
 print("all terminal/payload checks passed")

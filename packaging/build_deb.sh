@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=${1:?root is required}
 OUT=${2:?output .deb is required}
 NAME=darkcard-tools
-VERSION=1.0.65
+VERSION=1.0.66
 SHARE=/usr/share/APPLaunch/share/darkcard
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -218,12 +218,17 @@ install -d -m755 "$PKG/etc/systemd/system/multi-user.target.wants"
 ln -sfn /lib/systemd/system/ssh.service \
     "$PKG/etc/systemd/system/multi-user.target.wants/ssh.service"
 
+# `wifite` pulls its declared Kali dependencies (aircrack-ng, reaver, tshark,
+# ieee-data, net-tools, python3-chardet). The remaining packages are the
+# optional binaries current wifite2 actually invokes: bully, cowpatty, hashcat,
+# hcxpcapngtool (from hcxtools) and macchanger. Listing them here means an OTA
+# install via apt gets a complete, runnable wifite2 without a separate step.
 cat > "$PKG/DEBIAN/control" <<CTRL
 Package: $NAME
 Version: $VERSION
 Architecture: all
 Maintainer: DarkCard Project <darkcard@localhost>
-Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils, openssh-server
+Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils, openssh-server, wifite, aircrack-ng, reaver, tshark, ieee-data, net-tools, python3-chardet, bully, cowpatty, hashcat, hcxdumptool, hcxtools, macchanger
 Section: misc
 Priority: optional
 Description: Original DarkCard field tools for Cardputer Zero

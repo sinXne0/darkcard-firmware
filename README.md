@@ -60,15 +60,18 @@ partitions and asks for typed confirmation. It erases the card.
   tiles using the PNG icons installed with them. There is no separate Apps
   section.
 - Navigate with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows). `F/X`
-  move between rows, `Z/C` move between columns, `Tab`/`PgDn` advance one page
-  and stop at the last page, and `PgUp` goes back one page and stops at the
-  first page. Page keys never wrap, so every page is visible in order. `OK`
+  move between rows, `Z/C` move between columns, `Tab`/`PgDn` advance one page,
+  and `PgUp` goes back one page. Page keys cycle: `Tab`/`PgDn` on the last page
+  returns to the first and `PgUp` on the first page returns to the last. `OK`
   opens the focused app and `Esc` returns focus to the first tile. `C` only
   moves right; it never activates. Letter shortcuts still jump straight to an
   app.
 - Every original tool stays reachable from the carousel: Wi-Fi, Bluetooth, IR,
   GPIO, field utilities, cam/mic, Terminal, Store, Payloads, Update, Settings,
   Ethernet and Case File.
+- **Payloads → Wifite2** opens a ready-to-run `sudo wifite` shell. Kali's
+  packaged wifite2, aircrack-ng, reaver, tshark and every helper it invokes are
+  installed by the deb, so no extra setup is needed after OTA or a fresh flash.
 - **Store** opens the official cardputer.cc App Store (shortcut `S`). Installed
   Store apps are picked up from `/usr/share/APPLaunch/applications` and added
   to the home carousel with their own icons. Shortcut `A` is gone with the old

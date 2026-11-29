@@ -94,7 +94,7 @@ class SmokeAPI:
     def log(self, text) -> None:
         self._tick()
 
-    def terminal(self) -> None:
+    def terminal(self, name: str = "main", prefill: str = "") -> None:
         # Never start a real shell during validation.
         self._tick()
 

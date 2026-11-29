@@ -99,6 +99,20 @@ adapter, then restores the original mode. See `payloads/wardrive/README.md` for
 how to read `GPS:RX`, `GPS:SAT<n>`, `GPS:2D/<n>`, `GPS:3D/<n>`, `ALFA:OK` and
 `IF:?`.
 
+## Bundled payload: Wifite2
+
+`payloads/wireless/wifite2/` opens the reviewed Kali terminal with
+`sudo wifite` already typed at the prompt. Press **Enter** to start the audit,
+or edit the command first (for example `sudo wifite -i wlan1`). The command is
+only prefilled, never auto-executed.
+
+The DarkCard deb installs Kali's `wifite` package, which supplies the current
+wifite2 script and pulls its declared dependencies: `aircrack-ng`, `reaver`,
+`tshark`, `ieee-data`, `net-tools` and `python3-chardet`. It also installs the
+optional helpers wifite2 actually invokes: `bully`, `cowpatty`, `hashcat`,
+`hcxdumptool`, `hcxtools` (`hcxpcapngtool`) and `macchanger`. Run it only
+against networks you are authorised to assess.
+
 ## Bundled wired extraction payloads
 
 Four separate payloads are published for authorised wired penetration tests.

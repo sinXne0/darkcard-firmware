@@ -91,6 +91,15 @@ EOF
 
 # Our tools plus their runtime dependencies.
 apt-get install -y --no-install-recommends python3-pil python3-numpy
+
+# wifite2 on Kali: the `wifite` package supplies the current upstream script
+# and pulls aircrack-ng, reaver, tshark, ieee-data, net-tools and
+# python3-chardet. Install the helper binaries wifite2 also calls so every WEP,
+# WPA, WPS and PMKID mode works on first boot.
+apt-get install -y --no-install-recommends \
+    wifite aircrack-ng reaver tshark ieee-data net-tools python3-chardet \
+    bully cowpatty hashcat hcxdumptool hcxtools macchanger
+
 apt-get install -y --no-install-recommends /var/cache/darkcard/darkcard-tools.deb
 
 # Hardware access for the tools: Wi-Fi, Bluetooth, serial/Cap and network.

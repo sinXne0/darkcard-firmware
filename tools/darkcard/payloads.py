@@ -48,7 +48,7 @@ CATEGORIES = (
 KNOWN_TOOLS = (
     "nmap", "tcpdump", "arp-scan", "ethtool", "nc", "ping",
     "airodump-ng", "aireplay-ng", "nmcli", "iw", "curl",
-    "responder", "dnsmasq", "arpspoof", "tshark",
+    "responder", "dnsmasq", "arpspoof", "tshark", "wifite",
 )
 TOOL_PATTERNS = tuple(
     (tool, re.compile(r"(?<!\w)" + re.escape(tool) + r"(?!\w)", re.IGNORECASE))
@@ -514,7 +514,7 @@ class PayloadAPI:
         except (OSError, TypeError, ValueError):
             return []
 
-    def terminal(self, name: str = "main") -> None:
+    def terminal(self, name: str = "main", prefill: str = "") -> None:
         """Hand the LCD/keyboard to a real Kali bash shell (core capability)."""
         import terminal  # local import keeps the payload API lightweight
-        terminal.run_terminal(self.launcher, name)
+        terminal.run_terminal(self.launcher, name, prefill)
