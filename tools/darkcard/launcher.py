@@ -45,8 +45,10 @@ SOFT = (150, 153, 142)
 READY_FLAG = Path("/tmp/.darkcard-ui-starting")
 STATUS_INTERVAL = 8.0
 
-APPS = [
-    # The WIFI tile is a recon/attack section, not an instant scan. Opening it
+# Built-in DarkCard tools. Store apps are appended at runtime and become
+# ordinary carousel entries with the icons installed alongside the app.
+BUILTIN_APPS = [
+    # The WIFI entry is a recon/attack section, not an instant scan. Opening it
     # shows an explicit menu; scanning only happens when the user asks for it.
     ("WIFI", "W", GREEN, "wifi", WifiTools),
     ("BLUETOOTH", "BT", CYAN, "bluetooth", BluetoothRecon),
@@ -56,13 +58,14 @@ APPS = [
     ("CAM / MIC", "CM", WHITE, "media", CameraMic),
     ("TERMINAL", ">_", GREEN, "terminal", None),
     ("APP STORE", "ST", GREEN, "store", None),
-    ("APPS", "AP", AMBER, "apps", None),
     ("PAYLOADS", "PL", PURPLE, "payloads", None),
     ("UPDATE", "UP", CYAN, "update", None),
     ("SETTINGS", "GE", SOFT, "settings", None),
     ("ETHERNET", "ET", AMBER, "ethernet", EthernetTools),
     ("CASE FILE", "CF", RED, "case", None),
 ]
+APPS: list[tuple] = list(BUILTIN_APPS)
+STORE_PREFIX = "store:"
 CASE_ITEMS = [
     "START CASE", "STOP CASE", "STATUS", "ADD SCOPE", "NOTE",
     "IMPORT FILE", "JOBS", "REPORT MD", "REPORT HTML", "REPORT PDF",
@@ -73,15 +76,16 @@ SETTINGS_ITEMS = [
     "KEYBOARD TEST", "OTA UPDATE", "VIRTUAL WEB UI", "SOUND", "RUN SETUP",
     "BACK",
 ]
-# Number row plus letters that do not collide with F/X/Z/C navigation.
-SHORTCUTS = {
-    "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6, "8": 7,
-    "9": 8, "0": 9, "w": 0, "b": 1, "r": 2, "o": 3, "t": 6, "s": 7,
-    "a": 8, "p": 9, "u": 10, "g": 11, "e": 12, "n": 13,
+# Letter shortcuts are tied to an app key, then remapped to its live carousel
+# index whenever Store apps are added or removed. Number keys address the first
+# ten visible tiles. A is gone with the old APPS section.
+LETTER_SHORTCUT_KEYS = {
+    "w": "wifi", "b": "bluetooth", "r": "ir", "o": "io",
+    "t": "terminal", "s": "store", "p": "payloads", "u": "update",
+    "g": "settings", "e": "ethernet", "n": "case",
 }
-# Prefer the memorable letter shortcut on the tile; number keys still work.
-SHORT_LABELS = {idx: key.upper() for key, idx in SHORTCUTS.items()
-                if key.isalpha()}
+SHORTCUTS: dict[str, int] = {}
+SHORT_LABELS: dict[int, str] = {}
 MENU_THEMES = (
     (("CASE", "SCOPE", "PLAYBOOK"), "case", RED),
     (("WIFI",), "wifi", GREEN),
@@ -94,7 +98,6 @@ MENU_THEMES = (
     (("SETTINGS", "SETUP"), "settings", SOFT),
     (("OTA", "UPDATE"), "settings", CYAN),
     (("TERMINAL",), "terminal", GREEN),
-    (("APPS",), "apps", AMBER),
     (("PAYLOAD",), "payloads", PURPLE),
     (("STORE",), "store", GREEN),
     (("RECON",), "recon", GREEN),
@@ -114,26 +117,27 @@ def menu_theme(title: str) -> tuple[str, tuple[int, int, int]]:
     return "apps", SOFT
 
 
-# Stock-style app carousel: one large center icon with smaller neighbours.
-# F/X/Z/C move through the apps, Tab/PgUp/PgDn jump by five, and OK opens the
-# focused app. Every entry points at an original DarkCard tool.
-APP_INDEX = {key: i for i, (_l, _g, _c, key, _cls) in enumerate(APPS)}
+# Multi-row stock-style carousel. Ten tools share one page: two rows of five
+# cards. Store apps are appended to the same list, so they page and navigate
+# exactly like built-in tools.
+APP_INDEX: dict[str, int] = {}
 APP_ICONS = {
     "wifi": "wifi", "bluetooth": "bluetooth", "ir": "ir", "io": "io",
     "field": "field", "media": "media", "terminal": "terminal",
-    "store": "store", "apps": "apps", "payloads": "payloads",
-    "update": "settings", "settings": "settings", "ethernet": "ethernet",
-    "case": "case",
+    "store": "store", "payloads": "payloads", "update": "settings",
+    "settings": "settings", "ethernet": "ethernet", "case": "case",
 }
-# x, y, width, height, hidden for far-left, left, center, right, far-right.
-# The outer two slots are the off-screen buffers used by the stock transition;
-# we redraw directly, so they stay hidden between key presses.
-CAROUSEL_SLOTS = (
-    (-47, 32, 61, 61, True), (20, 32, 80, 80, False),
-    (110, 24, 100, 100, False), (220, 32, 80, 80, False),
-    (306, 32, 61, 61, True),
+APP_ICON_PATHS: dict[str, Path | None] = {}
+STORE_APPS: dict[str, dict] = {}
+CAROUSEL_ROWS = 2
+CAROUSEL_COLS = 5
+CARD_W, CARD_H = 48, 48
+CAROUSEL_SLOTS = tuple(
+    (8 + col * 62 + (54 - CARD_W) // 2,
+     24 + row * 62, CARD_W, CARD_H, False)
+    for row in range(CAROUSEL_ROWS) for col in range(CAROUSEL_COLS)
 )
-CAROUSEL_PAGE_SIZE = 5
+CAROUSEL_PAGE_SIZE = CAROUSEL_ROWS * CAROUSEL_COLS
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 # The official Store delegates dependency resolution to apt-get. The shipped
 # image has no package indexes, so a fresh install would fail with
@@ -151,8 +155,53 @@ try:  # Pillow >= 9.1
 except AttributeError:  # pragma: no cover - older host Pillow
     _RESAMPLE = Image.LANCZOS
 
-_ICON_CACHE: dict[tuple[str, tuple[int, int, int], int], Image.Image] = {}
+_ICON_CACHE: dict[tuple[str, tuple[int, int, int], int, str], Image.Image] = {}
 ICON_DIR = HERE / "icons"
+
+
+def refresh_apps() -> list[tuple]:
+    """Rebuild the launcher list from built-ins plus installed Store apps."""
+    global APPS, APP_INDEX, SHORTCUTS, SHORT_LABELS, APP_ICON_PATHS, STORE_APPS
+
+    entries = list(BUILTIN_APPS)
+    paths: dict[str, Path | None] = {
+        key: ICON_DIR / f"{APP_ICONS.get(key, key)}.png"
+        for _label, _glyph, _color, key, _cls in entries
+    }
+    try:
+        installed = storeapps.discover()
+    except Exception as exc:
+        debug(f"store app discovery failed: {exc}")
+        installed = []
+
+    store_apps: dict[str, dict] = {}
+    for app in installed:
+        key = f"{STORE_PREFIX}{app.get('id', '')}"
+        label = str(app.get("name") or app.get("id") or "APP")
+        entries.append((label[:16], "ST", GREEN, key, None))
+        icon = app.get("icon_path")
+        paths[key] = Path(icon) if icon else None
+        store_apps[key] = app
+
+    APPS = entries
+    APP_INDEX = {key: i for i, (_l, _g, _c, key, _cls) in enumerate(entries)}
+    APP_ICON_PATHS = paths
+    STORE_APPS = store_apps
+
+    shortcuts: dict[str, int] = {}
+    for index in range(min(10, len(entries))):
+        shortcuts["0" if index == 9 else str(index + 1)] = index
+    for letter, app_key in LETTER_SHORTCUT_KEYS.items():
+        if app_key in APP_INDEX:
+            shortcuts[letter] = APP_INDEX[app_key]
+    SHORTCUTS = shortcuts
+    SHORT_LABELS = {index: letter.upper()
+                    for letter, index in shortcuts.items()
+                    if letter.isalpha()}
+    return APPS
+
+
+refresh_apps()
 
 
 def _dim(color: tuple[int, int, int], factor: int = 3) -> tuple[int, int, int]:
@@ -232,12 +281,13 @@ def _render_icon(key: str, color: tuple[int, int, int], size: int) -> Image.Imag
     return img.resize((size, size), _RESAMPLE)
 
 
-def icon_for(key: str, color: tuple[int, int, int], size: int = 34) -> Image.Image:
-    """Return a cached tile icon scaled from its shipped PNG asset."""
-    cache_key = (key, color, size)
+def icon_for(key: str, color: tuple[int, int, int], size: int = 34,
+             path: Path | None = None) -> Image.Image:
+    """Return a cached tile icon from a shipped or Store-installed PNG."""
+    cache_key = (key, color, size, str(path) if path else "")
     cached = _ICON_CACHE.get(cache_key)
     if cached is None:
-        asset = ICON_DIR / f"{key}.png"
+        asset = Path(path) if path else ICON_DIR / f"{key}.png"
         try:
             with Image.open(asset) as source:
                 cached = source.convert("RGBA").resize((size, size), _RESAMPLE)
@@ -780,47 +830,44 @@ class Launcher:
 
     def draw_carousel(self, img: Image.Image,
                       d: ImageDraw.ImageDraw) -> None:
-        """Five stock-style slots around the focused DarkCard tool."""
+        """Two rows of five stock-style cards on the current page."""
         count = len(APPS)
+        if not count:
+            return
         self.selected %= count
-        for slot, (x, y, width, height, hidden) in enumerate(CAROUSEL_SLOTS):
-            if hidden:
+        page = (self.selected // CAROUSEL_PAGE_SIZE) * CAROUSEL_PAGE_SIZE
+        for slot, (x, y, width, height, _hidden) in enumerate(CAROUSEL_SLOTS):
+            index = page + slot
+            if index >= count:
                 continue
-            index = (self.selected + slot - 2) % count
-            _label, _glyph, color, key, _cls = APPS[index]
-            focused = slot == 2
-            radius = 22 if focused else 17
+            label, _glyph, color, key, _cls = APPS[index]
+            focused = index == self.selected
             d.rounded_rectangle(
-                (x, y, x + width, y + height), radius=radius,
+                (x, y, x + width, y + height), radius=6,
                 fill=STOCK_CARD,
-                outline=STOCK_BORDER if focused else STOCK_SIDE_BORDER,
+                outline=STOCK_GREEN if focused else STOCK_BORDER,
                 width=2 if focused else 1,
             )
             if focused:
-                d.rounded_rectangle(
-                    (x + 12, y + 7, x + width - 12, y + 9), radius=1,
-                    fill=STOCK_BLUE,
-                )
-            icon_key = APP_ICONS.get(key, key)
-            icon_size = 88 if focused else 64
-            icon = icon_for(icon_key, color, icon_size)
-            img.paste(icon, (x + (width - icon_size) // 2,
-                             y + 12 if focused else y + 9), icon)
-            title_font = font(9, bold=focused)
-            title = self.fit_text(d, _label, title_font, width)
+                d.rectangle((x + 6, y + 3, x + width - 6, y + 5),
+                            fill=STOCK_BLUE)
+            icon = icon_for(APP_ICONS.get(key, key), color, 36,
+                            path=APP_ICON_PATHS.get(key))
+            img.paste(icon, (x + (width - 36) // 2, y + 6), icon)
+            title_font = font(8, bold=focused)
+            title = self.fit_text(d, label, title_font, width)
             title_width = d.textbbox((0, 0), title, font=title_font)[2]
-            d.text((x + (width - title_width) // 2,
-                    130 if focused else 128), title,
+            d.text((x + (width - title_width) // 2, y + height + 2), title,
                    font=title_font,
                    fill=STOCK_YELLOW if focused else STOCK_MUTED)
 
     def draw_page_dots(self, d: ImageDraw.ImageDraw) -> None:
-        """Five dots mirror the stock carousel position indicator."""
+        """Five dots mirror the stock carousel page indicator."""
         active = (self.selected // CAROUSEL_PAGE_SIZE) % len(CAROUSEL_SLOTS)
-        span = (len(CAROUSEL_SLOTS) - 1) * 10
-        for dot in range(len(CAROUSEL_SLOTS)):
+        span = (5 - 1) * 10
+        for dot in range(5):
             x = W // 2 - span // 2 + dot * 10
-            y = 145
+            y = 151
             if dot == active:
                 d.rounded_rectangle((x - 5, y - 5, x + 5, y + 5),
                                     radius=5, fill=STOCK_YELLOW)
@@ -830,9 +877,9 @@ class Launcher:
     @staticmethod
     def draw_arrow(d: ImageDraw.ImageDraw, left: bool) -> None:
         if left:
-            d.polygon([(9, 75), (16, 66), (16, 84)], fill=STOCK_MUTED)
+            d.polygon([(2, 76), (9, 67), (9, 85)], fill=STOCK_MUTED)
         else:
-            d.polygon([(W - 9, 75), (W - 16, 66), (W - 16, 84)],
+            d.polygon([(W - 2, 76), (W - 9, 67), (W - 9, 85)],
                       fill=STOCK_MUTED)
 
     def draw_home(self) -> Image.Image:
@@ -845,7 +892,7 @@ class Launcher:
         self.draw_arrow(d, left=False)
         _clock, address, _battery = self.status_parts(self.status)
         link = address if address else "LINK DOWN"
-        self.footer(d, f"{link[:18]}  Z/C MOVE  OK OPEN  TAB PAGE  ESC RESET")
+        self.footer(d, f"{link[:18]}  F/X ROWS Z/C COLS OK OPEN TAB PAGE ESC")
         return img
 
     def draw_active(self) -> Image.Image:
@@ -1178,54 +1225,6 @@ class Launcher:
         except Exception as exc:
             debug(f"terminal failed: {exc}")
             self.message(["TERMINAL FAILED", str(exc)[:38]], seconds=5)
-
-    # -- apps downloaded from the official store ---------------------------
-    def show_apps(self) -> None:
-        """List installed Store apps and launch the selected one directly."""
-        apps = storeapps.discover()
-        sel = 0
-        while True:
-            lines = [f"STORE APPS // {len(apps)} INSTALLED"]
-            if apps:
-                start = max(0, min(sel - 5, len(apps) - 6))
-                end = min(len(apps), start + 6)
-                for i in range(start, end):
-                    marker = ">" if i == sel else " "
-                    lines.append(f"{marker}{i + 1} {apps[i]['name'][:20]:20}")
-                lines.append(f"showing {start + 1}-{end} of {len(apps)}")
-            else:
-                lines.append("none installed")
-                lines.append("use APP STORE tile")
-            self.screen.show(self.draw_lines(
-                "APPS", lines, "FX MOVE  OK LAUNCH  ESC BACK"))
-
-            k = self.read_key(0.15)
-            if k in ("esc", "bs", "z"):
-                return
-            if not apps:
-                continue
-            idx = menu_index(k, len(apps), sel)
-            if idx is not None:
-                sel = idx
-            elif k in ("ok", "c", "l"):
-                app = apps[sel]
-                if self.virtual:
-                    self.message([f"{app['name'][:28]}",
-                                  "runs on device LCD only",
-                                  "OK/ESC BACK"], seconds=4)
-                    continue
-                self.message([f"LAUNCH {app['name'][:28]}", "handing over LCD"],
-                             seconds=1)
-                error = ""
-                self.release()
-                try:
-                    storeapps.run_app(app)
-                except Exception as exc:
-                    error = str(exc)[:38]
-                finally:
-                    self.acquire()
-                if error:
-                    self.message(["APP FAILED", error], seconds=5)
 
     # -- keyboard test -----------------------------------------------------
     def keyboard_test(self) -> None:
@@ -1795,20 +1794,51 @@ class Launcher:
         return SHORTCUTS.get(key)
 
     def navigate(self, key: str) -> int | None:
-        """Move carousel focus; arrow aliases preserve the 46-key contract."""
+        """Move in the 2x5 grid; C only moves focus, never launches."""
         count = len(APPS)
-        if key in ("up", "k", "i", "f", "left", "h", "z"):
-            return (self.selected - 1) % count
-        if key in ("down", "j", "m", "x", "right", "l", "c"):
-            return (self.selected + 1) % count
+        if not count:
+            return None
+
+        page_start = (self.selected // CAROUSEL_PAGE_SIZE) * CAROUSEL_PAGE_SIZE
+        page_count = min(CAROUSEL_PAGE_SIZE, count - page_start)
+        cols = min(CAROUSEL_COLS, page_count)
+        local = self.selected - page_start
+        row, col = divmod(local, CAROUSEL_COLS)
+
         if key in ("tab", "pgdn"):
-            return (self.selected + CAROUSEL_PAGE_SIZE) % count
+            nxt = page_start + CAROUSEL_PAGE_SIZE
+            return nxt if nxt < count else 0
         if key == "pgup":
-            return (self.selected - CAROUSEL_PAGE_SIZE) % count
+            if page_start == 0:
+                return ((count - 1) // CAROUSEL_PAGE_SIZE) * CAROUSEL_PAGE_SIZE
+            return page_start - CAROUSEL_PAGE_SIZE
+        if key in ("up", "k", "i", "f"):
+            if page_count > CAROUSEL_COLS:
+                row = 0 if row else 1
+            return page_start + row * CAROUSEL_COLS + min(col, cols - 1)
+        if key in ("down", "j", "m", "x"):
+            if page_count > CAROUSEL_COLS:
+                row = 1 if row == 0 else 0
+            return page_start + row * CAROUSEL_COLS + min(col, cols - 1)
+        if key in ("left", "h", "z"):
+            col = col - 1 if col > 0 else cols - 1
+            return page_start + row * CAROUSEL_COLS + col
+        if key in ("right", "l", "c"):
+            col = col + 1 if col < cols - 1 else 0
+            return page_start + row * CAROUSEL_COLS + col
         return None
 
+    def _sync_after_external(self, key: str) -> None:
+        """Re-read Store entries after a handoff and keep focus valid."""
+        refresh_apps()
+        target = APP_INDEX.get(key)
+        if target is None:
+            target = APP_INDEX.get("store", 0)
+        self.selected = min(target, len(APPS) - 1)
+        self.page = self.selected // CAROUSEL_PAGE_SIZE
+
     def launch(self, index: int) -> None:
-        _label, _glyph, _color, key, cls = APPS[index]
+        label, _glyph, _color, key, cls = APPS[index]
         if key == "settings":
             self.show_settings()
             return
@@ -1817,9 +1847,6 @@ class Launcher:
             return
         if key == "terminal":
             self.show_terminal()
-            return
-        if key == "apps":
-            self.show_apps()
             return
         if key == "update":
             self.show_ota()
@@ -1844,11 +1871,37 @@ class Launcher:
                 except Exception:
                     pass
             return
+        if key.startswith(STORE_PREFIX):
+            app = STORE_APPS.get(key)
+            if app is None:
+                self.message(["APP UNAVAILABLE", "reopen APP STORE",
+                              "OK/ESC BACK"], seconds=4)
+                self._sync_after_external(key)
+                return
+            if self.virtual:
+                self.message([f"{label[:26]}", "runs on device LCD",
+                              "OK/ESC BACK"], seconds=4)
+                return
+            self.message([f"LAUNCH {label[:24]}", "handing over LCD"],
+                         seconds=1)
+            error = ""
+            self.release()
+            try:
+                storeapps.run_app(app)
+            except Exception as exc:
+                error = str(exc)[:38]
+                debug(f"store app {key} failed: {exc}")
+            finally:
+                self.acquire()
+            self._sync_after_external(key)
+            if error:
+                self.message(["APP FAILED", error], seconds=5)
+            return
         if key == "store":
             if self.virtual:
                 self.message(["STORE ON DEVICE",
-                              "Use cardputer to install",
-                              "apps, then reopen APPS",
+                              "New tiles appear",
+                              "on the home screen",
                               "OK/ESC BACK"], seconds=4)
                 return
             self.ensure_apt_lists()
@@ -1856,10 +1909,11 @@ class Launcher:
             try:
                 subprocess.run([STORE_BIN], cwd="/usr/share/APPLaunch",
                                timeout=3600)
-            except Exception:
-                pass
+            except Exception as exc:
+                debug(f"app store failed: {exc}")
             finally:
                 self.acquire()
+            self._sync_after_external("store")
 
     def background_status(self) -> None:
         """Network work must never delay the first frame or a keypress."""

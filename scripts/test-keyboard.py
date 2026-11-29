@@ -140,23 +140,28 @@ ui = make_launcher([
 check("sym tap -> !", ui.read_char(), "!")
 check("sym one-shot ends", ui.read_char(), "q")
 
-# Original Cardputer Zero F/X/Z/C direction keys rotate the stock-style
+# Original Cardputer Zero F/X/Z/C direction keys move through the two-row
 # carousel. They only move focus; OK is the sole activation key.
 ui = make_launcher([])
-check("F moves carousel back", ui.navigate("f"), len(launcher.APPS) - 1)
-check("X moves carousel on", ui.navigate("x"), 1)
-check("Z moves carousel back", ui.navigate("z"), len(launcher.APPS) - 1)
-check("C moves carousel on", ui.navigate("c"), 1)
+check("F moves up one row", ui.navigate("f"), launcher.CAROUSEL_COLS)
+check("X moves down one row", ui.navigate("x"), launcher.CAROUSEL_COLS)
+check("Z wraps within row", ui.navigate("z"), launcher.CAROUSEL_COLS - 1)
+check("C moves right", ui.navigate("c"), 1)
 check("F not an app shortcut", ui.shortcut("f"), None)
 check("C not an app shortcut", ui.shortcut("c"), None)
+ui.selected = launcher.CAROUSEL_COLS
+check("F wraps rows on page", ui.navigate("f"), 0)
+check("X wraps rows on page", ui.navigate("x"), 0)
 
-# Tab/PgDn jump one five-app page forward; PgUp jumps one page back.
+# Tab/PgDn jump one ten-app page forward; PgUp jumps one page back.
 ui = make_launcher([])
-check("tab jumps a page", ui.navigate("tab"), 5)
-check("pgdn jumps a page", ui.navigate("pgdn"), 5)
-check("pgup wraps a page", ui.navigate("pgup"), len(launcher.APPS) - 5)
+check("carousel page size", launcher.CAROUSEL_PAGE_SIZE, 10)
+check("tab jumps a page", ui.navigate("tab"), 10)
+check("pgdn jumps a page", ui.navigate("pgdn"), 10)
+check("pgup wraps a page", ui.navigate("pgup"),
+      ((len(launcher.APPS) - 1) // 10) * 10)
 ui.selected = 6
-check("carousel keeps selection on page", ui.selected // 5, 1)
+check("carousel keeps selection on page", ui.selected // 10, 0)
 
 # The same 2x2 movement is shared by capture/target grids. Only OK activates;
 # C remains movement even when it lands back on the first tile.
@@ -219,7 +224,7 @@ check("OTA equal", ota.is_newer("1.0.1", "1.0.1"), False)
 check("OTA older", ota.is_newer("1.0.0", "1.0.1"), False)
 check("OTA settings item", "OTA UPDATE" in launcher.SETTINGS_ITEMS, True)
 check("OTA main tile", any(a[3] == "update" for a in launcher.APPS), True)
-check("update shortcut", launcher.SHORTCUTS.get("u"), 10)
+check("update shortcut", launcher.SHORTCUTS.get("u"), 9)
 ota_source = Path(ota.__file__).read_text()
 check("OTA pulls from GitHub HTTPS",
       "raw.githubusercontent.com" in ota_source, True)
@@ -228,9 +233,10 @@ check("OTA needs no SD card", "/dev/sd" not in ota_source, True)
 # Main-menu tiles: payloads, store and installed store apps are all reachable.
 check("payloads not in settings", "PAYLOADS" in launcher.SETTINGS_ITEMS, False)
 check("payloads main tile", any(a[3] == "payloads" for a in launcher.APPS), True)
-check("payloads shortcut", launcher.SHORTCUTS.get("p"), 9)
-check("apps main tile", any(a[3] == "apps" for a in launcher.APPS), True)
-check("apps shortcut", launcher.SHORTCUTS.get("a"), 8)
+check("payloads shortcut", launcher.SHORTCUTS.get("p"), 8)
+check("apps section removed", any(a[3] == "apps" for a in launcher.APPS),
+      False)
+check("apps shortcut removed", launcher.SHORTCUTS.get("a"), None)
 check("store main tile", any(a[3] == "store" for a in launcher.APPS), True)
 check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
 launcher_source = Path(launcher.__file__).read_text()
@@ -264,22 +270,20 @@ check("shared visual layer removed",
       "visual" not in launcher_source and
       "visual" not in Path(apps.__file__).read_text(), True)
 
-# The familiar home is a five-slot carousel around the focused app. Every
-# visible tile uses a shipped PNG; no procedural glyph is pasted onto it.
-check("five carousel slots", len(launcher.CAROUSEL_SLOTS), 5)
-check("center card size", launcher.CAROUSEL_SLOTS[2][2:4], (100, 100))
-check("side card sizes", (launcher.CAROUSEL_SLOTS[1][2:4],
-                          launcher.CAROUSEL_SLOTS[3][2:4]),
-      ((80, 80), (80, 80)))
-check("far slots hidden", (launcher.CAROUSEL_SLOTS[0][4],
-                           launcher.CAROUSEL_SLOTS[4][4]), (True, True))
-check("carousels every app", set(launcher.APP_ICONS),
-      {app[3] for app in launcher.APPS})
+# The familiar home is a two-row, five-column carousel. Every built-in
+# tile uses a shipped PNG; Store tiles use the PNG installed with the app.
+check("ten carousel slots", len(launcher.CAROUSEL_SLOTS), 10)
+check("carousel grid", (launcher.CAROUSEL_ROWS, launcher.CAROUSEL_COLS),
+      (2, 5))
+check("carousel cards", {slot[2:4] for slot in launcher.CAROUSEL_SLOTS},
+       {(48, 48)})
+check("carousels every built-in app", set(launcher.APP_ICONS),
+      {app[3] for app in launcher.BUILTIN_APPS})
 check("every carousel icon ships", all(
       (_icon_assets / f"{icon}.png").is_file()
       for icon in launcher.APP_ICONS.values()), True)
 check("carousel draws PNG icons",
-      "icon_for(icon_key, color, icon_size)" in launcher_source and
+      "path=APP_ICON_PATHS.get(key)" in launcher_source and
       "img.paste(icon," in launcher_source, True)
 
 _home_screen = webdevice.WebScreen()
@@ -327,9 +331,9 @@ check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True
 check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
 check("terminal icon glyph", [a[1] for a in launcher.APPS
                               if a[3] == "terminal"], [">_"])
-check("app count", len(launcher.APPS), 14)
+check("built-in app count", len(launcher.BUILTIN_APPS), 13)
 check("ethernet main tile", any(a[3] == "ethernet" for a in launcher.APPS), True)
-check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
+check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 11)
 check("ethernet tile glyph", [a[1] for a in launcher.APPS
                               if a[3] == "ethernet"], ["ET"])
 check("ethernet tile uses app",
@@ -338,15 +342,15 @@ check("ethernet tile uses app",
 
 # Every original tool is reachable directly from the carousel, while the
 # documented letter shortcuts still jump straight to their app.
-check("carousel reaches every app",
-      {app[3] for app in launcher.APPS}, set(launcher.APP_ICONS))
+check("carousel reaches every built-in app",
+      {app[3] for app in launcher.BUILTIN_APPS}, set(launcher.APP_ICONS))
 check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
-check("update shortcut", launcher.SHORTCUTS.get("u"), 10)
-check("settings shortcut", launcher.SHORTCUTS.get("g"), 11)
+check("update shortcut", launcher.SHORTCUTS.get("u"), 9)
+check("settings shortcut", launcher.SHORTCUTS.get("g"), 10)
 check("wifi shortcut", launcher.SHORTCUTS.get("w"), 0)
-check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
-check("case shortcut", launcher.SHORTCUTS.get("n"), 13)
-check("apps shortcut", launcher.SHORTCUTS.get("a"), 8)
+check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 11)
+check("case shortcut", launcher.SHORTCUTS.get("n"), 12)
+check("apps shortcut removed", launcher.SHORTCUTS.get("a"), None)
 check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
 check("OK launches carousel", "self.launch(self.selected)" in launcher_source, True)
 check("Esc resets carousel",
@@ -488,6 +492,85 @@ finally:
     launcher.subprocess.run = real_subprocess_run
 check("store keeps external handoff",
       store_calls, ["apt", "release", "store", "acquire"])
+
+# Installed Store apps are ordinary carousel tiles. They hand the LCD and
+# keyboard over on the device, refresh the tile list when they return, and
+# never launch a native binary inside a virtual web session.
+store_refresh_calls: list[str] = []
+real_refresh = launcher.refresh_apps
+launcher.refresh_apps = lambda: store_refresh_calls.append("refresh") or []
+try:
+    store_calls.clear()
+    store_ui.launch(launcher.APP_INDEX["store"])
+finally:
+    launcher.refresh_apps = real_refresh
+check("store refresh after return", store_refresh_calls, ["refresh"])
+
+with tempfile.TemporaryDirectory() as td:
+    app_png = Path(td) / "compass.png"
+    Image.new("RGBA", (128, 128), (255, 0, 255, 255)).save(app_png)
+    fake_app = {"id": "compass", "name": "Compass",
+                "icon_path": str(app_png), "argv": ["fake-app"]}
+    store_key = launcher.STORE_PREFIX + "compass"
+    store_index = len(launcher.BUILTIN_APPS)
+    saved = (launcher.APPS, launcher.APP_INDEX, launcher.STORE_APPS,
+             launcher.APP_ICON_PATHS)
+    app_calls: list[str] = []
+    real_run_app = launcher.storeapps.run_app
+    try:
+        launcher.APPS = list(launcher.BUILTIN_APPS) + [
+            ("Compass", "ST", launcher.GREEN, store_key, None)]
+        launcher.APP_INDEX = {app[3]: i for i, app in enumerate(launcher.APPS)}
+        launcher.STORE_APPS = {store_key: fake_app}
+        launcher.APP_ICON_PATHS = dict(saved[3])
+        launcher.APP_ICON_PATHS[store_key] = app_png
+
+        app_ui = object.__new__(launcher.Launcher)
+        app_ui.virtual = False
+        app_ui.screen = shared_screen
+        app_ui.keys = shared_keys
+        app_ui.sound = shared_sound
+        app_ui.selected = store_index
+        app_ui.message = lambda lines, seconds=3: None
+        app_ui.release = lambda: app_calls.append("release")
+        app_ui.acquire = lambda: app_calls.append("acquire")
+        launcher.storeapps.run_app = lambda app: app_calls.append("app")
+        launcher.refresh_apps = lambda: app_calls.append("refresh") or []
+        app_ui.launch(store_index)
+        check("store app handoff", app_calls,
+              ["release", "app", "acquire", "refresh"])
+
+        messages: list[list[str]] = []
+        virtual_ui = object.__new__(launcher.Launcher)
+        virtual_ui.virtual = True
+        virtual_ui.message = lambda lines, seconds=3: messages.append(lines)
+        launcher.storeapps.run_app = lambda app: app_calls.append("virtual-app")
+        virtual_ui.launch(store_index)
+        check("virtual store app stays on device", messages,
+              [["Compass", "runs on device LCD", "OK/ESC BACK"]])
+        check("virtual store app does not run binary", "virtual-app" in
+              app_calls, False)
+        messages.clear()
+        virtual_ui.launch(launcher.APP_INDEX["store"])
+        check("virtual store has no apps section",
+              any("APPS" in line.upper() for line in messages[0]), False)
+
+        icon_ui = launcher.Launcher(screen=webdevice.WebScreen(),
+                                    keys=webdevice.WebKeys())
+        icon_ui.selected = store_index
+        icon_frame = icon_ui.draw_home()
+        slot = launcher.CAROUSEL_SLOTS[store_index %
+                                       launcher.CAROUSEL_PAGE_SIZE]
+        px = slot[0] + (slot[2] - 36) // 2 + 18
+        py = slot[1] + 6 + 18
+        check("store tile uses installed PNG", icon_frame.getpixel((px, py))[:3],
+              (255, 0, 255))
+    finally:
+        launcher.storeapps.run_app = real_run_app
+        launcher.refresh_apps = real_refresh
+        (launcher.APPS, launcher.APP_INDEX, launcher.STORE_APPS,
+         launcher.APP_ICON_PATHS) = saved
+
 web_ui.status = "12:00 192.168.1.5/24 BAT 90%"
 check("web address clean", web_ui.web_address(),
       "http://192.168.1.5:8080")
@@ -1413,13 +1496,20 @@ with tempfile.TemporaryDirectory() as td:
     fake = bin_root / "fake-app"
     fake.write_text("#!/bin/sh\nexit 0\n")
     fake.chmod(0o755)
+    images = bin_root.parent / "share/images"
+    images.mkdir(parents=True)
+    icon = images / "compass.png"
+    Image.new("RGBA", (128, 128), (12, 34, 56, 255)).save(icon)
     (apps_root / "compass.desktop").write_text(
-        "[Desktop Entry]\nType=Application\nName=Compass\nExec=fake-app %f\n")
+        "[Desktop Entry]\nType=Application\nName=Compass\n"
+        "Exec=fake-app %f\nIcon=compass.png\n")
     (apps_root / "darkcard-wifi.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=DarkCard WiFi\nExec=fake-app\n")
     found = storeapps.discover(apps_root, bin_root)
     check("store app discovered", [a["name"] for a in found], ["Compass"])
     check("store app argv", found[0]["argv"], [str(fake)])
+    check("store app icon resolved", found[0]["icon_path"], str(icon))
+    check("store app icon is app PNG", found[0]["icon"], "compass.png")
 
 # Wired payload packs: exercise every action against canned on-device output.
 class EthAPI:

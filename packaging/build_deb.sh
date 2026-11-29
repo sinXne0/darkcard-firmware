@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=${1:?root is required}
 OUT=${2:?output .deb is required}
 NAME=darkcard-tools
-VERSION=1.0.59
+VERSION=1.0.60
 SHARE=/usr/share/APPLaunch/share/darkcard
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

@@ -24,18 +24,17 @@ The launcher starts drawing immediately; remembered Wi‑Fi rejoin and IP/batter
 status polls run in a daemon thread every 8 seconds instead of blocking the
 first frame or key handling. Frames are converted to RGB565 with NumPy when
 available, fonts are cached, and static panel chrome is cached per screen title.
-Carousel titles are trimmed to the tile width and the focused app uses a
-larger card with a shipped PNG icon.
+Carousel titles are trimmed to the tile width; every card uses a shipped PNG
+icon, and Store-installed apps use the PNG shipped with the app.
 
 ## Familiar shell
 
 The launcher draws a shared top bar with the yellow wordmark, Wi-Fi bars, clock
-and battery. Home is a five-slot carousel: the focused DarkCard tool sits in a
-100x100 center card, neighbours use 80x80 cards, and the outer two slots remain
-off-screen. Titles sit below each card and five dots show the current group.
-Left and right arrow hints are drawn at the screen edges. `F/X/Z/C` rotate
-focus, `Tab`/`PgDn` move five apps forward, `PgUp` moves five back, and `OK`
-opens the focused tool. `C` never activates.
+and battery. Home is a two-row carousel: five 48x48 cards per row, ten tiles per
+page, titles below each card and position dots at the bottom. Left and right
+arrow hints are drawn at the screen edges. `F/X` move between rows, `Z/C` move
+between columns, `Tab`/`PgDn` move one ten-tile page forward, `PgUp` moves one
+page back, and `OK` opens the focused tool. `C` never activates.
 
 Tool screens use the same top bar and a one-column list style: a grey row, a
 green focus rail, a yellow selected label and a right chevron. Carousel tiles
@@ -71,12 +70,12 @@ while Shift, Sym and Fn are active, and briefly echoes the last key.
 In the launcher, `F/X/Z/C` are the original Cardputer Zero direction keys
 (`Up/Down/Left/Right`), matching the familiar `fzxc_to_arrow()` convention.
 `J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted app
-and `Esc` returns focus to the first tile. The home screen is a five-slot
-carousel; `Tab`/`PgDn` move five apps forward and `PgUp` moves five back. Apps
-have direct shortcuts `1`–`9` and `0` for the first ten tiles, plus
-`W/B/R/O/T/S/A/P/U/G/E/N` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store, Apps,
-Payloads, Update, Settings, Ethernet and Case File (letters that do not
-collide with F/X/Z/C).
+and `Esc` returns focus to the first tile. The home screen has two rows of five
+tiles; `Tab`/`PgDn` move ten tiles forward and `PgUp` moves ten back. Apps have
+direct shortcuts `1`–`9` and `0` for the first ten tiles, plus
+`W/B/R/O/T/S/P/U/G/E/N` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store,
+Payloads, Update, Settings, Ethernet and Case File. The old `A` shortcut and
+Apps section are gone.
 The palette is muted charcoal/phosphor with no grain or scanlines, so the
 native LCD stays sharp while still looking like field hardware.
 
@@ -411,8 +410,14 @@ still available even though APPLaunch no longer owns the boot UI.
 
 ## Installed store apps
 
-The **APPS** tile on the main menu lists every non-DarkCard `.desktop` entry in
-`/usr/share/APPLaunch/applications` whose executable exists in
-`/usr/share/APPLaunch/bin`. Apps downloaded from the Store appear here after
-installation; select one and `OK` hands the LCD and keyboard over to it.
-DarkCard's own tools are filtered out because they have their own tiles.
+Every non-DarkCard `.desktop` entry in `/usr/share/APPLaunch/applications`
+whose executable exists in `/usr/share/APPLaunch/bin` becomes a normal home
+carousel tile. There is no separate Apps section: downloaded apps sit beside
+the built-in tools, using the PNG named by their `Icon=` entry whenever it can
+be resolved under the app's installed image directory or the system icon
+theme. DarkCard's own tools are filtered out because they already have tiles.
+
+After the Store returns, the launcher re-reads the installed entries. New
+downloads appear immediately; removed apps disappear. `OK` on a Store tile
+hands the LCD and keyboard over to that app on the physical card. Virtual web
+sessions show the same tiles but never launch the native binary.

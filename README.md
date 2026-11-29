@@ -54,18 +54,22 @@ partitions and asks for typed confirmation. It erases the card.
 - **Settings → RUN SETUP** replays the wizard when you want to change those
   choices. `Esc` at the welcome screen cancels a manual rerun; the home screen
   returns as soon as setup finishes.
-- The home screen is a five-slot app carousel: a large center tile with smaller
-  neighbours, titles, five position dots and arrow hints. Every tile uses a
-  shipped PNG icon and opens one DarkCard tool directly.
-- Navigate with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows). `Tab` and
-  `PgDn` jump five apps forward, `PgUp` jumps five back, `OK` opens the focused
-  app and `Esc` returns focus to the first tile. `C` only moves right; it never
-  activates. Letter shortcuts still jump straight to an app.
+- The home screen is a two-row carousel: five tiles per row, ten per page,
+  titles, position dots and arrow hints. Built-in tiles use shipped PNG icons;
+  apps downloaded from the Store appear as ordinary tiles using the PNG icons
+  installed with them. There is no separate Apps section.
+- Navigate with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows). `F/X`
+  move between rows, `Z/C` move between columns, `Tab`/`PgDn` jump ten tiles
+  forward and `PgUp` jumps ten back. `OK` opens the focused app and `Esc`
+  returns focus to the first tile. `C` only moves right; it never activates.
+  Letter shortcuts still jump straight to an app.
 - Every original tool stays reachable from the carousel: Wi-Fi, Bluetooth, IR,
-  GPIO, field utilities, cam/mic, Terminal, Store, Apps, Payloads, Update,
-  Settings, Ethernet and Case File.
-- **Apps** is the main-menu section for apps downloaded from the Store;
-  **Store** opens the official cardputer.cc App Store. Shortcuts are `A` and `S`.
+  GPIO, field utilities, cam/mic, Terminal, Store, Payloads, Update, Settings,
+  Ethernet and Case File.
+- **Store** opens the official cardputer.cc App Store (shortcut `S`). Installed
+  Store apps are picked up from `/usr/share/APPLaunch/applications` and added
+  to the home carousel with their own icons. Shortcut `A` is gone with the old
+  Apps section.
 - **Terminal** is a first-class panel and shortcut `T`.
 - Store password, if prompted: `6454`.
 - Opening **APP STORE** refreshes apt package indexes when they are missing or
@@ -96,7 +100,7 @@ uses NumPy when available, and static menu chrome is cached instead of being
 redrawn every frame.
 
 The familiar shell is shared by every screen. The top bar shows the wordmark,
-signal, clock and battery; the home is a five-slot carousel and tool menus are
+signal, clock and battery; the home is a two-row carousel and tool menus are
 single-column lists with a shipped PNG icon rail and a green focus marker. The
 screen stays at the panel's native 320x170; "crisper" means cleaner native
 composition, not a higher framebuffer resolution. Frames are built as ordinary
@@ -153,8 +157,8 @@ The browser page streams a virtual LCD and sends keypad
 events into the same launcher code used on the device, so the dashboard,
 payloads, Wi‑Fi setup and the Kali terminal are available there too. It has an on-screen
 full keypad (SHIFT, SYM, FN, CTRL, ALT and a symbol layer) and also accepts your
-computer keyboard. Store apps and the official App Store binary still run on the
-physical LCD.
+computer keyboard. Installed Store tiles appear in the browser too, but Store
+apps and the official Store binary still run on the physical LCD.
 
 Use **OPEN KALI TERMINAL (T)** on the web page, or press `T`, to open a complete
 Kali terminal in the virtual session. It is a real interactive `bash` PTY
