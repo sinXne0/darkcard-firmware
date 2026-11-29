@@ -106,6 +106,30 @@
       }
     },
     {
+      "id": "triad",
+      "name": "TRIAD",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Three-profile authorised pentest payload for Windows, Linux and network gear. Read-only exposure probes, redacted evidence and an optional operator-supplied proof terminal. No credential capture and no automatic exploitation.",
+      "category": "pentest",
+      "path": "pentest/triad",
+      "entry": "main.py",
+      "files": {
+        "README.md": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/pentest/triad/README.md",
+          "sha256": "1c735db972905a9c5f8934ca231803147d6e79c00e238b5537d5606975d16b5d"
+        },
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/pentest/triad/main.py",
+          "sha256": "d303abcd721950a7813267bd700cd391b88afe4b2bd6e6f5c20a768aed710f4f"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/pentest/triad/payload.json",
+          "sha256": "e755315e4c3914e78545f7b2eddb227989c777280b8a7c844cb2df8e3a66b9d7"
+        }
+      }
+    },
+    {
       "id": "eth-defensive",
       "name": "Eth Defensive",
       "version": "1.0.0",

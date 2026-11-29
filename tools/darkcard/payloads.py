@@ -39,8 +39,8 @@ RECENT_LIMIT = 20
 # checksums stay stable across a folder reorganise.
 CATEGORIES = (
     ("all", "ALL"), ("recon", "RECON"), ("wireless", "WIFI"),
-    ("ethernet", "ETH"), ("bluetooth", "BT"), ("utility", "TOOLS"),
-    ("terminal", "SHELL"),
+    ("ethernet", "ETH"), ("bluetooth", "BT"), ("pentest", "PENTEST"),
+    ("utility", "TOOLS"), ("terminal", "SHELL"),
 )
 
 # Tools a payload may shell out to. Names are reported only when the payload

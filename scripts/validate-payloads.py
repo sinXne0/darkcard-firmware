@@ -22,7 +22,8 @@ RAW_BASE = (
     "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads"
 )
 REQUIRED = ("id", "name", "version", "author", "description", "entry")
-CATEGORIES = ("recon", "wireless", "ethernet", "bluetooth", "utility", "terminal")
+CATEGORIES = ("recon", "wireless", "ethernet", "bluetooth", "pentest",
+              "utility", "terminal")
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 FORBIDDEN_CALLS = {"eval", "exec", "__import__", "compile"}
 FORBIDDEN_MODULES = {"subprocess", "pty", "ctypes"}

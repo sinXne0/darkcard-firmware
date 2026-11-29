@@ -68,6 +68,17 @@ check("filter and favorite",
 check("filter keeps original entries",
       payloads.filter_entries(entries, "tcp")[0] is entries[0], True)
 
+check("pentest category registered",
+      "pentest" in [key for key, _label in payloads.CATEGORIES], True)
+check("pentest label", payloads.category_label("pentest"), "PENTEST")
+index = json.loads((ROOT / "payloads" / "index.json").read_text())
+triad = next((e for e in index.get("payloads", [])
+              if e.get("id") == "triad"), None)
+check("triad published", triad is not None, True)
+check("triad category", triad["category"], "pentest")
+check("triad files checksummed", sorted(triad["files"]),
+      ["README.md", "main.py", "payload.json"])
+
 check("params start empty", payloads.get_params("scan"), {})
 check("set params", payloads.set_params("scan", target="10.0.0.1", ports="22"),
       {"target": "10.0.0.1", "ports": "22"})

@@ -1490,7 +1490,8 @@ for entry in published["payloads"]:
     source_path = entry.get("path", entry["id"])
     check(f"{entry['id']} has category",
           entry.get("category") in ("recon", "wireless", "ethernet",
-                                    "bluetooth", "utility", "terminal"), True)
+                                    "bluetooth", "pentest", "utility",
+                                    "terminal"), True)
     for name, info in entry["files"].items():
         check(f"{entry['id']} file path relative", name.startswith(entry["id"]), False)
         check(f"{entry['id']} URL includes source path",
