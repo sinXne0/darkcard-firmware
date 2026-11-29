@@ -252,6 +252,11 @@ try:
     payloads.ensure_installed(entry)
     check("ensure_installed repairs missing file",
           (installed / "extra.py").read_bytes(), extra_data)
+    (installed / "extra.py").write_bytes(b"tampered\n")
+    check("checksum drift detected", payloads.needs_update(entry), True)
+    payloads.ensure_installed(entry)
+    check("ensure_installed repairs checksum drift",
+          (installed / "extra.py").read_bytes(), extra_data)
 finally:
     payloads.urllib.request.urlopen = saved_urlopen
 

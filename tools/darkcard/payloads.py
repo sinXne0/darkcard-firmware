@@ -98,8 +98,29 @@ def installed_version(payload_id: str) -> str:
     return str(manifest.get("version", "0")) if manifest else ""
 
 
+def files_current(entry: dict) -> bool:
+    """True when every published file is present with its signed checksum."""
+    base = LOCAL_ROOT / entry["id"]
+    for name, info in entry.get("files", {}).items():
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts:
+            return False
+        path = base / relative
+        try:
+            actual = _sha256(path)
+        except OSError:
+            return False
+        expected = str(info.get("sha256", "")).strip().lower()
+        if actual.lower() != expected:
+            return False
+    return True
+
+
 def needs_update(entry: dict) -> bool:
-    return is_newer(entry.get("version", "0"), installed_version(entry["id"]))
+    """A newer version or drifted local bytes both require a clean reinstall."""
+    if is_newer(entry.get("version", "0"), installed_version(entry["id"])):
+        return True
+    return bool(entry.get("files")) and not files_current(entry)
 
 
 def ensure_installed(entry: dict) -> None:

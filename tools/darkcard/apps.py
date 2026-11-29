@@ -69,6 +69,11 @@ class WifiRecon(App):
 
     def __init__(self, screen=None, keys=None, sound=None):
         super().__init__(screen, keys, sound)
+        self.adapters = wifi_adapters()
+        chosen = initial_wifi_adapter()
+        self.adapter_index = (self.adapters.index(chosen)
+                              if chosen in self.adapters else 0)
+        self.iface = self.adapters[self.adapter_index]
         self.networks: list[tuple[str, str, str, str, str]] = []
         self.selected = 0
         self.detail = False
@@ -76,8 +81,21 @@ class WifiRecon(App):
         self._scan_thread: threading.Thread | None = None
         self._scan_result: tuple[list[dict[str, str]], str, str] | None = None
 
+    def cycle_adapter(self) -> None:
+        if self._scan_thread is not None:
+            self.status = "BUSY: scan running"
+            return
+        self.adapters = wifi_adapters()
+        self.adapter_index = (self.adapter_index + 1) % len(self.adapters)
+        self.iface = self.adapters[self.adapter_index]
+        remember_wifi_adapter(self.iface)
+        self.networks = []
+        self.selected = 0
+        self.detail = False
+        self.status = f"A: {self.iface}  R: SCAN"
+
     def _scan_worker(self) -> None:
-        self._scan_result = scan_wifi_targets()
+        self._scan_result = scan_wifi_targets(self.iface, only=True)
 
     def rescan(self) -> None:
         if self._scan_thread is not None:
@@ -116,24 +134,28 @@ class WifiRecon(App):
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
+        d.text((6, H - 24), f"A ADAPTER {self.iface}  R SCAN",
+               font=font(8), fill=DIM)
         d.text((6, H - 13), self.status, font=font(8), fill=CYAN)
         if self._scan_thread is not None:
             d.text((8, BAR + 20), "scanning ...", font=font(10), fill=WHITE)
             return img
         if self.detail and self.networks:
             ssid, bssid, sig, chan, sec = self.networks[self.selected]
-            text_block(d, f"SSID : {ssid}\nBSSID: {bssid}\nSIGNAL: {sig} dBm\nCHAN : {chan}\nAUTH : {sec}\n\nup/down: move\nok/esc: back\nr: rescan",
+            text_block(d, f"SSID : {ssid}\nBSSID: {bssid}\nSIGNAL: {sig} dBm\nCHAN : {chan}\nAUTH : {sec}\n\nup/down: move\nok/esc: back\na: adapter  r: rescan",
                         8, BAR + 10, W - 16, size=9)
             return img
         if not self.networks:
             d.text((8, BAR + 20), "press R to scan", font=font(10), fill=WHITE)
             return img
         rows(d, [f"{n[0][:22]:22} {n[2]:>6} ch{n[3]:<3} {n[4]}" for n in self.networks],
-             self.selected, end=H - 18, size=8)
+             self.selected, end=H - 30, size=8)
         return img
 
     def on_key(self, key):
-        if key == "r":
+        if key == "a":
+            self.cycle_adapter()
+        elif key == "r":
             self.rescan()
         elif key == "ok":
             if self.networks:
@@ -156,13 +178,43 @@ def wifi_interfaces() -> list[str]:
     return re.findall(r"Interface\s+(\S+)", out)
 
 
+def wifi_adapters() -> list[str]:
+    """Usable managed interfaces, excluding monitor VIFs left by a capture."""
+    names = [n for n in wifi_interfaces() if not n.endswith("mon")]
+    return names or ["wlan1"]
+
+
 def preferred_wifi_adapter() -> str:
     """Prefer the Alfa/USB adapter; never take over the connected wlan0."""
-    names = [n for n in wifi_interfaces() if not n.endswith("mon")]
+    names = wifi_adapters()
     for name in names:
         if name.startswith("wlan") and name != "wlan0":
             return name
-    return names[0] if names else "wlan1"
+    return names[0]
+
+
+# Remember the operator's choice across RECON, WIFI TOOLS and their sub-apps.
+# It is also used by the virtual web UI's independent launcher sessions.
+SELECTED_WIFI_ADAPTER = ""
+
+
+def remember_wifi_adapter(iface: str) -> str:
+    global SELECTED_WIFI_ADAPTER
+    if iface in wifi_adapters():
+        SELECTED_WIFI_ADAPTER = iface
+    return SELECTED_WIFI_ADAPTER
+
+
+def initial_wifi_adapter() -> str:
+    preferred = preferred_wifi_adapter()
+    if SELECTED_WIFI_ADAPTER in wifi_adapters():
+        return SELECTED_WIFI_ADAPTER
+    return preferred
+
+
+def is_alfa_adapter(iface: str) -> bool:
+    """Treat any non-built-in radio as the selectable USB/Alfa adapter."""
+    return bool(iface) and iface != "wlan0"
 
 
 def _channel_from_freq(freq: str) -> str:
@@ -389,6 +441,47 @@ def release_monitor(iface: str, created: bool, mode_changed: bool) -> None:
         set_wifi_mode(iface, False)
 
 
+def scan_alfa_monitor(iface: str, seconds: int = 12
+                      ) -> tuple[list[dict[str, str]], str]:
+    """Bounded target discovery when an Alfa blocks managed-mode ``iw scan``.
+
+    The rtl88XXau driver refuses scan requests in managed mode on this image,
+    but its existing interface can be switched to monitor briefly. Airodump's
+    beacons are parsed into the same target rows; the radio is always returned
+    to managed mode and the temporary CSV/capture files are removed.
+    """
+    original_mode = wifi_info(iface)["mode"]
+    changed = False
+    if original_mode != "monitor":
+        state = set_wifi_mode(iface, True)
+        if state.startswith("MODE FAIL"):
+            return [], state
+        changed = True
+    rows: list[dict[str, str]] = []
+    error = ""
+    prefix: Path | None = None
+    try:
+        WIFI_DIR.mkdir(parents=True, exist_ok=True)
+        prefix = WIFI_DIR / f"scan_{time.strftime('%Y%m%dT%H%M%S')}_{os.getpid()}"
+        run(["timeout", str(seconds), "airodump-ng", "--write", str(prefix),
+             "--output-format", "csv", iface], timeout=seconds + 8)
+        rows = parse_scan_csv(Path(str(prefix) + "-01.csv"))
+    except OSError as exc:
+        error = f"SCAN FAIL {str(exc)[:24]}"
+    finally:
+        if changed:
+            restored = set_wifi_mode(iface, False)
+            if restored.startswith("MODE FAIL"):
+                error = error or restored
+        if prefix is not None:
+            try:
+                for path in WIFI_DIR.glob(prefix.name + "*"):
+                    path.unlink()
+            except OSError:
+                pass
+    return rows, error
+
+
 def _signal_score(value: str) -> float:
     match = re.search(r"-?\d+(?:\.\d+)?", str(value))
     return float(match.group(0)) if match else -999.0
@@ -403,22 +496,22 @@ def _merge_target(best: dict[str, dict[str, str]], row: dict[str, str]) -> None:
         best[key] = row
 
 
-def scan_wifi_targets(preferred: str = "") -> tuple[list[dict[str, str]], str, str]:
-    """Passive scan across every radio; no Alfa or monitor mode required.
+def scan_wifi_targets(preferred: str = "", only: bool = False
+                      ) -> tuple[list[dict[str, str]], str, str]:
+    """Passive target scan. Without ``only`` every radio is merged by signal.
 
     ``iw`` is tried first on each managed adapter. Radios that report nothing
-    fall back to NetworkManager, which still sees APs when a driver restricts
-    raw scans while associated. Results from all radios are merged and ranked
-    by signal, so a busy Alfa can never hide the built-in adapter's targets.
+    fall back to NetworkManager. A selected Alfa that rejects managed scans
+    with ``Operation not permitted`` gets a short, restored monitor-mode scan
+    instead, so the USB radio works when the operator explicitly chooses it.
     """
-    ifaces = [n for n in wifi_interfaces() if not n.endswith("mon")]
-    if not ifaces:
-        return [], "", "no Wi-Fi interface"
+    ifaces = wifi_adapters()
     if preferred not in ifaces:
-        preferred = preferred_wifi_adapter()
+        preferred = initial_wifi_adapter()
         if preferred not in ifaces:
             preferred = ifaces[0]
-    ordered = [preferred] + [n for n in ifaces if n != preferred]
+    ordered = [preferred] if only else (
+        [preferred] + [n for n in ifaces if n != preferred])
     best: dict[str, dict[str, str]] = {}
     notes: list[str] = []
     source = ""
@@ -427,8 +520,13 @@ def scan_wifi_targets(preferred: str = "") -> tuple[list[dict[str, str]], str, s
             state = set_wifi_mode(iface, False)
             if state.startswith("MODE FAIL"):
                 notes.append(f"{iface}: {state[:18]}")
-        rows = parse_iw_scan(run(["iw", "dev", iface, "scan"], timeout=18))
-        if not rows:
+        raw = run(["iw", "dev", iface, "scan"], timeout=18)
+        rows = parse_iw_scan(raw)
+        if not rows and command_error(raw) and is_alfa_adapter(iface):
+            rows, monitor_error = scan_alfa_monitor(iface)
+            notes.append(f"{iface}: monitor "
+                         + (monitor_error or ("ok" if rows else "no targets")))
+        elif not rows:
             rows = parse_nmcli_scan(iface)
         if rows:
             source = source or iface
@@ -456,6 +554,7 @@ def parse_scan_csv(path: Path) -> list[dict[str, str]]:
                 found.append({
                     "ssid": row[13].strip() or "(hidden)",
                     "bssid": bssid,
+                    "sig": row[8].strip() or "?",
                     "chan": row[3].strip() or "?",
                     "sec": row[5].strip() or "?",
                 })
@@ -505,7 +604,11 @@ class WifiTools(App):
         super().__init__(screen, keys, sound)
         self.selected = 0
         self.view = "menu"
-        self.iface = preferred_wifi_adapter()
+        self.adapters = wifi_adapters()
+        chosen = initial_wifi_adapter()
+        self.adapter_index = (self.adapters.index(chosen)
+                              if chosen in self.adapters else 0)
+        self.iface = self.adapters[self.adapter_index]
         self.networks: list[dict[str, str]] = []
         self.target_sel = 0
         self.target: dict[str, str] | None = None
@@ -583,6 +686,23 @@ class WifiTools(App):
             return False
         return bool(entry and entry.get("status") in ("queued", "running"))
 
+    def cycle_adapter(self) -> None:
+        """Explicitly pick the next radio; scans then use only that adapter."""
+        if self.proc is not None or self.scan_thread is not None:
+            self.status = "BUSY: stop job first"
+            return
+        self._release_capture_interface()
+        self.adapters = wifi_adapters()
+        self.adapter_index = (self.adapter_index + 1) % len(self.adapters)
+        self.iface = self.adapters[self.adapter_index]
+        remember_wifi_adapter(self.iface)
+        self.networks = []
+        self.target_sel = 0
+        self.target = None
+        self.refresh_status()
+        self.status = f"ADAPTER {self.status}"
+        self.sound.play("nav")
+
     def refresh_status(self) -> None:
         info = wifi_info(self.iface)
         self.status = f"{self.iface} {info['mode']} {info['state']}"
@@ -590,6 +710,11 @@ class WifiTools(App):
     def show_recon(self) -> None:
         """Explicit passive iw scan; never run on section entry."""
         WifiRecon(screen=self.screen, keys=self.keys, sound=self.sound).run()
+        self.adapters = wifi_adapters()
+        chosen = initial_wifi_adapter()
+        if chosen in self.adapters:
+            self.adapter_index = self.adapters.index(chosen)
+            self.iface = chosen
         self.refresh_status()
 
     # The wardrive payload expects the small PayloadAPI host surface. Providing
@@ -647,8 +772,8 @@ class WifiTools(App):
             self.refresh_status()
 
     def _passive_scan_worker(self) -> None:
-        """Scan every radio in managed mode; no Alfa or monitor mode needed."""
-        self.scan_result = scan_wifi_targets(self.iface)
+        """Scan the chosen radio; an Alfa may use a short monitor fallback."""
+        self.scan_result = scan_wifi_targets(self.iface, only=True)
 
     def start_scan(self) -> None:
         """List targets with a passive scan that works on any Wi-Fi adapter."""
@@ -663,9 +788,9 @@ class WifiTools(App):
             self.status = "no Wi-Fi interface"
             self.sound.play("error")
             return
-        self.iface = preferred_wifi_adapter()
         if self.iface not in ifaces:
             self.iface = ifaces[0]
+            remember_wifi_adapter(self.iface)
         self.networks = []
         self.target_sel = 0
         self.target = None
@@ -909,9 +1034,11 @@ class WifiTools(App):
                        8, BAR + 12, W - 16, size=9)
             d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
             return img
-        rows(d, self.ITEMS, self.selected, start=BAR + 8, end=H - 28)
+        items = list(self.ITEMS)
+        items[0] = f"ADAPTER {self.iface}"
+        rows(d, items, self.selected, start=BAR + 8, end=H - 28)
         d.text((6, H - 21), self.status, font=font(8), fill=CYAN)
-        d.text((6, H - 11), "OK RUN  FX/JK MOVE  ESC BACK",
+        d.text((6, H - 11), "OK SELECT/MONITOR  M MONITOR  ESC BACK",
                font=font(8), fill=DIM)
         return img
 
@@ -965,10 +1092,13 @@ class WifiTools(App):
         idx = menu_index(key, len(self.ITEMS), self.selected)
         if idx is not None:
             self.selected = idx
+        if key == "m" and self.view == "menu":
+            self.toggle_monitor()
+            return True
         if key == "ok":
             choice = self.selected
             if choice == 0:
-                self.toggle_monitor()
+                self.cycle_adapter()
             elif choice == 1:
                 self.start_scan()
             elif choice == 2:

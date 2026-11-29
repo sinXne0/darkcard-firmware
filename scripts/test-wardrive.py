@@ -313,7 +313,10 @@ check("prefix liveness check", wd.scanner_running("capture-test"), True)
 wd.command_ok = saved_ok
 
 # A dead scanner finalises its CSV but does not start a new one when the
-# operator disabled auto-restart.
+# operator disabled auto-restart. Set it explicitly: earlier upload checks
+# rewrote the config, and a device with airodump-ng installed would otherwise
+# legitimately auto-restart here.
+wd.CONFIG.write_text('{"wardrive_auto_restart": false}', encoding="utf-8")
 wd.PID.write_text("999999\n", encoding="utf-8")
 wd.LIVE.update({"running": True, "pid": 999999, "source": "monitor",
                 "prefix": str(data / "capture-dead"), "note": ""})

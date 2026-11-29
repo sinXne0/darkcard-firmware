@@ -565,7 +565,7 @@ with tempfile.TemporaryDirectory() as td:
         "8,HomeNet,\n")
     check("scan csv parse", apps.parse_scan_csv(scan), [{
         "ssid": "HomeNet", "bssid": "AA:BB:CC:DD:EE:FF",
-        "chan": "6", "sec": "WPA2",
+        "sig": "-40", "chan": "6", "sec": "WPA2",
     }])
     check("iw scan parse", apps.parse_iw_scan(IW_SCAN_OUTPUT), [{
         "ssid": "HomeNet", "bssid": "AA:BB:CC:DD:EE:FF", "sig": "-40.00",
@@ -638,6 +638,58 @@ with tempfile.TemporaryDirectory() as td:
                "device", "wifi", "list", "ifname", "wlan1", "--rescan", "yes"])
     finally:
         apps.run = recon_run
+
+    # Explicit Alfa choice: rtl88XXau rejects managed iw scans on the device.
+    # The scanner must use a bounded monitor capture on that same interface and
+    # always return it to managed mode.
+    alfa_calls: list[list[str]] = []
+    alfa_run = apps.run
+    alfa_dir = apps.WIFI_DIR
+    apps.WIFI_DIR = Path(td)
+
+    def alfa_monitor_run(command, timeout=15):
+        alfa_calls.append(command)
+        if command == ["iw", "dev"]:
+            return "Interface wlan1\nInterface wlan0\n"
+        if (command[:2] == ["iw", "dev"] and len(command) == 4 and
+                command[3] == "info"):
+            return "type managed\n\twiphy 0\n"
+        if (command[:2] == ["iw", "dev"] and len(command) == 4 and
+                command[3] == "scan"):
+            return "command failed: Operation not permitted (-1)\n"
+        if command[:1] == ["timeout"] and "airodump-ng" in command:
+            prefix = command[command.index("--write") + 1]
+            Path(prefix + "-01.csv").write_text(
+                "BSSID,First,Last,channel,Speed,Privacy,Cipher,Auth,Power,"
+                "Beacons,IV,IP,IDlen,SSID,Key\n"
+                "11:22:33:44:55:66,a,b,149,54,WPA2,CCMP,PSK,-52,10,0,"
+                "0.0.0.0,8,AlfaNet,\n")
+            return ""
+        return ""
+
+    try:
+        apps.run = alfa_monitor_run
+        found, iface, error = apps.scan_wifi_targets("wlan1", only=True)
+        check("alfa monitor scan target",
+              [(row["ssid"], row["sig"]) for row in found], [("AlfaNet", "-52")])
+        check("alfa monitor scan source", iface, "wlan1")
+        check("alfa monitor scan error", error, "")
+        check("alfa monitor enabled",
+              ["iw", "dev", "wlan1", "set", "monitor", "none"] in alfa_calls,
+              True)
+        check("alfa managed restored",
+              ["iw", "dev", "wlan1", "set", "type", "managed"] in alfa_calls,
+              True)
+        check("alfa scan skips nmcli",
+              any(c[:1] == ["nmcli"] for c in alfa_calls), False)
+        scan_calls = [c for c in alfa_calls
+                      if len(c) == 4 and c[:2] == ["iw", "dev"] and c[3] == "scan"]
+        check("alfa scan uses only selected", scan_calls,
+              [["iw", "dev", "wlan1", "scan"]])
+        check("alfa temp csv cleaned", list(Path(td).glob("scan_*")), [])
+    finally:
+        apps.run = alfa_run
+        apps.WIFI_DIR = alfa_dir
     log = Path(td) / "hs.log"
     check("handshake missing", apps.handshake_seen(log), False)
     log.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n")
@@ -777,6 +829,31 @@ with tempfile.TemporaryDirectory() as td:
         ])
         check("wifi tools deauth back", tools.view, "menu")
         tools.keys.close()
+
+        # The operator can explicitly choose the adapter; SCAN TARGETS then
+        # uses only that radio instead of merging every interface.
+        wifi_env.update(ifaces=["wlan1", "wlan0"], monitor=False)
+        tool_calls.clear()
+        chooser = apps.WifiTools(screen=webdevice.WebScreen(),
+                                 keys=webdevice.WebKeys())
+        chooser.selected = 0
+        chooser.on_key("ok")
+        check("adapter cycled", chooser.iface, "wlan0")
+        check("adapter status", chooser.status.startswith("ADAPTER wlan0"), True)
+        tool_calls.clear()
+        chooser.selected = 1
+        chooser.on_key("ok")
+        check("selected adapter scan status",
+              chooser.status.startswith("scanning wlan0"), True)
+        finish_scan(chooser)
+        selected_scans = [c for c in tool_calls
+                          if len(c) == 4 and c[:2] == ["iw", "dev"] and
+                          c[3] == "scan"]
+        check("scan uses selected adapter only", selected_scans,
+              [["iw", "dev", "wlan0", "scan"]])
+        chooser.keys.close()
+        apps.remember_wifi_adapter("wlan1")
+        wifi_env.update(ifaces=["wlan1"], monitor=True)
 
         # No Alfa attached: the built-in wlan0 still finds targets with a
         # passive scan, without being switched to monitor mode.
@@ -1395,6 +1472,7 @@ installed_payloads: list[str] = []
 originals = (
     payloads.fetch_index, payloads.ensure_installed,
     payloads.installed_version, payloads.needs_update, payloads.load_module,
+    payloads.command_preview, payloads.missing_dependencies,
 )
 try:
     payloads.fetch_index = lambda: {"payloads": fake_payloads}
@@ -1402,6 +1480,10 @@ try:
     payloads.installed_version = lambda payload_id: "1.0.0"
     payloads.needs_update = lambda entry: False
     payloads.load_module = lambda payload_id: FakePayloadModule(payload_id)
+    # On a real device installed payloads have command previews. Those add a
+    # confirmation step; this menu test supplies only navigation/run keys.
+    payloads.command_preview = lambda entry: []
+    payloads.missing_dependencies = lambda entry: []
 
     def payload_menu(events):
         frames = []
@@ -1442,7 +1524,8 @@ try:
 finally:
     (payloads.fetch_index, payloads.ensure_installed,
      payloads.installed_version, payloads.needs_update,
-     payloads.load_module) = originals
+     payloads.load_module, payloads.command_preview,
+     payloads.missing_dependencies) = originals
 
 # Wardrive payload: monitor capture, GNSS, WiGLE-format export and both uploads.
 wardrive = ROOT / "payloads/wireless/wardrive"
