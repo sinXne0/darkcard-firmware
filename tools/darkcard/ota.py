@@ -9,6 +9,7 @@ No code from other projects is used here.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -22,6 +23,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RAW_BASE = (
     "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/ota/"
+)
+# raw.githubusercontent.com keeps serving stale manifest bytes even with a
+# cache-busting query. The contents API reads the commit tree directly, so the
+# live launcher checks that instead; raw URLs remain valid for tagged rollback.
+API_BASE = (
+    "https://api.github.com/repos/sinXne0/darkcard-firmware/contents/ota/"
 )
 CHANNEL_FILES = {"stable": "manifest.json", "beta": "manifest-beta.json"}
 VERSION_FILE = Path("/etc/darkcard-version")
@@ -81,6 +88,12 @@ def manifest_url(channel: str | None = None) -> str:
     return RAW_BASE + CHANNEL_FILES.get(name, CHANNEL_FILES["stable"])
 
 
+def api_manifest_url(channel: str | None = None) -> str:
+    """Fresh-manifest URL backed by GitHub's uncached contents API."""
+    name = channel or get_channel()
+    return API_BASE + CHANNEL_FILES.get(name, CHANNEL_FILES["stable"])
+
+
 def signature_url(url: str) -> str:
     base, sep, query = url.partition("?")
     suffix = "?" + query if query else ""
@@ -97,8 +110,16 @@ def _cache_busted(url: str) -> str:
     return f"{url}{separator}cb={time.time_ns()}"
 
 
-def _download(url: str, timeout: int = TIMEOUT) -> bytes | None:
-    request = urllib.request.Request(url, headers={"User-Agent": "DarkCard-OTA/1.0"})
+def _download(url: str, timeout: int = TIMEOUT,
+              accept: str | None = None) -> bytes | None:
+    headers = {
+        "User-Agent": "DarkCard-OTA/1.0",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+    if accept:
+        headers["Accept"] = accept
+    request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
@@ -106,6 +127,37 @@ def _download(url: str, timeout: int = TIMEOUT) -> bytes | None:
         if exc.code in (404, 403):
             return None
         raise
+
+
+def _fetch_api_signature(url: str) -> bytes | None:
+    """Fetch a binary signature through the Git blob API, not UTF-8 base64.
+
+    The contents API mangles non-text files (it UTF-8 encodes the raw bytes
+    before base64). Blob objects with Accept: raw return the exact signature.
+    """
+    data = _download(url)
+    if data is None:
+        return None
+    payload = json.loads(data.decode("utf-8"))
+    sha = payload.get("sha") if isinstance(payload, dict) else None
+    if not sha:
+        raise ValueError("signature blob SHA missing")
+    repo_prefix = url.split("/contents/", 1)[0]
+    return _download(f"{repo_prefix}/git/blobs/{sha}",
+                     accept="application/vnd.github.raw")
+
+
+def _fetch_content(url: str) -> bytes | None:
+    """Return raw bytes from either a raw file URL or a GitHub API URL."""
+    if url.startswith(API_BASE) and url.endswith(".sig"):
+        return _fetch_api_signature(url)
+    data = _download(url)
+    if data is None or not url.startswith(API_BASE):
+        return data
+    payload = json.loads(data.decode("utf-8"))
+    if not isinstance(payload, dict) or "content" not in payload:
+        raise ValueError("invalid GitHub contents response")
+    return base64.b64decode("".join(str(payload["content"]).split()))
 
 
 def verify_signature(data: bytes, signature: bytes) -> bool:
@@ -146,15 +198,17 @@ def verify_signature(data: bytes, signature: bytes) -> bool:
 
 def fetch_manifest(url: str | None = None, verify: bool = True) -> dict:
     """Download, authenticate and parse the OTA manifest."""
-    target = url or _cache_busted(manifest_url())
-    data = _download(target)
+    # Default checks use the contents API so a stale raw CDN copy cannot hide
+    # a new release. Explicit URLs (tagged rollback, tests) stay unchanged.
+    target = url or api_manifest_url()
+    data = _fetch_content(target)
     if data is None:
         raise ValueError("manifest not found (check OTA channel and Wi-Fi)")
     manifest = json.loads(data.decode("utf-8"))
     for field in ("version", "url", "sha256"):
         if field not in manifest:
             raise ValueError(f"manifest missing {field}")
-    signature = _download(signature_url(target))
+    signature = _fetch_content(signature_url(target))
     signed = bool(signature and verify_signature(data, signature))
     if verify and not signed:
         raise ValueError("manifest signature missing or verification failed")

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -51,6 +52,11 @@ check("cache busted signature path",
       ota.signature_url(busted).split("?", 1)[0].endswith("manifest.sig"), True)
 check("cache busted signature query",
       "cb=" in ota.signature_url(busted), True)
+check("live manifest uses contents API",
+      ota.api_manifest_url().endswith("contents/ota/manifest.json"), True)
+check("API signature path",
+      ota.signature_url(ota.api_manifest_url()).endswith(
+          "contents/ota/manifest.sig"), True)
 
 key = WORK / "signing.pem"
 pub = WORK / "public.pem"
@@ -78,13 +84,23 @@ check("tampered signature", ota.verify_signature(data + b" ", sig), False)
 check("empty signature", ota.verify_signature(data, b""), False)
 
 target = "https://example.invalid/ota/manifest.json"
-downloads = {target: data, ota.signature_url(target): sig}
+api_url = ota.api_manifest_url()
+api_sig_url = ota.signature_url(api_url)
+downloads = {
+    target: data,
+    ota.signature_url(target): sig,
+    api_url: json.dumps({"content": base64.b64encode(data).decode()}).encode(),
+    api_sig_url: json.dumps({"sha": "test-blob"}).encode(),
+    ota.API_BASE.replace("/contents/ota/", "/git/blobs/") + "test-blob": sig,
+}
 original_download = ota._download
-ota._download = lambda url, timeout=ota.TIMEOUT: downloads.get(url)
+ota._download = lambda url, timeout=ota.TIMEOUT, accept=None: downloads.get(url)
 try:
     fetched = ota.fetch_manifest(target)
     check("signed manifest accepted", fetched["_signed"], True)
     check("signed status", ota.signature_status(fetched), "SIGNED")
+    check("contents API manifest accepted",
+          ota.fetch_manifest(api_url)["version"], "1.0.24")
 
     downloads[ota.signature_url(target)] = sig[:-1] + bytes([sig[-1] ^ 1])
     try:
