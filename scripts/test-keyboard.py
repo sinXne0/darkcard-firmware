@@ -3,6 +3,7 @@
 
 Run with: python3 scripts/test-keyboard.py
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -249,8 +250,9 @@ check("terminal uses clean frames", "grunge" not in terminal_source, True)
 check("icon tiles are cached", "_ICON_CACHE" in launcher_source, True)
 from PIL import Image, ImageDraw  # noqa: E402 - Pillow is required by the launcher
 
-_icon_keys = ("events", "payloads", "recon", "wired",
-              "settings", "terminal", "apps", "store")
+_icon_keys = ("apps", "bluetooth", "case", "ethernet", "events", "field",
+              "io", "ir", "media", "payloads", "recon", "settings",
+              "store", "terminal", "wifi", "wired")
 _icon_assets = ROOT / "tools" / "darkcard" / "icons"
 check("real PNG icon assets shipped", all(
       (_icon_assets / f"{key}.png").is_file() for key in _icon_keys), True)
@@ -263,6 +265,22 @@ def _png_asset(key: str):
 
 check("PNG icons decode at full size", all(
       _png_asset(key) == ("PNG", (128, 128), "RGBA") for key in _icon_keys), True)
+
+# The field-tool tile art is artwork, not a generated placeholder. Pin the
+# supplied PNGs so a future icon regeneration cannot silently replace them.
+_supplied_icons = {
+    "wifi": "06d6f300b4e707012e78a53c616dbe7b907ae490dbff83c0867ea4bfea57a8f1",
+    "bluetooth": "c49c3b67d42746521d50a64678547ae9431b6049779964795cce158000fb1073",
+    "ir": "04b98349890664ed373c1e838452edc79a6fb4fef9f70d84d7fd888de5e492a2",
+    "io": "8f2060c62bb8c7ed7568294569ba1ed01fecef830d1fa7150999e7188dbd0345",
+    "field": "c25c77b1f6564905b81932f89308da67abd901878855e603578fb41490f86edf",
+    "media": "a21c445b19358ddda4ccb55ac080bf1fdbb94efd452aa54543ee71caaf40b78c",
+    "case": "ef7b7876c4ecb8c80c07bac8f675847a890677ed24997824002d67c0a2126b8f",
+    "ethernet": "c7752966d301eb31dda5bb1b8976f9084f3eaeb6b0a71a54760b41ce996d80bf",
+}
+check("supplied field icons are packaged", all(
+      hashlib.sha256((_icon_assets / f"{key}.png").read_bytes()).hexdigest()
+      == digest for key, digest in _supplied_icons.items()), True)
 
 # The superseded custom visual layer is gone; familiar screens use shipped
 # PNG icons directly from the launcher.
