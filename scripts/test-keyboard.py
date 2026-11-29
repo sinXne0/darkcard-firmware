@@ -32,7 +32,7 @@ import sound  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
 import webdevice  # noqa: E402
-from ui import KEY_NAMES, Keyboard, PRIVILEGED  # noqa: E402
+from ui import KEY_NAMES, Keyboard, PRIVILEGED, grid_index  # noqa: E402
 
 # Normal host checks assume a configured launcher. The wizard itself is
 # exercised below with a fresh, redirected data directory.
@@ -164,6 +164,16 @@ ui.page = 0
 check("C stays on page one", ui.navigate("c"), 1)
 check("C keeps page state", ui.page, 0)
 
+# The same 2x2 movement is shared by capture/target grids. Only OK activates;
+# C remains movement even when it lands back on the first tile.
+check("grid F moves up", grid_index("f", 8, 0), 2)
+check("grid X moves down", grid_index("x", 8, 0), 2)
+check("grid Z moves left", grid_index("z", 8, 0), 1)
+check("grid C moves right", grid_index("c", 8, 0), 1)
+check("grid C never activates", grid_index("c", 4, 1), 0)
+check("grid Tab next page", grid_index("tab", 8, 0), 4)
+check("grid PgUp wraps", grid_index("pgup", 8, 0), 4)
+
 # OK drills into a panel; Esc backs out. Multi-app panels keep their own focus.
 ui = make_launcher([])
 launched: list[int] = []
@@ -288,7 +298,7 @@ check("ethernet tile uses app",
       dict((a[3], a[4]) for a in launcher.APPS)["ethernet"] is apps.EthernetTools,
       True)
 
-# Pager-style homescreen: a small set of dashboard panels that reach every
+# Tile-grid homescreen: a small set of dashboard panels that reach every
 # original app. Navigation stays on F/X/Z/C with OK open and Esc back.
 check("dashboard panels", len(launcher.DASHBOARD), 8)
 reachable = {launcher.APP_INDEX[k] for panel in launcher.DASHBOARD
@@ -557,6 +567,15 @@ check("wifi tools deauth item",
       "DEAUTH BURST" in Path(apps.__file__).read_text(), True)
 check("wifi tools deauth confirmed",
       "PRESS OK AGAIN" in Path(apps.__file__).read_text(), True)
+check("wifi handshake tiles",
+      apps.WifiTools.HANDSHAKE_ACTIONS,
+      ["LISTEN", "BURST+LISTEN", "BURST ONLY", "BACK"])
+check("wifi handshake grid navigation",
+      "grid_index(key, len(self.HANDSHAKE_ACTIONS), self.flow_sel)" in
+      Path(apps.__file__).read_text(), True)
+check("live burst reuses capture interface",
+      "iface, created, changed = self.capture_iface, False, False" in
+      Path(apps.__file__).read_text(), True)
 
 apps_run = apps.run
 apps_calls: list[list[str]] = []
@@ -840,10 +859,21 @@ with tempfile.TemporaryDirectory() as td:
         check("wifi scan reports targets", tools.status, "1 targets [wlan1]")
         check("wifi scan command", ["iw", "dev", "wlan1", "scan"] in tool_calls,
               True)
+
+        # OK on a target opens the four-tile handshake flow. Arrows only move
+        # focus; no arrow key ever starts a capture.
         tools.on_key("ok")
+        check("wifi tools handshake view", tools.view, "handshake")
         check("wifi tools target chosen", tools.target["ssid"], "HomeNet")
         check("wifi tools capture armed", tools.selected, 2)
-        tools.on_key("ok")
+        check("handshake starts on LISTEN", tools.flow_sel, 0)
+        tools.on_key("z")
+        check("Z moves handshake focus", tools.flow_sel, 1)
+        tools.on_key("c")
+        check("C moves within the row", tools.flow_sel, 0)
+        check("C did not start a capture", tools.view, "handshake")
+
+        tools.on_key("ok")  # LISTEN
         check("wifi tools capture view", tools.view, "capture")
         cmd = tools.proc.command
         check("wifi tools capture bssid",
@@ -853,27 +883,70 @@ with tempfile.TemporaryDirectory() as td:
         check("existing Alfa monitor reused", cmd[-1], "wlan1")
         check("Alfa capture creates no virtual monitor",
               monitor_vif["added"], 0)
+
+        # A confirmed burst during capture reuses the live monitor interface.
+        tool_calls.clear()
+        monitor_vif.update(added=0, deleted=0, up=0, tuned=0)
+        tools.on_key("d")
+        check("D opens burst from capture", tools.view, "deauth")
+        check("burst returns to capture", tools.burst_return, "capture")
+        tools.on_key("ok")
+        check("live burst armed", tools.confirm, True)
+        check("live burst waits for second OK", tool_calls, [])
+        tools.on_key("ok")
+        check("live burst status", tools.status, "DEAUTH SENT + LISTEN")
+        check("live burst reuses capture interface", tool_calls[-1], [
+            "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
+            "AA:BB:CC:DD:EE:FF", "wlan1",
+        ])
+        check("live burst created no new monitor", monitor_vif["added"], 0)
+        check("live burst keeps capture running", tools.proc is not None, True)
+        check("live burst returns to capture", tools.view, "capture")
+
         tools.proc.log.write(b"WPA handshake: AA:BB:CC:DD:EE:FF\n")
         tools.proc.log.flush()
         tools.proc.result = 0
         tools.tick()
         check("wifi tools handshake result",
               tools.status.startswith("HS CAPTURED"), True)
-        check("wifi tools capture done", tools.view, "menu")
+        check("wifi tools capture done", tools.view, "handshake")
+
+        # BURST+LISTEN arms the same confirmed path as capture starts.
+        tools.flow_sel = 1
+        tools.on_key("ok")
+        check("armed capture opens confirmation", tools.view, "deauth")
+        check("armed capture still running", tools.proc is not None, True)
+        check("armed burst returns to capture", tools.burst_return, "capture")
         tool_calls.clear()
-        tools.selected = 3
         tools.on_key("ok")
-        check("wifi tools deauth view", tools.view, "deauth")
         tools.on_key("ok")
-        check("wifi tools deauth armed", tools.confirm, True)
-        check("wifi tools no send before second OK", tool_calls, [])
-        tools.on_key("ok")
-        check("wifi tools deauth sent", tools.status, "DEAUTH SENT")
-        check("wifi tools deauth command", tool_calls[-1], [
+        check("armed burst sent", tools.status, "DEAUTH SENT + LISTEN")
+        check("armed burst command", tool_calls[-1], [
             "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
             "AA:BB:CC:DD:EE:FF", "wlan1",
         ])
-        check("wifi tools deauth back", tools.view, "menu")
+        check("armed burst returns to capture", tools.view, "capture")
+        tools.proc.result = 0
+        tools.tick()
+        check("armed capture done", tools.view, "handshake")
+
+        # BURST ONLY sends a standalone confirmed burst and returns to the grid.
+        tools.flow_sel = 2
+        tool_calls.clear()
+        tools.on_key("ok")
+        check("standalone deauth view", tools.view, "deauth")
+        check("standalone burst returns to grid", tools.burst_return,
+              "handshake")
+        tools.on_key("ok")
+        check("standalone deauth armed", tools.confirm, True)
+        check("standalone waits for second OK", tool_calls, [])
+        tools.on_key("ok")
+        check("standalone deauth sent", tools.status, "DEAUTH SENT")
+        check("standalone deauth command", tool_calls[-1], [
+            "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
+            "AA:BB:CC:DD:EE:FF", "wlan1",
+        ])
+        check("standalone deauth back", tools.view, "handshake")
         tools.keys.close()
 
         # The operator can explicitly choose the adapter; SCAN TARGETS then
@@ -943,7 +1016,8 @@ with tempfile.TemporaryDirectory() as td:
         monitor_vif.update(added=0, deleted=0, up=0, tuned=0)
         tool_calls.clear()
         builtin.on_key("ok")  # select target from the targets view
-        builtin.on_key("ok")  # run CAPTURE HANDSHAKE
+        check("built-in handshake view", builtin.view, "handshake")
+        builtin.on_key("ok")  # LISTEN
         check("built-in capture view", builtin.view, "capture")
         cap_cmd = builtin.proc.command
         check("built-in capture uses temporary monitor",
@@ -955,6 +1029,23 @@ with tempfile.TemporaryDirectory() as td:
               (1, 1, 1))
         check("built-in capture status shows monitor",
               "darkcardmon" in builtin.status, True)
+
+        # The live burst uses that same temporary VIF without creating another.
+        monitor_vif.update(added=0, deleted=0, up=0, tuned=0)
+        tool_calls.clear()
+        builtin.on_key("d")
+        builtin.on_key("ok")
+        builtin.on_key("ok")
+        check("built-in live burst status", builtin.status,
+              "DEAUTH SENT + LISTEN")
+        check("built-in live burst reuses monitor", tool_calls[-1], [
+            "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
+            "AA:BB:CC:DD:EE:FF", apps.MONITOR_IFACE,
+        ])
+        check("built-in live burst adds no VIF", monitor_vif["added"], 0)
+        check("built-in live burst keeps capture", builtin.proc is not None,
+              True)
+
         builtin.proc.log.write(b"WPA handshake: AA:BB:CC:DD:EE:FF\n")
         builtin.proc.log.flush()
         builtin.proc.result = 0
@@ -963,21 +1054,21 @@ with tempfile.TemporaryDirectory() as td:
               builtin.status.startswith("HS CAPTURED"), True)
         check("built-in capture removed monitor VIF",
               monitor_vif["deleted"] >= 1, True)
+        check("built-in capture returns to grid", builtin.view, "handshake")
 
         monitor_vif.update(added=0, deleted=0, up=0, tuned=0)
         tool_calls.clear()
-        builtin.selected = 3
+        builtin.flow_sel = 2
         builtin.on_key("ok")
         builtin.on_key("ok")
-        check("built-in deauth armed", builtin.confirm, True)
         builtin.on_key("ok")
-        check("built-in deauth sent", builtin.status, "DEAUTH SENT")
-        check("built-in deauth uses temporary monitor",
+        check("built-in standalone deauth sent", builtin.status, "DEAUTH SENT")
+        check("built-in standalone deauth uses temporary monitor",
               [c for c in tool_calls if c[:1] == ["timeout"]][-1:], [[
                   "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
                   "AA:BB:CC:DD:EE:FF", apps.MONITOR_IFACE,
               ]])
-        check("built-in deauth removed monitor VIF",
+        check("built-in standalone deauth removed monitor VIF",
               monitor_vif["deleted"] >= monitor_vif["added"] and
               monitor_vif["deleted"] > 0, True)
         builtin.keys.close()

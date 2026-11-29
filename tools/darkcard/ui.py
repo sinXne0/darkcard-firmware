@@ -372,6 +372,34 @@ def menu_index(key: str, count: int, current: int) -> int | None:
     return None
 
 
+def grid_index(key: str, count: int, current: int,
+               cols: int = 2, rows: int = 2) -> int | None:
+    """Move focus in a 2x2 tile grid; OK is the only activation key."""
+    if count <= 0:
+        return None
+    page_size = cols * rows
+    pages = max(1, (count + page_size - 1) // page_size)
+    page = current // page_size
+    row = (current % page_size) // cols
+    col = current % cols
+    if key in ("tab", "pgdn"):
+        page = (page + 1) % pages
+    elif key == "pgup":
+        page = (page - 1) % pages
+    elif key in ("up", "k", "i", "f"):
+        row = (row - 1) % rows
+    elif key in ("down", "j", "m", "x"):
+        row = (row + 1) % rows
+    elif key in ("left", "h", "z"):
+        col = (col - 1) % cols
+    elif key in ("right", "l", "c"):
+        col = (col + 1) % cols
+    else:
+        return None
+    index = page * page_size + row * cols + col
+    return min(index, min((page + 1) * page_size, count) - 1)
+
+
 # The image grants `kali` NOPASSWD sudo; these tools need it for raw sockets,
 # I2C, GPIO, LIRC and media devices. `sudo -n` never prompts for a password.
 PRIVILEGED = {

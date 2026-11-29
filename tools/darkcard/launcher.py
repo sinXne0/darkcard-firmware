@@ -1756,7 +1756,7 @@ class Launcher:
         return 0
 
     def open_panel(self) -> None:
-        """Pager-style OK: drill into the focused panel or open its only app."""
+        """Tile-grid OK: drill into the focused panel or open its only app."""
         entries = self.panel_entries()
         if len(entries) == 1:
             self.open_item(entries[0])

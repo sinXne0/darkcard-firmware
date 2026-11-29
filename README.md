@@ -55,7 +55,7 @@ partitions and asks for typed confirmation. It erases the card.
 - **Settings → RUN SETUP** replays the wizard when you want to change those
   choices. `Esc` at the welcome screen cancels a manual rerun; the home screen
   returns as soon as setup finishes.
-- The home screen is a dark Pager-style dashboard with **Events**, **Payloads**,
+- The home screen is a dark tile-grid dashboard with **Events**, **Payloads**,
   **Recon**, **Wired**, **Settings**, **Terminal**, **Apps** and **Store** panels.
 - Navigate panels with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
   `OK` opens the focused panel, `Esc` goes back; letter shortcuts still jump
@@ -118,23 +118,24 @@ without the Alfa/USB adapter. It prefers the Alfa when present;
 radio with passive `iw`, falls back to NetworkManager when a driver reports no
 results, and merges/deduplicates the results by signal. Opening the Wi-Fi
 recon view shows `R: SCAN`; scanning only starts when `R` is pressed.
-**CAPTURE HANDSHAKE** and **DEAUTH BURST** use an existing monitor adapter when
-one is available, otherwise they create a temporary `darkcardmon` monitor VIF on
-the selected radio and remove it when the action finishes. Select a WPA network
-and capture its 4-way handshake with `airodump-ng`, then list saved `.cap`
-files under
-`~/.local/share/darkcard/wifi/`. Use `OK` to run an item, `F/X` to move and
-`Esc` to go back or stop a running capture.
+After `SCAN TARGETS`, `OK` on a WPA network opens a four-tile handshake flow:
+`LISTEN`, `BURST+LISTEN`, `BURST ONLY` and `BACK`. `F/X/Z/C` move between tiles,
+`Tab`/`PgUp`/`PgDn` change target pages, and `OK` runs the focused tile. Capture
+uses an existing monitor adapter when available, otherwise it creates a
+temporary `darkcardmon` monitor VIF on the selected radio and removes it when
+the action finishes. A live capture can be followed by a confirmed burst with
+`D`; `BURST+LISTEN` arms that path automatically. Saved `.cap` files are listed
+under `~/.local/share/darkcard/wifi/`.
 
-Capture is passive. A separate **DEAUTH BURST** item can send a short,
-confirmed 5-frame `aireplay-ng` burst at a WPA target you selected from the scan
-(`OK`, then `OK` again); it never floods. There is no injection or WPS attack.
-Only test networks you own or are explicitly authorised to test.
+Capture alone is passive. The separate 5-frame `aireplay-ng` burst is confirmed
+with `OK`, then `OK` again, and can be sent before or during a capture; it never
+floods and never outlives the capture. There is no WPS attack. Only test
+networks you own or are explicitly authorised to test.
 
 ## Virtual Cardputer Zero (web UI)
 
 The device can run a virtual second launcher at `http://<device-ip>:8080`,
-similar in spirit to the WiFi Pineapple's virtual pager. Open
+using the same launcher code as the LCD. Open
 **Settings → VIRTUAL WEB UI** on the card: `OK` toggles the service, `1` starts
 it, `2` stops it, `3`/`R` restarts it and `4` runs a local HTTP self-test. The
 screen shows the current address, service state and whether port 8080 actually

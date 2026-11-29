@@ -16,8 +16,8 @@ from pathlib import Path
 from PIL import Image
 
 from ui import (
-    BAR, CYAN, DIM, GREEN, H, PANEL_HI, RED, WHITE, W,
-    App, base_frame, default_fb, font, menu_index, run, text_block,
+    BAR, CYAN, DIM, GREEN, H, PANEL, PANEL_HI, RED, WHITE, W,
+    App, base_frame, default_fb, font, grid_index, menu_index, run, text_block,
 )
 
 HOME = Path(os.environ.get("HOME", "/home/kali"))
@@ -58,6 +58,24 @@ def rows(d, items: list[str], selected: int, start: int = BAR + 6,
             d.text((6, y), item, font=font(size, bold=True), fill=GREEN)
         else:
             d.text((6, y), item, font=font(size), fill=WHITE)
+
+
+def tiles(d, items: list[str], selected: int, start: int = BAR + 8,
+          size: int = 8) -> None:
+    """Draw four items as a 2x2 grid of selectable cards."""
+    page = selected // 4
+    shown = list(enumerate(items))[page * 4:page * 4 + 4]
+    for offset, (index, item) in enumerate(shown):
+        col, row = offset % 2, offset // 2
+        x = 4 + col * 158
+        y = start + row * 38
+        active = index == selected
+        d.rectangle((x, y, x + 152, y + 34),
+                    fill=PANEL_HI if active else PANEL,
+                    outline=GREEN if active else DIM)
+        d.text((x + 5, y + 5), str(item)[:23],
+               font=font(size, bold=active),
+               fill=GREEN if active else WHITE)
 
 
 # ── Wi-Fi recon ───────────────────────────────────────────────────────────────
@@ -598,6 +616,7 @@ class WifiTools(App):
     ITEMS = ["ADAPTER", "SCAN TARGETS", "CAPTURE HANDSHAKE", "DEAUTH BURST",
              "CAPTURES", "AUTH NOTE", "RECON SCAN", "WARDRIVE",
              "PMKID CAPTURE", "CHANNEL PLAN", "RETRY UPLOADS"]
+    HANDSHAKE_ACTIONS = ["LISTEN", "BURST+LISTEN", "BURST ONLY", "BACK"]
     CAPTURE_SECONDS = 90
 
     def __init__(self, screen=None, keys=None, sound=None):
@@ -612,6 +631,8 @@ class WifiTools(App):
         self.networks: list[dict[str, str]] = []
         self.target_sel = 0
         self.target: dict[str, str] | None = None
+        self.flow_sel = 0
+        self.burst_return = "menu"
         self.confirm = False
         self.files: list[Path] = []
         self.proc: subprocess.Popen | None = None
@@ -808,7 +829,7 @@ class WifiTools(App):
             self.status = f"SCAN FAIL {str(exc)[:24]}"
             self.sound.play("error")
 
-    def start_capture(self) -> None:
+    def start_capture(self, arm_burst: bool = False) -> None:
         if self.proc is not None or self._pmkid_running():
             self.status = "BUSY: stop job first"
             return
@@ -840,6 +861,10 @@ class WifiTools(App):
         self.view = "capture"
         self.status = f"waiting for WPA handshake [{iface}]"
         self.sound.play("capture")
+        if arm_burst:
+            self.burst_return = "capture"
+            self.confirm = False
+            self.view = "deauth"
 
     def start_pmkid(self) -> None:
         """Queue a bounded PMKID/EAPOL capture as a background job."""
@@ -892,9 +917,10 @@ class WifiTools(App):
         except Exception as exc:
             self.status = f"UPLOAD FAIL {str(exc)[:28]}"
 
-    def send_deauth(self) -> None:
+    def send_deauth(self, during_capture: bool = False) -> None:
         """Send a short confirmed burst; only on an in-scope target."""
-        if self.proc is not None or self._pmkid_running():
+        if (self.proc is not None and not during_capture) or \
+                self._pmkid_running():
             self.status = "BUSY: stop capture"
             return
         if self.target is None:
@@ -912,18 +938,24 @@ class WifiTools(App):
         if "WPA" not in self.target["sec"].upper():
             self.status = "WPA target only"
             return
-        self._release_capture_interface()
-        iface, created, changed, error = ensure_monitor(self.iface)
-        if error:
-            self.status = error
-            self.message(["BURST NEEDS MONITOR", error[:30],
-                          "OK/ESC: back"], seconds=4)
-            return
+        if during_capture and self.capture_iface:
+            # Reuse the monitor already held by the live capture. Switching
+            # modes here would drop the frames we are trying to collect.
+            iface, created, changed = self.capture_iface, False, False
+        else:
+            self._release_capture_interface()
+            iface, created, changed, error = ensure_monitor(self.iface)
+            if error:
+                self.status = error
+                self.message(["BURST NEEDS MONITOR", error[:30],
+                              "OK/ESC: back"], seconds=4)
+                return
         command = ["timeout", "8"] + deauth_command(
             self.target["bssid"], iface)
         try:
             result = run(command, timeout=10)
-            self.status = ("DEAUTH SENT" if not command_error(result)
+            label = "DEAUTH SENT + LISTEN" if during_capture else "DEAUTH SENT"
+            self.status = (label if not command_error(result)
                            else "DEAUTH FAIL")
         finally:
             if created or changed:
@@ -954,8 +986,7 @@ class WifiTools(App):
             return
         elapsed = time.monotonic() - self.started
         exit_code = self.proc.poll()
-        if self.view == "capture" and (
-                exit_code is not None or elapsed >= self.CAPTURE_SECONDS):
+        if exit_code is not None or elapsed >= self.CAPTURE_SECONDS:
             self._stop_proc()
             self._release_capture_interface()
             captured = handshake_seen(self.log)
@@ -982,7 +1013,13 @@ class WifiTools(App):
             except Exception:
                 pass
             self.sound.play("capture_done" if captured else "error")
-            self.view = "menu"
+            # A burst confirmation opened with D/BURST+LISTEN must survive the
+            # capture ending, so the operator can still send it; return to the
+            # flow grid afterwards instead of a dead capture screen.
+            if self.view == "capture":
+                self.view = "handshake"
+            elif self.view == "deauth" and self.burst_return == "capture":
+                self.burst_return = "handshake"
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
@@ -1000,10 +1037,24 @@ class WifiTools(App):
             if not self.networks:
                 d.text((8, BAR + 18), self.status, font=font(10), fill=WHITE)
             else:
-                rows(d, [f"{n['ssid'][:20]:20} ch{n['chan']:<3} {n['sec'][:6]}"
-                         for n in self.networks], self.target_sel,
-                     end=H - 22, size=8)
-            d.text((6, H - 12), self.status, font=font(8), fill=CYAN)
+                labels = [f"{n['ssid'][:13]:13} ch{n['chan'][:2]:<2} "
+                          f"{n['sec'][:5]}" for n in self.networks]
+                tiles(d, labels, self.target_sel, start=BAR + 8, size=8)
+                page = self.target_sel // 4
+                pages = max(1, (len(labels) + 3) // 4)
+                d.text((6, H - 25), f"PAGE {page + 1}/{pages}",
+                       font=font(8), fill=DIM)
+            d.text((6, H - 12), self.status[:50], font=font(8), fill=CYAN)
+            return img
+        if self.view == "handshake":
+            target = self.target or {}
+            d.text((8, BAR + 3), f"TARGET {target.get('ssid', '')[:18]}",
+                   font=font(9, bold=True), fill=GREEN)
+            tiles(d, self.HANDSHAKE_ACTIONS, self.flow_sel,
+                  start=BAR + 22, size=9)
+            d.text((6, H - 24), "F/X/Z/C MOVE  OK RUN  ESC BACK",
+                   font=font(8), fill=DIM)
+            d.text((6, H - 12), self.status[:50], font=font(8), fill=CYAN)
             return img
         if self.view == "files":
             if not self.files:
@@ -1043,17 +1094,27 @@ class WifiTools(App):
         return img
 
     def on_key(self, key: str) -> bool:
-        if key in ("esc", "bs", "z", "h") and self.view != "menu":
+        if key in ("esc", "bs") and self.view != "menu":
             if self.view == "capture":
                 self._stop_proc()
                 self._release_capture_interface()
                 self.status = ("HS CAPTURED" if handshake_seen(self.log)
                                else "CAPTURE STOPPED")
+                self.view = "handshake"
+                return True
             if self.view == "deauth":
                 self.confirm = False
+                self.view = self.burst_return
+                return True
+            if self.view == "handshake":
+                self.view = "targets"
+                return True
+            if self.view == "files":
+                self.view = "menu"
+                return True
             self.view = "menu"
             return True
-        if key in ("esc", "bs", "z", "h"):
+        if key in ("esc", "bs"):
             if self._pmkid_running():
                 import jobs
                 jobs.cancel(self.pmkid_job)
@@ -1065,11 +1126,18 @@ class WifiTools(App):
                 if not self.confirm:
                     self.confirm = True
                 else:
-                    self.send_deauth()
+                    self.send_deauth(during_capture=self.burst_return == "capture")
                     self.confirm = False
-                    self.view = "menu"
+                    self.view = self.burst_return
+                    self.burst_return = "menu"
             return True
-        if self.view in ("capture", "auth"):
+        if self.view == "capture":
+            if key in ("d", "b"):
+                self.burst_return = "capture"
+                self.confirm = False
+                self.view = "deauth"
+            return True
+        if self.view == "auth":
             return True
         if self.view == "files":
             if self.files:
@@ -1077,8 +1145,24 @@ class WifiTools(App):
                 if idx is not None:
                     self.target_sel = idx
             return True
+        if self.view == "handshake":
+            idx = grid_index(key, len(self.HANDSHAKE_ACTIONS), self.flow_sel)
+            if idx is not None:
+                self.flow_sel = idx
+            elif key == "ok":
+                if self.flow_sel == 0:
+                    self.start_capture()
+                elif self.flow_sel == 1:
+                    self.start_capture(arm_burst=True)
+                elif self.flow_sel == 2:
+                    self.burst_return = "handshake"
+                    self.confirm = False
+                    self.view = "deauth"
+                elif self.flow_sel == 3:
+                    self.view = "targets"
+            return True
         if self.view == "targets":
-            idx = menu_index(key, len(self.networks), self.target_sel)
+            idx = grid_index(key, len(self.networks), self.target_sel)
             if idx is not None:
                 self.target_sel = idx
             elif key == "r":
@@ -1086,7 +1170,8 @@ class WifiTools(App):
             elif key == "ok" and self.networks:
                 self.target = self.networks[self.target_sel]
                 self.selected = 2
-                self.view = "menu"
+                self.flow_sel = 0
+                self.view = "handshake"
                 self.status = f"TARGET {self.target['ssid'][:24]}"
             return True
         idx = menu_index(key, len(self.ITEMS), self.selected)
@@ -1104,6 +1189,7 @@ class WifiTools(App):
             elif choice == 2:
                 self.start_capture()
             elif choice == 3:
+                self.burst_return = "menu"
                 self.confirm = False
                 self.view = "deauth"
             elif choice == 4:
