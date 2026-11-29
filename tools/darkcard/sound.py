@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Quiet, generated UI sounds for DarkCard.
+"""Audible, generated UI sounds for DarkCard.
 
-Every cue is a short WAV synthesised with the standard library and cached under
-``$DARKCARD_DATA/sounds``.  Playback is fire-and-forget through ALSA's
-``aplay``. Before each cue the player also forces the card's DAPM speaker pin
-and DAC volumes on, and retries the softvol control after the first PCM open;
-the ES8389 softvol does not exist until ALSA has opened the device. If ALSA or
-the speaker is unavailable the UI keeps working silently.
+Every cue is a short 48 kHz stereo WAV synthesised with the standard library
+and cached under ``$DARKCARD_DATA/sounds``. Playback is fire-and-forget through
+ALSA's ``aplay``. Before each cue the player forces the card's DAPM speaker pin,
+DAC gains and amplifier switch on, then retries the softvol control after the
+first PCM open; the ES8389 softvol does not appear until ALSA has opened the
+device. If ALSA or the speaker is unavailable the UI keeps working silently.
 
-The cues are deliberately short, low and monotonic: field-hardware blips, not
-chimes or cartoon effects.  State lives in ``sound.json`` beside the other
-DarkCard data and is enabled at a low 55% softvol by default.
+The cues are short and monotonic field-hardware blips, not chimes or cartoon
+effects, but they are mixed loud enough to hear on the Cardputer's tiny
+speaker. State lives in ``sound.json`` beside the other DarkCard data and
+starts enabled at 90% softvol.
 """
 
 from __future__ import annotations
@@ -30,25 +31,35 @@ _DEFAULT_DATA = Path.home() / ".local/share/darkcard"
 DATA = Path(os.environ.get("DARKCARD_DATA", str(_DEFAULT_DATA)))
 STATE_NAME = "sound.json"
 SOUND_DIR = "sounds"
-RATE = 22050
-DEFAULT_VOLUME = 55
+# The ES8389 refuses non-native clock coefficients; 48 kHz stereo is the
+# format its hardware expects.  Duplicating each sample to both channels keeps
+# the cue centred and avoids the mono-only failures seen on direct hw access.
+RATE = 48000
+CHANNELS = 2
+DEFAULT_VOLUME = 90
 MIN_VOLUME = 20
-MAX_VOLUME = 80
-# Peak sample amplitude. The tones stay quiet even before the softvol control.
-PEAK = 0.16
+MAX_VOLUME = 100
+# Peak sample amplitude. Set high enough to be heard on the tiny mono speaker
+# even after the short attack/release envelope; softvol still caps the output.
+PEAK = 0.5
 
 # The ES8389 softvol control only appears after the first PCM open, so mixer
 # setup has to be retried rather than marked applied after one failure.
+# DACL/DACR are the actual playback gain controls (191 = 0 dB, 255 = +32 dB);
+# 200 leaves useful headroom without the clipping heard at the maximum.
 ROUTE_CONTROLS = (
     ("Speaker", "on"),
-    ("DACL Playback Volume", "255"),
-    ("DACR Playback Volume", "255"),
+    ("DACL", "200"),
+    ("DACR", "200"),
 )
+# The amplifier enable is a boolean control, not a simple control, so it has to
+# be addressed with `amixer cset name=` instead of `sset`.
 OPTIONAL_ROUTE_CONTROLS = (
     ("Speaker Switch", "on"),
 )
 ROUTE_RETRY_SECONDS = 0.5
 _MASTER_CONTROL = ["amixer", "-q", "-D", "default", "sset", "Master"]
+_SWITCH_CONTROL = ["amixer", "-q", "-D", "default", "cset", "name=Speaker Switch"]
 
 # Each cue is a short list of (start_hz, end_hz, seconds, level) segments.
 # A zero-frequency segment is a pause between notes. Everything is generated
@@ -165,21 +176,34 @@ def _samples(segments: list[tuple[float, float, float, float]]) -> bytes:
                 sample = value * attack * release * level * PEAK
             else:
                 sample = 0.0
-            frames += struct.pack("<h", int(max(-1.0, min(1.0, sample)) * 32767))
+            value = int(max(-1.0, min(1.0, sample)) * 32767)
+            # Duplicate the mono sample to every playback channel.
+            frames += struct.pack("<h", value) * CHANNELS
     return bytes(frames)
+
+
+def _current_format(target: Path) -> bool:
+    """Reject cached WAVs written by an older cue format."""
+    try:
+        with wave.open(str(target), "rb") as wav:
+            return (wav.getnchannels() == CHANNELS and
+                    wav.getframerate() == RATE and
+                    wav.getsampwidth() == 2)
+    except (OSError, ValueError, EOFError, wave.Error):
+        return False
 
 
 def ensure(cue: str) -> Path | None:
     """Create a cached WAV if needed; return its path or None on failure."""
     target = wav_path(cue)
     try:
-        if target.is_file() and target.stat().st_size > 44:
+        if target.is_file() and target.stat().st_size > 44 and _current_format(target):
             return target
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             with wave.open(str(tmp), "wb") as wav:
-                wav.setnchannels(1)
+                wav.setnchannels(CHANNELS)
                 wav.setsampwidth(2)
                 wav.setframerate(RATE)
                 wav.writeframes(_samples(CUES[cue]))
@@ -233,6 +257,8 @@ class Sound:
     def _set_control(self, control: str, value: str) -> bool:
         if control == "Master":
             command = _MASTER_CONTROL + [value]
+        elif control == "Speaker Switch":
+            command = _SWITCH_CONTROL + [value]
         else:
             command = ["amixer", "-q", "-D", "default", "sset", control, value]
         result = self._run(command, 2.0)

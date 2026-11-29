@@ -12,6 +12,7 @@ import sys
 import tempfile
 import types
 import threading
+import wave
 from collections import deque
 from pathlib import Path
 
@@ -243,6 +244,29 @@ check("grain renderer removed",
 check("launcher uses clean frames", "grunge" not in launcher_source, True)
 check("terminal uses clean frames", "grunge" not in terminal_source, True)
 check("icon tiles are cached", "_ICON_CACHE" in launcher_source, True)
+from PIL import Image  # noqa: E402 - Pillow is already required by the launcher
+
+_icon_keys = ("events", "payloads", "recon", "wired",
+              "settings", "terminal", "apps", "store")
+_icon_assets = ROOT / "tools" / "darkcard" / "icons"
+check("real PNG icon assets shipped", all(
+      (_icon_assets / f"{key}.png").is_file() for key in _icon_keys), True)
+
+
+def _png_asset(key: str):
+    with Image.open(_icon_assets / f"{key}.png") as img:
+        return img.format, img.size, img.mode
+
+
+check("PNG icons decode at full size", all(
+      _png_asset(key) == ("PNG", (128, 128), "RGBA") for key in _icon_keys), True)
+check("launcher loads PNG icon assets", all(text in launcher_source for text in (
+      'ICON_DIR = HERE / "icons"', "with Image.open(asset) as source:",
+      'cached = source.convert("RGBA").resize((size, size), _RESAMPLE)',
+      "_render_icon(key, color, size)")), True)
+check("PNG loading precedes drawn fallback",
+      launcher_source.index("with Image.open(asset) as source:") <
+      launcher_source.index("cached = _render_icon(key, color, size)"), True)
 check("store refreshes apt indexes",
       "def ensure_apt_lists" in launcher_source and
       "if key == \"store\":" in launcher_source and
@@ -1880,19 +1904,25 @@ with tempfile.TemporaryDirectory() as td:
 os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
 onboarding._data()
 
-# UI sounds: generated WAVs, default-on low volume, forced ES8389 speaker
-# route, mixer retries and no hardware access from virtual sessions.
+# UI sounds: generated 48 kHz stereo WAVs, audible default volume, forced
+# ES8389 speaker route, mixer retries and no hardware access from virtual
+# sessions.
 sound_source = Path(sound.__file__).read_text()
 check("sound settings item", "SOUND" in launcher.SETTINGS_ITEMS, True)
-check("sound default volume", sound.DEFAULT_VOLUME, 55)
+check("sound default volume", sound.DEFAULT_VOLUME, 90)
+check("sound max volume", sound.MAX_VOLUME, 100)
+check("sound native cue format", (sound.RATE, sound.CHANNELS, sound.PEAK),
+      (48000, 2, 0.5))
 check("sound cues present", all(cue in sound.CUES for cue in (
     "nav", "select", "back", "error", "pin", "scan", "done", "capture",
     "capture_done", "ota", "boot")), True)
 check("sound uses quiet aplay",
       '["aplay", "-q", "-D", "default", str(wav)]' in sound_source, True)
 check("sound route enables speaker", all(text in sound_source for text in (
-    '"Speaker", "on"', '"DACL Playback Volume", "255"',
-    '"DACR Playback Volume", "255"', "def configure_route")), True)
+    '"Speaker", "on"', '"DACL", "200"', '"DACR", "200"',
+    '"Speaker Switch", "on"', "name=Speaker Switch",
+    "def configure_route")), True)
+check("sound rejects stale cue cache", "def _current_format" in sound_source, True)
 check("sound retries failed mixer",
       "self._volume_applied = ok" in sound_source and
       "apply_volume(force=True)" in sound_source, True)
@@ -1921,7 +1951,7 @@ with tempfile.TemporaryDirectory() as td:
     os.environ["DARKCARD_DATA"] = td
     sound._data()
     check("sound starts enabled", sound.load(),
-          {"enabled": True, "volume": 55})
+          {"enabled": True, "volume": 90})
     sound.save(sound.load())
     check("sound state private",
           sound.path().stat().st_mode & 0o777, 0o600)
@@ -1929,8 +1959,24 @@ with tempfile.TemporaryDirectory() as td:
     wav = sound.ensure("nav")
     check("nav wav generated", wav.is_file(), True)
     check("nav wav header", wav.read_bytes()[:4], b"RIFF")
+    with wave.open(str(wav), "rb") as generated:
+        check("nav wav is native stereo",
+              (generated.getframerate(), generated.getnchannels(),
+               generated.getsampwidth()), (48000, 2, 2))
     check("nav wav deterministic",
           sound.ensure("nav").read_bytes() == wav.read_bytes(), True)
+
+    # An upgrade must replace cues generated in the old 22.05 kHz mono format.
+    with wave.open(str(wav), "wb") as stale:
+        stale.setnchannels(1)
+        stale.setsampwidth(2)
+        stale.setframerate(22050)
+        stale.writeframes(b"\x00\x00" * 64)
+    sound.ensure("nav")
+    with wave.open(str(wav), "rb") as regenerated:
+        check("stale cue cache regenerated",
+              (regenerated.getframerate(), regenerated.getnchannels()),
+              (48000, 2))
 
     spawned: list = []
     mixer: list[list[str]] = []
@@ -1974,10 +2020,10 @@ with tempfile.TemporaryDirectory() as td:
               sound.subprocess.DEVNULL)
         check("speaker route forced", all(control in mixer for control in (
               ["amixer", "-q", "-D", "default", "sset", "Speaker", "on"],
-              ["amixer", "-q", "-D", "default", "sset",
-               "DACL Playback Volume", "255"],
-              ["amixer", "-q", "-D", "default", "sset",
-               "DACR Playback Volume", "255"])), True)
+              ["amixer", "-q", "-D", "default", "sset", "DACL", "200"],
+              ["amixer", "-q", "-D", "default", "sset", "DACR", "200"],
+              ["amixer", "-q", "-D", "default", "cset",
+               "name=Speaker Switch", "on"])), True)
         master_calls = [c for c in mixer if c[:6] == sound._MASTER_CONTROL]
         check("softvol control retried", len(master_calls) >= 2, True)
         check("softvol marked only on success", player._volume_applied, True)
@@ -1989,7 +2035,7 @@ with tempfile.TemporaryDirectory() as td:
         player.set_enabled(False)
         check("mute blocks playback", player.play("select"), False)
         player.set_enabled(True)
-        check("volume clamps high", player.set_volume(90)["volume"], 80)
+        check("volume clamps high", player.set_volume(120)["volume"], 100)
         check("volume clamps low", player.set_volume(10)["volume"], 20)
         check("volume saved", sound.load()["volume"], 20)
         check("aplay never waited", len(spawned), 2)

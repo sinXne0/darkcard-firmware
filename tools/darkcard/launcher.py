@@ -121,6 +121,7 @@ except AttributeError:  # pragma: no cover - older host Pillow
 
 _ICON_CACHE: dict[tuple[str, tuple[int, int, int], int], Image.Image] = {}
 _SUMMARY_CACHE: dict[str, tuple[float, str]] = {}
+ICON_DIR = HERE / "icons"
 
 
 def _dim(color: tuple[int, int, int], factor: int = 3) -> tuple[int, int, int]:
@@ -128,11 +129,10 @@ def _dim(color: tuple[int, int, int], factor: int = 3) -> tuple[int, int, int]:
 
 
 def _render_icon(key: str, color: tuple[int, int, int], size: int) -> Image.Image:
-    """Draw one crisp tile icon at 4x and downsample it once.
+    """Fallback badge when a shipped PNG icon is unavailable.
 
-    Icons are cached, so the launcher only pays the supersampling cost when a
-    tile is first drawn. The pasted result has smooth edges at the LCD's native
-    resolution without a larger framebuffer or per-frame scaling work.
+    Normal installs use the real 128x128 PNG art in ``icons/``; this keeps the
+    launcher usable if someone runs it straight from a partial source tree.
     """
     scale = 4
     img = Image.new("RGBA", (size * scale, size * scale), (0, 0, 0, 0))
@@ -202,10 +202,16 @@ def _render_icon(key: str, color: tuple[int, int, int], size: int) -> Image.Imag
 
 
 def icon_for(key: str, color: tuple[int, int, int], size: int = 34) -> Image.Image:
+    """Return a cached tile icon scaled from its shipped PNG asset."""
     cache_key = (key, color, size)
     cached = _ICON_CACHE.get(cache_key)
     if cached is None:
-        cached = _render_icon(key, color, size)
+        asset = ICON_DIR / f"{key}.png"
+        try:
+            with Image.open(asset) as source:
+                cached = source.convert("RGBA").resize((size, size), _RESAMPLE)
+        except (OSError, ValueError):
+            cached = _render_icon(key, color, size)
         _ICON_CACHE[cache_key] = cached
     return cached
 
