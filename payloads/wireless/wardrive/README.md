@@ -1,7 +1,7 @@
 # Wardrive payload
 
 GPS-tagged Wi-Fi, Bluetooth LE and auxiliary wardriving for the M5Stack Cardputer
-Zero. Version 1.5.0 works with or without an Alfa adapter.
+Zero. Version 1.6.0 works with or without an Alfa adapter.
 
 ## What it does
 
@@ -29,6 +29,9 @@ Zero. Version 1.5.0 works with or without an Alfa adapter.
   `gpspipe` sample. Each scan writes standard **WiGLE WiFi 1.6 CSV** rows with
   BSSID, SSID, auth mode, real `FirstSeen`, channel, frequency, RSSI, lat/lon,
   altitude, accuracy, MfgrId and `Type` (`WIFI` or `BLE`).
+- **SAVE TO CASE** merges every saved scan and the live session, deduplicates by
+  MAC address, and records a WiGLE CSV plus a GeoJSON FeatureCollection into the
+  active case as hashed evidence. Geolocated rows only appear in the GeoJSON.
 - Uploads pending CSVs to **WiGLE** (`/api/v2/file/upload`) and/or **WDGoWars**
   (`/api/upload-csv`), plus signed JSON to WDGWars (`/api/upload`). Only
   explicit success markers count. Successful uploads are marked with sibling
@@ -48,8 +51,8 @@ Zero. Version 1.5.0 works with or without an Alfa adapter.
   checked, because the `sudo` wrapper can exit before its root-owned child. A
   dead scanner saves its final CSV, restores the original mode and starts a
   fresh capture unless **CAPTURE SET → RESTART** is off (maximum five
-  restarts). `kill -0` EPERM against a root-owned scanner is not mistaken for
-  death.
+  restarts, now carried across each restart). `kill -0` EPERM against a
+  root-owned scanner is not mistaken for death.
 - **Stop is clean:** `Esc` kills the recorded PID, waits for it to exit and then
   sweeps by capture prefix so a root-owned `airodump-ng` child cannot survive.
   The original interface mode is restored; the footer shows `MODE CHECK` when
@@ -71,7 +74,8 @@ Zero. Version 1.5.0 works with or without an Alfa adapter.
   every chunk succeeds. Signed JSON uses the documented
   `HMAC-SHA256(api_key, nonce + base64(json))` envelope.
 - **Cap GPS is powered:** the payload enables `ext_5v_out` before sampling, so
-  wardriving does not depend on another cap app having left the rail on.
+  wardriving does not depend on another cap app having left the rail on, and
+  switches the rail off when you exit so it cannot drain the battery later.
   `GPS STATUS` shows `CAP ON`, `CAP OFF` or `CAP N/A` alongside the fix mode.
 - **Validated GPS:** out-of-range coordinates, malformed reports and implausible
   altitude/accuracy are discarded; gpsd connection failures show `GPS:OFF`.
@@ -89,22 +93,22 @@ LIVE wlan1  moni AP 0142 CL 0031 [7]
 GPS:3D/12 ALFA:OK BLE:012 KEY W:S D:S
 >7 WIGLE          8 WDG
  9 UPLOAD BOTH   10 IMPORT DATA
-11 API KEYS
+11 API KEYS      12 SAVE TO CASE
 ```
 
 Line 1 shows `LIVE` / `IDLE` / `ERR`, the selected adapter, capture source
 (`moni` or `man`), AP and client counts. Line 2 shows GPS state, adapter tag,
 BLE state and key state (`S` set / `-` empty). The footer shows the last upload
-result and pending counts `W<n>D<n>`. `>` marks the selected action. All eleven
+result and pending counts `W<n>D<n>`. `>` marks the selected action. All twelve
 actions stay visible in six rows.
 
 ## Controls
 
 `F/X` (or `K/J`) move one row and `Z/C` (or `H/L`) move one column in the
 two-column grid, matching the launcher. `OK` (or `Enter`) runs the highlighted
-action; `C` never activates by itself. Number keys `1`–`11` jump straight to an
-action, and `Esc` exits (stopping an active scan). In the adapter list all four
-arrows move one row.
+action; `C` never activates by itself. Number keys `1`–`12` jump straight to an
+action, and `Esc` exits (stopping an active scan and powering down the GPS cap).
+In the adapter list all four arrows move one row.
 
 Menu:
 
@@ -119,6 +123,8 @@ Menu:
 9. **UPLOAD BOTH** — upload all pending data to both services
 10. **IMPORT DATA** — merge local WiGLE-format CSVs
 11. API keys
+12. **SAVE TO CASE** — record deduplicated WiGLE CSV and GeoJSON into the
+    active case
 
 ### Reading the indicators
 

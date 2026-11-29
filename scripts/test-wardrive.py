@@ -12,6 +12,7 @@ import io
 import json
 import os
 import stat
+import sys
 import tempfile
 import time
 import urllib.error
@@ -27,13 +28,18 @@ def check(label: str, got, expected) -> None:
     print(f"ok  {label}: {got!r}")
 
 
+work = Path(tempfile.mkdtemp(prefix="darkcard-wardrive-test-"))
+os.environ["DARKCARD_DATA"] = str(work)
+sys.path.insert(0, str(ROOT / "tools" / "darkcard"))
+import case  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.5.0")
+check("version bumped", wd.VERSION, "1.6.0")
+check("twelve menu actions", len(wd.MENU), 12)
 
-work = Path(tempfile.mkdtemp(prefix="darkcard-wardrive-test-"))
 data = work / "wardrive"
 files = data / "files"
 files.mkdir(parents=True)
@@ -329,6 +335,43 @@ check("dead scanner final CSV", len(wd.csv_files()) >= 1, True)
 wd.command_ok = saved_ok
 wd.set_monitor = saved_monitor
 
+# The five-restart limit now survives each automatic restart.
+wd.CONFIG.write_text('{"wardrive_auto_restart": true}', encoding="utf-8")
+restart_calls: list[int] = []
+
+
+def fake_restart(iface: str, restarts: int = 0) -> str:
+    restart_calls.append(restarts)
+    wd.LIVE.update({"running": True, "pid": os.getpid(), "restarts": restarts})
+    return "SCANNING " + iface
+
+
+saved_start = wd.start_scan
+wd.start_scan = fake_restart
+wd.command_ok = lambda _cmd: False
+wd.set_monitor = lambda _iface, _enabled: True
+wd.PID.write_text("999999\n", encoding="utf-8")
+wd.LIVE.update({"running": True, "pid": 999999, "source": "monitor",
+                "prefix": str(data / "capture-restart"), "note": "",
+                "restarts": 4})
+wd.scan_tick()
+check("restart count carried", restart_calls, [5])
+check("restart note shown", wd.LIVE["note"], "AUTO RESTART")
+
+# At the cap a dead scanner is finalised but not restarted again.
+restart_calls.clear()
+wd.PID.write_text("999999\n", encoding="utf-8")
+wd.LIVE.update({"running": True, "pid": 999999, "source": "monitor",
+                "prefix": str(data / "capture-capped"), "note": "",
+                "restarts": 5})
+wd.scan_tick()
+check("restart cap respected", restart_calls, [])
+check("capped scanner stopped", wd.LIVE["running"], False)
+wd.start_scan = saved_start
+wd.command_ok = saved_ok
+wd.set_monitor = saved_monitor
+wd.CONFIG.write_text('{"wardrive_auto_restart": false}', encoding="utf-8")
+
 stop_commands: list[str] = []
 wd.PID.write_text("999999\n", encoding="utf-8")
 wd.LIVE.update({"running": True, "pid": 999999,
@@ -557,7 +600,14 @@ class FakeAPI:
         return self.keys.pop(0) if self.keys else "esc"
 
 
+exit_rail = work / "exit-rail"
+exit_rail.write_text("1\n", encoding="ascii")
+wd.CAP_POWER = exit_rail
+wd._CAP_POWERED = True
 wd.run(FakeAPI())
+check("GPS rail off on exit", exit_rail.read_text().strip(), "0")
+wd.CAP_POWER = saved_cap
+wd._CAP_POWERED = False
 check("stale scan cleared", wd.LIVE["running"], False)
 check("stale PID cleared", wd.LIVE["pid"], 0)
 check("stale paths cleared", (wd.LIVE["csv"], wd.LIVE["prefix"],
@@ -565,6 +615,37 @@ check("stale paths cleared", (wd.LIVE["csv"], wd.LIVE["prefix"],
 check("saved state stopped", json.loads(wd.STATE.read_text())["running"],
       False)
 wd.refresh_hardware = saved_refresh
+
+# BLE observations must not inherit a position that has gone stale.
+warm_fix = {"lat": 51.5, "lon": -0.1, "alt": 10.0, "acc": 5.0}
+saved_fresh = wd.gps_fresh
+saved_ble_scan = wd.ble_scan_once
+saved_collect = wd.collect
+saved_write = wd.write_wigle
+saved_toggle = wd.ble_toggle
+wd.refresh_hardware = lambda: warm_fix
+wd.GPS_LAST.update({"mode": 3, "seen": time.monotonic(), "daemon": 1})
+wd.ble_scan_once = lambda _seconds=8: [{
+    "bssid": "aa:bb:cc:dd:ee:77", "type": "BLE", "ssid": "Sensor",
+}]
+points: list = []
+wd.collect = lambda point, rows=None: points.append(point) or 0
+wd.write_wigle = lambda: None
+wd.ble_toggle = lambda _api: wd.LIVE.update({"ble": True})
+wd.gps_fresh = lambda: False
+wd.run(FakeAPI(["3", "esc"]))
+check("stale BLE fix ignored", points, [None])
+points.clear()
+wd.gps_fresh = lambda: True
+wd.run(FakeAPI(["3", "esc"]))
+check("fresh BLE fix used", points, [warm_fix])
+wd.ble_toggle = saved_toggle
+wd.gps_fresh = saved_fresh
+wd.ble_scan_once = saved_ble_scan
+wd.collect = saved_collect
+wd.write_wigle = saved_write
+wd.refresh_hardware = saved_refresh
+wd.LIVE["ble"] = False
 
 # Runtime dashboard keeps all actions visible in the eight-line screen.
 wd.CONFIG.write_text(json.dumps({**split, "wdgwars_key": wdg_key}),
@@ -588,7 +669,7 @@ check("dashboard selection marker", lines[5].startswith(">7 "), True)
 joined = " ".join(lines)
 check("dashboard all actions", all(label in joined for label in (
     "START/STOP", "BLE SCAN", "CAPTURE SET", "WIGLE", "WDG",
-    "UPLOAD BOTH", "IMPORT DATA", "API KEYS")), True)
+    "UPLOAD BOTH", "IMPORT DATA", "API KEYS", "SAVE TO CASE")), True)
 check("dashboard footer fits", len(wd.status_footer()) <= 52, True)
 wd.CONFIG.write_text("{}", encoding="utf-8")
 check("empty token state", "KEY W:-" in wd.dashboard_lines(0)[1] or
@@ -672,14 +753,21 @@ check("X moves down one row",
 api = SequenceAPI(["f", "esc"])
 wd.run(api)
 check("F moves up one row",
-      any(">10 " in line for line in api.screens[-1]), True)
+      any(">11 " in line for line in api.screens[-1]), True)
 api = SequenceAPI(["c", "esc"])
 wd.run(api)
 check("C moves right, not activate",
       any(">2 " in line for line in api.screens[-1]), True)
 api = SequenceAPI(["z", "esc"])
 wd.run(api)
-check("Z moves left", any(">11 " in line for line in api.screens[-1]), True)
+check("Z moves left", any(">12 " in line for line in api.screens[-1]), True)
+saved_case_action = wd.save_to_case
+case_calls: list[bool] = []
+wd.save_to_case = lambda _api: case_calls.append(True)
+api = SequenceAPI(["12", "esc"])
+wd.run(api)
+check("SAVE TO CASE action dispatched", case_calls, [True])
+wd.save_to_case = saved_case_action
 wd.upload = saved_upload
 
 saved_ifaces = wd.interfaces
@@ -693,5 +781,74 @@ check("adapter C did not select",
       any(line.startswith("> 2 ") for line in adapter_api.screens[1]), True)
 wd.interfaces = saved_ifaces
 wd.adapter_info = saved_info
+
+# Case export merges saved scans and the live session into hashed evidence.
+for path in files.glob("wd-*"):
+    path.unlink()
+wd.SEEN.clear()
+
+
+def export_item(mac: str, ssid: str, first: str, rssi: int,
+                lat="", lon="") -> dict:
+    item = ap(mac, ssid)
+    item.update({"first": first, "rssi": rssi, "lat": lat, "lon": lon})
+    return item
+
+
+old_mac = "aa:bb:cc:dd:ee:ff"
+old = export_item(old_mac, "Old SSID", "2025-12-31 00:00:00", -80)
+new = export_item(old_mac, "Good SSID", "2026-01-01 00:00:00", -40,
+                  51.5, -0.1)
+invalid = export_item("aa:bb:cc:dd:ee:88", "Bad Fix",
+                      "2026-01-01 01:00:00", -50, 200, 10)
+wd._write_wigle_rows(files / "wd-a.csv", [old])
+wd._write_wigle_rows(files / "wd-b.csv", [new, invalid])
+check("saved CSV rows read", len(wd.read_wigle_rows(files / "wd-a.csv")), 1)
+rows = wd.export_rows()
+check("export deduplicated by MAC", len(rows), 2)
+best = next(row for row in rows if row["mac"] == old_mac)
+check("best observation kept", (best["ssid"], best["first"], best["rssi"]),
+      ("Good SSID", "2025-12-31 00:00:00", -40))
+check("optional float rejects junk", wd._optional_float("n/a"), None)
+
+geo_path = data / "export-check.geojson"
+points = wd._write_geojson(geo_path, rows)
+check("geojson only located points", points, 1)
+geo = json.loads(geo_path.read_text())
+check("geojson type", geo["type"], "FeatureCollection")
+check("geojson coordinates", geo["features"][0]["geometry"]["coordinates"],
+      [-0.1, 51.5])
+check("geojson temp cleaned", list(data.glob("export-check.*.tmp")), [])
+
+api = MessageAPI()
+wd.save_to_case(api)
+check("no active case message", api.lines,
+      ["NO ACTIVE CASE", "OPEN CASE FILE FIRST"])
+case.start("Wardrive Export", "tester")
+wd.save_to_case(api)
+entries = case.manifest()["evidence"]
+check("two case evidence records", len(entries), 2)
+check("case evidence kinds", [entry["kind"] for entry in entries],
+      ["wardrive", "wardrive-geojson"])
+csv_evidence, geo_evidence = entries
+check("case CSV metadata", {
+    key: csv_evidence["metadata"][key] for key in
+    ("tool", "version", "observations", "geolocated", "records", "format")
+}, {"tool": "Wardrive", "version": "1.6.0", "observations": 2,
+    "geolocated": 1, "records": 2, "format": "csv"})
+check("case GeoJSON metadata", {
+    key: geo_evidence["metadata"][key] for key in
+    ("records", "format")
+}, {"records": 1, "format": "geojson"})
+check("case CSV hash matches evidence", csv_evidence["sha256"],
+      hashlib.sha256(Path(csv_evidence["path"]).read_bytes()).hexdigest())
+check("case CSV deduplicated", len(wd.read_wigle_rows(
+      Path(csv_evidence["path"]))), 2)
+check("case GeoJSON retained", json.loads(
+      Path(geo_evidence["path"]).read_text())["features"][0]["properties"][
+      "ssid"], "Good SSID")
+check("staging files removed",
+      list(data.glob("case-*.csv")) + list(data.glob("case-*.geojson")), [])
+case.stop()
 
 print("WARDRIVE RELIABILITY CHECKS PASSED")

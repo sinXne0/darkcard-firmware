@@ -198,7 +198,7 @@ Uses `bluetoothctl scan le` to enumerate LE devices, with an info view on
 
 ## Wardrive payload
 
-The **Wardrive** payload (v1.5.0) works with or without an Alfa AWUS036ACS:
+The **Wardrive** payload (v1.6.0) works with or without an Alfa AWUS036ACS:
 
 - With a monitor-capable adapter it captures beacons and probe requests with
   `airodump-ng`. With the built-in `wlan0` or any other radio that cannot do
@@ -216,7 +216,9 @@ The **Wardrive** payload (v1.5.0) works with or without an Alfa AWUS036ACS:
   `aircraft-*.json` files are uploaded to WDGWars' signed JSON endpoint.
 - Each scan writes one atomic WiGLE 1.6 CSV with real UTC `FirstSeen` values,
   BLE/Mesh `Type` values and validated GPS from the powered LoRa+GNSS cap. A
-  later fix is never backfilled into stale observations.
+  later fix is never backfilled into stale observations. **SAVE TO CASE**
+  merges and deduplicates the drive into the active case as WiGLE CSV and
+  GeoJSON evidence; the GPS cap rail is powered down on exit.
 - Uploads require explicit success markers, retry transient failures, and
   chunk large WDG CSV uploads to avoid proxy timeouts. The original CSV is
   marked uploaded only after every chunk succeeds. Tools-layer retries honour

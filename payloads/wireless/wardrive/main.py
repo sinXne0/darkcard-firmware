@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 # A process may be restarted quickly during one drive. A counter keeps capture
 # and CSV paths unique even when two actions land in the same second.
@@ -87,7 +87,7 @@ CAPTURE_CFG = {
 MENU = [
     "START/STOP", "ADAPTER", "BLE SCAN", "CAPTURE SET",
     "TEST RADIO", "GPS STATUS", "WIGLE", "WDG",
-    "UPLOAD BOTH", "IMPORT DATA", "API KEYS",
+    "UPLOAD BOTH", "IMPORT DATA", "API KEYS", "SAVE TO CASE",
 ]
 
 
@@ -573,19 +573,20 @@ def refresh_hardware() -> dict | None:
 
 # -- GPS -------------------------------------------------------------------
 
-def power_gps_cap() -> bool:
-    """Enable the LoRa+GNSS cap before asking gpsd for reports.
+def power_gps_cap(enable: bool = True) -> bool:
+    """Switch the LoRa+GNSS cap rail on or off.
 
     The udev rule gives the `gpio` group write access to the LED-class sysfs
     node, so the unprivileged payload can do this directly. A miss must never
-    break the UI; GPS STATUS reports the rail state for diagnosis.
+    break the UI; GPS STATUS reports the rail state for diagnosis. Leaving the
+    rail up after exit drains the battery, so run() always powers it down.
     """
     global _CAP_POWERED
-    if _CAP_POWERED:
+    if _CAP_POWERED == bool(enable):
         return True
     try:
-        CAP_POWER.write_text("1\n", encoding="ascii")
-        _CAP_POWERED = True
+        CAP_POWER.write_text("1\n" if enable else "0\n", encoding="ascii")
+        _CAP_POWERED = bool(enable)
         return True
     except OSError:
         return False
@@ -947,13 +948,8 @@ def collect(fix: dict | None, rows: list[dict] | None = None) -> int:
     return len(SEEN)
 
 
-def write_wigle() -> Path | None:
-    """Rewrite one stable CSV per scan, atomically, instead of making copies."""
-    ensure_dirs()
-    path = Path(LIVE.get("csv") or "")
-    if path.parent != FILES or not path.name.startswith("wd-"):
-        path = FILES / f"wd-{unique_stamp()}.csv"
-        LIVE["csv"] = str(path)
+def _write_wigle_rows(path: Path, items: list[dict]) -> bool:
+    """Write one WiGLE 1.6 file atomically; used by capture and case export."""
     tmp = Path(str(path) + ".tmp")
     try:
         with tmp.open("w", encoding="utf-8", newline="") as handle:
@@ -965,23 +961,200 @@ def write_wigle() -> Path | None:
                 "star=Sol", "body=3", "subBody=0",
             ])
             writer.writerow(HEADER)
-            for item in SEEN.values():
+            for item in items:
                 writer.writerow([
-                    item.get("mac", ""), item["ssid"], item["caps"],
-                    item["first"], item["channel"], item["freq"],
-                    item["rssi"], item["lat"], item["lon"], item["alt"],
-                    item["acc"], "", item.get("mfgr", ""),
+                    item.get("mac", ""), item.get("ssid", ""),
+                    item.get("caps", ""), item.get("first", ""),
+                    item.get("channel", ""), item.get("freq", ""),
+                    item.get("rssi", ""), item.get("lat", ""),
+                    item.get("lon", ""), item.get("alt", ""),
+                    item.get("acc", ""), "", item.get("mfgr", ""),
                     item.get("type", "WIFI"),
                 ])
         os.replace(tmp, path)
-    except (OSError, ValueError, TypeError) as exc:
-        LIVE["note"] = "CSV WRITE FAIL"
+        return True
+    except (OSError, ValueError, TypeError):
         try:
             tmp.unlink()
         except OSError:
             pass
+        return False
+
+
+def write_wigle() -> Path | None:
+    """Rewrite one stable CSV per scan, atomically, instead of making copies."""
+    ensure_dirs()
+    path = Path(LIVE.get("csv") or "")
+    if path.parent != FILES or not path.name.startswith("wd-"):
+        path = FILES / f"wd-{unique_stamp()}.csv"
+        LIVE["csv"] = str(path)
+    if not _write_wigle_rows(path, list(SEEN.values())):
+        LIVE["note"] = "CSV WRITE FAIL"
         return None
     return path
+
+
+def read_wigle_rows(path: Path) -> list[dict]:
+    """Read a saved WiGLE CSV back into export rows."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    start = next((i for i, line in enumerate(lines)
+                  if line.startswith("MAC,")), -1)
+    if start < 0:
+        return []
+    result: list[dict] = []
+    for values in csv.DictReader(lines[start:]):
+        mac = str(values.get("MAC") or "").strip().lower()
+        if not mac_ok(mac):
+            continue
+        result.append({
+            "mac": mac, "ssid": str(values.get("SSID") or ""),
+            "caps": str(values.get("AuthMode") or ""),
+            "first": str(values.get("FirstSeen") or ""),
+            "channel": str(values.get("Channel") or ""),
+            "freq": str(values.get("Frequency") or ""),
+            "rssi": as_int(values.get("RSSI")),
+            "lat": str(values.get("CurrentLatitude") or ""),
+            "lon": str(values.get("CurrentLongitude") or ""),
+            "alt": str(values.get("AltitudeMeters") or ""),
+            "acc": str(values.get("AccuracyMeters") or ""),
+            "mfgr": str(values.get("MfgrId") or ""),
+            "type": str(values.get("Type") or "WIFI"),
+        })
+    return result
+
+
+def export_rows() -> list[dict]:
+    """Merge every saved scan and the live session, deduplicated by MAC."""
+    merged: dict[str, dict] = {}
+
+    def add(row: dict) -> None:
+        mac = str(row.get("mac") or "").strip().lower()
+        if not mac_ok(mac):
+            return
+        item = dict(row)
+        item["mac"] = mac
+        current = merged.get(mac)
+        if current is None:
+            merged[mac] = item
+            return
+
+        def score(value: dict) -> tuple:
+            located = bool(str(value.get("lat") or "") and
+                           str(value.get("lon") or ""))
+            return (located, as_int(value.get("rssi")),
+                    bool(str(value.get("ssid") or "")))
+
+        best = item if score(item) > score(current) else current
+        first = [str(entry.get("first") or "") for entry in (item, current)
+                 if entry.get("first")]
+        if first:
+            best["first"] = min(first)
+        merged[mac] = best
+
+    for path in csv_files():
+        for row in read_wigle_rows(path):
+            add(row)
+    for item in SEEN.values():
+        add(item)
+    return [merged[key] for key in sorted(merged)]
+
+
+def _optional_float(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_geojson(path: Path, rows: list[dict]) -> int:
+    """Write located observations as a GeoJSON FeatureCollection."""
+    features: list[dict] = []
+    for row in rows:
+        lat, lon = _optional_float(row.get("lat")), _optional_float(row.get("lon"))
+        if lat is None or lon is None:
+            continue
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (not lat and not lon):
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point",
+                         "coordinates": [round(lon, 7), round(lat, 7)]},
+            "properties": {
+                "mac": row["mac"], "ssid": row.get("ssid", ""),
+                "auth_mode": row.get("caps", ""),
+                "channel": row.get("channel", ""),
+                "frequency_mhz": _optional_float(row.get("freq")),
+                "rssi_dbm": as_int(row.get("rssi")),
+                "altitude_m": _optional_float(row.get("alt")),
+                "accuracy_m": _optional_float(row.get("acc")),
+                "first_seen": row.get("first", ""),
+                "type": row.get("type", "WIFI"),
+            },
+        })
+    tmp = Path(str(path) + ".tmp")
+    try:
+        tmp.write_text(json.dumps(
+            {"type": "FeatureCollection", "features": features},
+            indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return len(features)
+
+
+def save_to_case(api) -> None:
+    """Export the drive into the active case as WiGLE CSV + GeoJSON."""
+    try:
+        import case
+        if not case.active():
+            api.message(["NO ACTIVE CASE", "OPEN CASE FILE FIRST"], seconds=4)
+            return
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError,
+            AttributeError) as exc:
+        api.message([f"CASE ERROR {str(exc)[:24]}"], seconds=4)
+        return
+
+    rows = export_rows()
+    if not rows:
+        api.message(["NO DATA TO SAVE", "SCAN TARGETS FIRST"], seconds=4)
+        return
+
+    ensure_dirs()
+    label = unique_stamp()
+    csv_path = DATA / f"case-{label}.csv"
+    geo_path = DATA / f"case-{label}.geojson"
+    points = 0
+    try:
+        if not _write_wigle_rows(csv_path, rows):
+            raise OSError("CSV write failed")
+        points = _write_geojson(geo_path, rows)
+        for path, kind, count in (
+                (csv_path, "wardrive", len(rows)),
+                (geo_path, "wardrive-geojson", points)):
+            case.record(kind, path, {
+                "tool": TITLE, "version": VERSION,
+                "observations": len(rows), "geolocated": points,
+                "records": count, "format": path.suffix.lstrip("."),
+            })
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError,
+            AttributeError) as exc:
+        api.message(["CASE SAVE FAILED", str(exc)[:30]], seconds=5)
+        return
+    finally:
+        for path in (csv_path, geo_path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    api.message([f"SAVED {len(rows)} AP / {points} GPS",
+                 "CASE EVIDENCE", "CSV + GEOJSON"], seconds=5)
 
 
 def restore_adapter() -> bool:
@@ -1019,7 +1192,7 @@ def sweep_orphans(prefix: str) -> None:
         command_ok("sudo -n pkill -f " + quote("airodump-ng.*" + prefix))
 
 
-def start_scan(iface: str) -> str:
+def start_scan(iface: str, restarts: int = 0) -> str:
     global _STARTING
     # OK is interruptible, so a second press during the 1s start delay must
     # not launch a second airodump into the same capture prefix.
@@ -1050,7 +1223,7 @@ def start_scan(iface: str) -> str:
             "csv": str(FILES / f"wd-{unique_stamp()}.csv"),
             "running": True, "pid": 0, "note": "", "adapter_test": "",
             "source": source, "orig_mode": original, "last_scan": 0.0,
-            "restarts": 0,
+            "restarts": as_int(restarts),
         })
         SEEN.clear()
         STATIONS.clear()
@@ -1131,11 +1304,12 @@ def scan_tick(fix: dict | None = None) -> None:
         finalize_scan("SCAN ENDED")
         # A dropped sudo wrapper or an airodump restart should not end the
         # drive silently. Start a fresh file unless the operator disabled it.
-        if capture_config()["auto_restart"] and as_int(
-                LIVE.get("restarts")) < 5:
+        # Carry the count into start_scan(): resetting it there made the five
+        # restart limit in the docs impossible to reach.
+        restarts = as_int(LIVE.get("restarts"))
+        if capture_config()["auto_restart"] and restarts < 5:
             iface = str(LIVE.get("iface") or "")
-            if start_scan(iface).startswith("SCANNING"):
-                LIVE["restarts"] = as_int(LIVE.get("restarts")) + 1
+            if start_scan(iface, restarts + 1).startswith("SCANNING"):
                 LIVE["note"] = "AUTO RESTART"
                 save_state()
         return
@@ -1761,7 +1935,7 @@ def dashboard_lines(selected: int) -> list[str]:
     """Live status strip plus a compact two-column action grid.
 
     PayloadAPI.screen() only allows eight lines of 42 characters and a short
-    footer. Two telemetry lines plus six rows keep all eleven actions visible.
+    footer. Two telemetry lines plus six rows keep all twelve actions visible.
     """
     iface = LIVE.get("iface") or default_adapter()
     mode = "LIVE" if LIVE.get("running") else (
@@ -1830,6 +2004,7 @@ def run(api) -> None:
     selected = 0
     last_poll = 0.0
     last_ble = 0.0
+    fix: dict | None = None
     while True:
         now = time.monotonic()
         if now - last_poll > 3:
@@ -1843,7 +2018,11 @@ def run(api) -> None:
         if LIVE.get("ble") and now - last_ble > 18:
             rows = ble_scan_once()
             if rows:
-                collect(fix if 'fix' in locals() else None, rows)
+                # Never reuse a fix that has gone stale since the last GPS
+                # poll; that would tag new BLE devices with an old position.
+                point = (fix if fix and gps_fresh() and
+                         as_int(GPS_LAST.get("mode")) >= 2 else None)
+                collect(point, rows)
                 write_wigle()
                 BLE_LAST["devices"] = len(rows)
                 BLE_LAST["seen"] = time.monotonic()
@@ -1853,6 +2032,7 @@ def run(api) -> None:
         if key in ("esc", "bs"):
             if LIVE.get("running"):
                 api.message([stop_scan()], seconds=2)
+            power_gps_cap(False)
             return
         # Two-column grid, matching launcher.navigate(): F/X change rows and
         # Z/C change columns. C is not an activation key.
@@ -1896,3 +2076,5 @@ def run(api) -> None:
             import_data(api)
         elif selected == 10:
             api_keys(api)
+        elif selected == 11:
+            save_to_case(api)
