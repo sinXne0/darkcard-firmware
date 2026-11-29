@@ -16,9 +16,11 @@ from pathlib import Path
 from PIL import Image
 
 from ui import (
-    BAR, CYAN, DIM, GREEN, H, PANEL, PANEL_HI, RED, WHITE, W,
+    AMBER, BAR, CYAN, DIM, GREEN, H, PANEL, PANEL_HI, PURPLE, RED, WHITE, W,
     App, base_frame, default_fb, font, grid_index, menu_index, run, text_block,
 )
+
+import visual
 
 HOME = Path(os.environ.get("HOME", "/home/kali"))
 BSSID_RE = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
@@ -47,35 +49,19 @@ ETH_DIR = _ensure_dir(DATA / "ethernet", Path("/tmp/darkcard-ethernet"))
 
 
 def rows(d, items: list[str], selected: int, start: int = BAR + 6,
-         end: int = H - 6, size: int = 9) -> None:
-    step = size + 4
-    visible = max(1, (end - start) // step)
-    base = max(0, min(selected - visible + 1, len(items) - visible))
-    for i, item in enumerate(items[base:base + visible], start=base):
-        y = start + (i - base) * step
-        if i == selected:
-            d.rectangle((2, y - 1, W - 3, y + size + 1), fill=PANEL_HI)
-            d.text((6, y), item, font=font(size, bold=True), fill=GREEN)
-        else:
-            d.text((6, y), item, font=font(size), fill=WHITE)
+         end: int = H - 6, size: int = 9, icon: str | None = None,
+         accent=GREEN) -> tuple[int, int]:
+    """Draw a scrollable icon list; returns the visible window."""
+    return visual.list_rows(d, items, selected, start=start, end=end,
+                            size=size, icon=icon, accent=accent)
 
 
 def tiles(d, items: list[str], selected: int, start: int = BAR + 8,
-          size: int = 8) -> None:
-    """Draw four items as a 2x2 grid of selectable cards."""
-    page = selected // 4
-    shown = list(enumerate(items))[page * 4:page * 4 + 4]
-    for offset, (index, item) in enumerate(shown):
-        col, row = offset % 2, offset // 2
-        x = 4 + col * 158
-        y = start + row * 38
-        active = index == selected
-        d.rectangle((x, y, x + 152, y + 34),
-                    fill=PANEL_HI if active else PANEL,
-                    outline=GREEN if active else DIM)
-        d.text((x + 5, y + 5), str(item)[:23],
-               font=font(size, bold=active),
-               fill=GREEN if active else WHITE)
+          size: int = 8, icon: str | None = None,
+          accent=GREEN) -> tuple[int, int]:
+    """Draw four items as a 2x2 grid of icon cards."""
+    return visual.grid_cards(d, items, selected, start=start, size=size,
+                             icon=icon, accent=accent)
 
 
 # ── Wi-Fi recon ───────────────────────────────────────────────────────────────
@@ -152,6 +138,7 @@ class WifiRecon(App):
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
+        visual.frame_accent(d, self.title, GREEN)
         d.text((6, H - 24), f"A ADAPTER {self.iface}  R SCAN",
                font=font(8), fill=DIM)
         d.text((6, H - 13), self.status, font=font(8), fill=CYAN)
@@ -162,12 +149,18 @@ class WifiRecon(App):
             ssid, bssid, sig, chan, sec = self.networks[self.selected]
             text_block(d, f"SSID : {ssid}\nBSSID: {bssid}\nSIGNAL: {sig} dBm\nCHAN : {chan}\nAUTH : {sec}\n\nup/down: move\nok/esc: back\na: adapter  r: rescan",
                         8, BAR + 10, W - 16, size=9)
+            try:
+                strength = (float(sig) + 95) / 65
+            except (TypeError, ValueError):
+                strength = 0.0
+            visual.meter(d, 8, H - 42, W - 16, 5, strength, GREEN)
+            d.text((8, H - 34), "SIGNAL", font=font(7), fill=DIM)
             return img
         if not self.networks:
             d.text((8, BAR + 20), "press R to scan", font=font(10), fill=WHITE)
             return img
         rows(d, [f"{n[0][:22]:22} {n[2]:>6} ch{n[3]:<3} {n[4]}" for n in self.networks],
-             self.selected, end=H - 30, size=8)
+             self.selected, end=H - 30, size=8, icon="wifi", accent=GREEN)
         return img
 
     def on_key(self, key):
@@ -1023,6 +1016,7 @@ class WifiTools(App):
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
+        visual.frame_accent(d, self.title, GREEN)
         if self.view == "capture":
             left = max(0, self.CAPTURE_SECONDS -
                        int(time.monotonic() - self.started))
@@ -1030,6 +1024,8 @@ class WifiTools(App):
             d.text((8, BAR + 16), f"CAPTURE  {left:>3}s",
                    font=font(14, bold=True), fill=GREEN)
             d.text((8, BAR + 40), bssid, font=font(10), fill=WHITE)
+            visual.meter(d, 8, BAR + 56, W - 16, 5,
+                         left / max(1, self.CAPTURE_SECONDS), GREEN)
             d.text((8, H - 13), "waiting for handshake / ESC stops",
                    font=font(8), fill=CYAN)
             return img
@@ -1039,7 +1035,8 @@ class WifiTools(App):
             else:
                 labels = [f"{n['ssid'][:13]:13} ch{n['chan'][:2]:<2} "
                           f"{n['sec'][:5]}" for n in self.networks]
-                tiles(d, labels, self.target_sel, start=BAR + 8, size=8)
+                tiles(d, labels, self.target_sel, start=BAR + 8, size=8,
+                      icon="wifi", accent=GREEN)
                 page = self.target_sel // 4
                 pages = max(1, (len(labels) + 3) // 4)
                 d.text((6, H - 25), f"PAGE {page + 1}/{pages}",
@@ -1051,7 +1048,7 @@ class WifiTools(App):
             d.text((8, BAR + 3), f"TARGET {target.get('ssid', '')[:18]}",
                    font=font(9, bold=True), fill=GREEN)
             tiles(d, self.HANDSHAKE_ACTIONS, self.flow_sel,
-                  start=BAR + 22, size=9)
+                  start=BAR + 22, size=9, icon="wifi", accent=GREEN)
             d.text((6, H - 24), "F/X/Z/C MOVE  OK RUN  ESC BACK",
                    font=font(8), fill=DIM)
             d.text((6, H - 12), self.status[:50], font=font(8), fill=CYAN)
@@ -1063,7 +1060,7 @@ class WifiTools(App):
                 rows(d, [f"{p.name[:24]:24} "
                          f"{'HS' if handshake_seen(Path(str(p.with_suffix('')) + '.log')) else '--'}"
                          for p in self.files], self.target_sel,
-                     end=H - 22, size=8)
+                     end=H - 22, size=8, icon="case", accent=GREEN)
             d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
             return img
         if self.view == "deauth":
@@ -1087,7 +1084,8 @@ class WifiTools(App):
             return img
         items = list(self.ITEMS)
         items[0] = f"ADAPTER {self.iface}"
-        rows(d, items, self.selected, start=BAR + 8, end=H - 28)
+        rows(d, items, self.selected, start=BAR + 8, end=H - 28,
+             icon="wifi", accent=GREEN)
         d.text((6, H - 21), self.status, font=font(8), fill=CYAN)
         d.text((6, H - 11), "OK SELECT/MONITOR  M MONITOR  ESC BACK",
                font=font(8), fill=DIM)
@@ -1510,12 +1508,15 @@ class EthernetTools(App):
     # -- views ------------------------------------------------------------
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
+        visual.frame_accent(d, self.title, AMBER)
         if self.view == "sniff":
             left = max(0, self.SNIFF_SECONDS -
                        int(time.monotonic() - self.started))
             d.text((8, BAR + 16), f"CAPTURE  {left:>3}s",
                    font=font(14, bold=True), fill=GREEN)
             d.text((8, BAR + 40), self.iface, font=font(10), fill=WHITE)
+            visual.meter(d, 8, BAR + 56, W - 16, 5,
+                         left / max(1, self.SNIFF_SECONDS), AMBER)
             d.text((8, H - 13), "tcpdump passive / ESC stops",
                    font=font(8), fill=CYAN)
             return img
@@ -1541,7 +1542,8 @@ class EthernetTools(App):
                 d.text((8, BAR + 18), self.status, font=font(10), fill=WHITE)
             else:
                 rows(d, [f"{h['ip']:16} {h['name'][:12]}" for h in self.hosts],
-                     self.host_sel, end=H - 22, size=8)
+                     self.host_sel, end=H - 22, size=8,
+                     icon="ethernet", accent=AMBER)
             d.text((6, H - 12), self.status, font=font(8), fill=CYAN)
             return img
         if self.view == "files":
@@ -1549,10 +1551,12 @@ class EthernetTools(App):
             if not files:
                 d.text((8, BAR + 18), "no captures yet", font=font(10), fill=WHITE)
             else:
-                rows(d, [p.name[:26] for p in files], 0, end=H - 22, size=8)
+                rows(d, [p.name[:26] for p in files], 0, end=H - 22, size=8,
+                     icon="case", accent=AMBER)
             d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
             return img
-        rows(d, self.ITEMS, self.selected, start=BAR + 8, end=H - 28)
+        rows(d, self.ITEMS, self.selected, start=BAR + 8, end=H - 28,
+             icon="ethernet", accent=AMBER)
         d.text((6, H - 21), self.status, font=font(8), fill=CYAN)
         d.text((6, H - 11), "OK RUN  FX/JK MOVE  ESC BACK",
                font=font(8), fill=DIM)
@@ -1679,6 +1683,7 @@ class BluetoothRecon(App):
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
+        visual.frame_accent(d, self.title, CYAN)
         d.text((6, H - 13), self.status, font=font(8), fill=CYAN)
         if self.detail and self.devices:
             mac, name = self.devices[self.selected]
@@ -1689,7 +1694,8 @@ class BluetoothRecon(App):
             d.text((8, BAR + 20), "scanning / no devices", font=font(10), fill=WHITE)
             return img
         rows(d, [f"{name[:26]:26} {mac}" for name, mac in self.devices],
-             self.selected, end=H - 18, size=8)
+             self.selected, end=H - 18, size=8,
+             icon="bluetooth", accent=CYAN)
         return img
 
     def on_key(self, key):
@@ -1771,7 +1777,9 @@ class IRToolkit(App):
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
-        rows(d, self.ITEMS, self.selected, start=BAR + 10, end=H - 28)
+        visual.frame_accent(d, self.title, RED)
+        rows(d, self.ITEMS, self.selected, start=BAR + 10, end=H - 28,
+             icon="ir", accent=RED)
         d.text((6, H - 22), self.status, font=font(8), fill=CYAN)
         d.text((6, H - 12), f"saved: {len(self.signals)}", font=font(8), fill=DIM)
         return img
@@ -1829,6 +1837,7 @@ class GPIOTools(App):
 
     def draw(self):
         img, d = base_frame(self.title, " ".join(self.TABS))
+        visual.frame_accent(d, self.title, AMBER)
         for i, t in enumerate(self.TABS):
             d.text((6 + i * 58, BAR + 3), t, font=font(8, bold=i == self.tab),
                    fill=GREEN if i == self.tab else DIM)
@@ -1913,13 +1922,16 @@ class FieldUtilities(App):
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
+        visual.frame_accent(d, self.title, PURPLE)
         if self.mode == "menu":
-            rows(d, self.ITEMS, self.selected, start=BAR + 16, end=H - 10)
+            rows(d, self.ITEMS, self.selected, start=BAR + 16, end=H - 10,
+                 icon="field", accent=PURPLE)
         elif self.mode == "network":
             text_block(d, self.network_text()[self.scroll * 60:][:700], 6, BAR + 8, W - 12, size=8, leading=1)
             d.text((6, H - 11), "up/down scroll  esc back", font=font(7), fill=CYAN)
         elif self.mode == "files":
-            rows(d, self.listing(), self.selected, end=H - 10, size=9)
+            rows(d, self.listing(), self.selected, end=H - 10, size=9,
+                 icon="field", accent=PURPLE)
             d.text((6, H - 11), str(self.path)[:44], font=font(7), fill=CYAN)
         elif self.mode == "notes":
             text_block(d, self.buffer[-260:], 6, BAR + 8, W - 12, size=8, leading=1)
@@ -2010,7 +2022,9 @@ class CameraMic(App):
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
-        rows(d, self.ITEMS, self.selected, start=BAR + 10, end=H - 30)
+        visual.frame_accent(d, self.title, WHITE)
+        rows(d, self.ITEMS, self.selected, start=BAR + 10, end=H - 30,
+             icon="media", accent=WHITE)
         d.text((6, H - 22), self.status[:48], font=font(8), fill=CYAN)
         files = sorted(p.name for p in PICS.iterdir())[:2]
         d.text((6, H - 11), "files: " + ", ".join(files)[:44], font=font(7), fill=DIM)

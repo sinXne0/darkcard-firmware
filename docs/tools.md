@@ -27,6 +27,22 @@ available, fonts are cached, and static panel chrome is cached per screen title.
 Tile hints show the letter shortcut (for example `KEY T` for Terminal) as well
 as the number key.
 
+## Visual system
+
+All tools share `tools/darkcard/visual.py`. Screen icons are shipped RGBA PNGs
+in `tools/darkcard/icons/` and are tinted from their alpha masks; launcher tiles
+do not use generated glyphs. Scrollable lists are cards
+with a slim accent rail and a position bar. Two-column flows are icon tiles with
+page dots, and capture/detail screens use small progress meters. Menu titles
+pick an icon and accent color from the section name, so the CASE FILE, SETTINGS,
+RECON and WIRED menus match their dashboard panels.
+
+The framebuffer stays at its native `320,170`. These helpers improve native
+composition and legibility; they do not request a higher LCD resolution. Every
+frame is an ordinary Pillow image passed to `screen.show()`, so the virtual web
+UI renders the same visuals in `/frame.png` as the physical display, while
+virtual sessions stay silent and never touch ALSA.
+
 ## Keyboard / navigation
 
 The full 46-key map follows M5's `tca8418_m5stack` device tree and console
@@ -48,12 +64,13 @@ while Shift, Sym and Fn are active, and briefly echoes the last key.
 In the custom launcher, `F/X/Z/C` are the original Cardputer Zero direction
 keys (`Up/Down/Left/Right`), matching APPLaunch's `fzxc_to_arrow()` convention.
 `J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted tile
-and `Esc` returns to the first tile. The home screen is a three-column grid;
-tiles have direct shortcuts `1`–`9` and `0` for the first ten tiles, plus
+and `Esc` returns to the first tile. The home screen uses four large icon
+panels per page; `Tab`/`PgDn` advance and `PgUp` goes back. Panels and tiles
+have direct shortcuts `1`–`9` and `0` for the first ten tiles, plus
 `W/B/R/O/T/S/A/P/U/G` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store, Apps,
 Payloads, Update and Settings (letters that do not collide with F/X/Z/C).
-The palette is muted charcoal/phosphor with fixed grain and scanlines, so
-screens stay legible while looking like worn field hardware.
+The palette is muted charcoal/phosphor with no grain or scanlines, so the
+native LCD stays sharp while still looking like field hardware.
 
 The TCA8418 driver owns the one-shot, double-tap-lock and hold behaviour for
 Shift/Sym/Fn: it delays the modifier release until the next ordinary key is

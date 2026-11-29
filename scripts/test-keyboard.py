@@ -31,6 +31,7 @@ import payloads  # noqa: E402
 import sound  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
+import visual  # noqa: E402
 import webdevice  # noqa: E402
 from ui import KEY_NAMES, Keyboard, PRIVILEGED, grid_index  # noqa: E402
 
@@ -254,7 +255,7 @@ check("grain renderer removed",
 check("launcher uses clean frames", "grunge" not in launcher_source, True)
 check("terminal uses clean frames", "grunge" not in terminal_source, True)
 check("icon tiles are cached", "_ICON_CACHE" in launcher_source, True)
-from PIL import Image  # noqa: E402 - Pillow is already required by the launcher
+from PIL import Image, ImageDraw  # noqa: E402 - Pillow is required by the launcher
 
 _icon_keys = ("events", "payloads", "recon", "wired",
               "settings", "terminal", "apps", "store")
@@ -270,6 +271,55 @@ def _png_asset(key: str):
 
 check("PNG icons decode at full size", all(
       _png_asset(key) == ("PNG", (128, 128), "RGBA") for key in _icon_keys), True)
+
+# The general UI layer adds original DarkCard icons, scrollable cards and
+# meters. Every icon is a shipped PNG; none is generated at runtime.
+_tool_icons = ("wifi", "bluetooth", "ir", "io", "field", "media",
+               "ethernet", "case")
+check("tool PNG icons shipped", all(
+      (_icon_assets / f"{key}.png").is_file() for key in _tool_icons), True)
+check("tool PNG icons decode", all(
+      _png_asset(key) == ("PNG", (128, 128), "RGBA") for key in _tool_icons),
+      True)
+check("PNG icon becomes mask", (
+      visual.icon_mask("wifi", 14) is not None and
+      visual.icon_mask("wifi", 14).size == (14, 14)), True)
+_probe = Image.new("RGB", (320, 170), (10, 11, 10))
+_probe_draw = ImageDraw.Draw(_probe)
+check("PNG icon draws tinted", visual.draw_icon(
+      _probe_draw, "wifi", 2, 2, 14, launcher.GREEN), True)
+check("missing icon has no mask", visual.icon_mask("not-shipped", 14), None)
+check("missing icon draw fails", visual.draw_icon(
+      _probe_draw, "not-shipped", 2, 2, 8), False)
+_long_items = [f"item {number}" for number in range(30)]
+check("list scroll window", visual.list_rows(
+      _probe_draw, _long_items, 12, icon="wifi"), (2, 11))
+check("grid page dots", visual.grid_cards(
+      _probe_draw, [f"tile {number}" for number in range(11)], 8,
+      icon="ethernet"), (2, 3))
+check("meter paints progress", visual.meter(
+      _probe_draw, 8, 140, 100, 5, 0.5) is None, True)
+
+_apps_source = Path(apps.__file__).read_text()
+check("apps use shared icon rows", "visual.list_rows(" in _apps_source, True)
+check("apps use shared icon tiles", "visual.grid_cards(" in _apps_source, True)
+check("apps draw progress meters", "visual.meter(" in _apps_source, True)
+check("launcher menus use shared frames",
+      "visual.menu_frame(" in launcher_source, True)
+check("case menu uses shipped icon", launcher.menu_theme("CASE FILE"),
+      ("case", launcher.RED))
+check("wired menu is not caught by IR", launcher.menu_theme("WIRED"),
+      ("ethernet", launcher.AMBER))
+_menu_screen = webdevice.WebScreen()
+_menu_ui = launcher.Launcher(screen=_menu_screen, keys=webdevice.WebKeys())
+_case_menu = _menu_ui.draw_menu("CASE FILE", launcher.CASE_ITEMS, 3,
+                                "TEST FOOTER")
+check("menu renders at native size", _case_menu.size, (320, 170))
+_menu_screen.show(_case_menu)
+_menu_png, _menu_seq = _menu_screen.png()
+check("menu frame mirrors to web", (_menu_png[:4], _menu_seq),
+      (b"\x89PNG", 1))
+
 check("launcher loads PNG icon assets", all(text in launcher_source for text in (
       'ICON_DIR = HERE / "icons"', "with Image.open(asset) as source:",
       'cached = source.convert("RGBA").resize((size, size), _RESAMPLE)',

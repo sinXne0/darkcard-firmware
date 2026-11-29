@@ -54,8 +54,10 @@ partitions and asks for typed confirmation. It erases the card.
 - **Settings → RUN SETUP** replays the wizard when you want to change those
   choices. `Esc` at the welcome screen cancels a manual rerun; the home screen
   returns as soon as setup finishes.
-- The home screen is a dark tile-grid dashboard with **Events**, **Payloads**,
+- The home screen is a dark icon dashboard with **Events**, **Payloads**,
   **Recon**, **Wired**, **Settings**, **Terminal**, **Apps** and **Store** panels.
+  Four large panels fit on each page, with shipped PNG icons, accent rails and
+  live summaries.
 - Navigate panels with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
   `OK` opens the focused panel, `Esc` goes back; letter shortcuts still jump
   straight to an app.
@@ -91,6 +93,14 @@ The launcher draws its first frame before any network work: remembered Wi‑Fi
 rejoin and status polling run in a background thread. Framebuffer conversion
 uses NumPy when available, and static menu chrome is cached instead of being
 redrawn every frame.
+
+The visual layer is shared by every screen. Lists are scrollable cards with a
+position rail, grids are icon tiles with page dots, and capture screens show
+progress meters. Tool menus use the same shipped PNG icons and accent colors as
+the dashboard. The screen stays at the panel's native 320x170; "crisper" means
+cleaner native composition, not a higher framebuffer resolution. Frames are
+built as ordinary Pillow images, so the LCD and the browser UI show the same
+layout.
 
 ## Update over the air (OTA)
 

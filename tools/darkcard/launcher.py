@@ -36,6 +36,7 @@ import ota  # noqa: E402
 import payloads  # noqa: E402
 import sound as soundfx  # noqa: E402
 import storeapps  # noqa: E402
+import visual  # noqa: E402
 
 BG = (10, 11, 10)
 PANEL2 = PANEL_HI
@@ -81,6 +82,38 @@ SHORTCUTS = {
 # Prefer the memorable letter shortcut on the tile; number keys still work.
 SHORT_LABELS = {idx: key.upper() for key, idx in SHORTCUTS.items()
                 if key.isalpha()}
+MENU_THEMES = (
+    (("CASE", "SCOPE", "PLAYBOOK"), "case", RED),
+    (("WIFI",), "wifi", GREEN),
+    (("BLUETOOTH",), "bluetooth", CYAN),
+    (("IR",), "ir", RED),
+    (("GPIO", "I/O"), "io", AMBER),
+    (("FIELD",), "field", PURPLE),
+    (("CAM", "MIC", "MEDIA"), "media", WHITE),
+    (("ETHERNET", "WIRED"), "ethernet", AMBER),
+    (("SETTINGS", "SETUP"), "settings", SOFT),
+    (("OTA", "UPDATE"), "settings", CYAN),
+    (("TERMINAL",), "terminal", GREEN),
+    (("APPS",), "apps", AMBER),
+    (("PAYLOAD",), "payloads", PURPLE),
+    (("STORE",), "store", GREEN),
+    (("RECON",), "recon", GREEN),
+    (("EVENTS",), "events", RED),
+)
+
+
+def menu_theme(title: str) -> tuple[str, tuple[int, int, int]]:
+    """Pick a shipped PNG icon and accent for a launcher menu."""
+    upper = str(title).upper()
+    for needles, icon, color in MENU_THEMES:
+        for needle in needles:
+            # Word boundaries stop "IR" from stealing the WIRED menu.
+            pattern = rf"(?<![A-Z]){re.escape(needle)}(?![A-Z])"
+            if re.search(pattern, upper):
+                return icon, color
+    return "apps", SOFT
+
+
 # Phone-style icon pages: four large tiles per page, paged with Tab/PgUp/PgDn.
 # F/X move rows and Z/C move columns inside a page; OK opens the focused tile
 # and Esc backs out. Every tile points at the original DarkCard apps.
@@ -821,14 +854,12 @@ class Launcher:
 
     def draw_menu(self, title: str, items: list[str], selected: int,
                   footer: str, visible: int = 7) -> Image.Image:
-        """Scrolling one-column menu for the larger tool sections."""
-        visible = max(1, min(visible, len(items) or 1))
-        start = max(0, min(selected - visible + 1,
-                           max(0, len(items) - visible)))
-        lines = [f"{title} // {len(items)}"]
-        for i, item in enumerate(items[start:start + visible], start=start):
-            lines.append(("> " if i == selected else "  ") + item[:36])
-        return self.draw_lines(title, lines[:8], footer)
+        """Scrolling icon menu for the larger tool sections."""
+        icon, accent = menu_theme(title)
+        img, d = visual.menu_frame(title, items, selected,
+                                   visible=visible, icon=icon, accent=accent)
+        self.footer(d, footer)
+        return img
 
     def message(self, lines: list[str], seconds: float = 3.0) -> None:
         until = time.monotonic() + seconds
