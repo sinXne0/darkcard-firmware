@@ -212,6 +212,26 @@
           "sha256": "200195744363a00bc2c303842fba790fc5325bc0f925da9e5d0af5b05d36e7e4"
         }
       }
+    },
+    {
+      "id": "wifite2",
+      "name": "Wifite2",
+      "version": "1.0.0",
+      "author": "DarkCard Project",
+      "description": "Kali's packaged wifite2 wireless auditor with aircrack-ng, reaver, tshark and every attack helper it invokes preinstalled; opens a ready-to-run sudo wifite shell on the LCD.",
+      "category": "wireless",
+      "path": "wireless/wifite2",
+      "entry": "main.py",
+      "files": {
+        "main.py": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wifite2/main.py",
+          "sha256": "ab8721fef17da28bc565f935d8bcc164d202342449e59eab2b6d5dd023a751a2"
+        },
+        "payload.json": {
+          "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wifite2/payload.json",
+          "sha256": "602fa9cf648725af3b86acb8dd5b3252dd6fd503d0dbf3236c0e63378c47c382"
+        }
+      }
     }
   ]
 }
