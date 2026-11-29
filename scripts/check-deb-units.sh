@@ -35,5 +35,7 @@ done
 control=$(dpkg-deb -I "$DEB" postinst) || fail "cannot read postinst"
 printf '%s\n' "$control" | grep -q 'chown -h kali:kali' || \
     fail "postinst does not fix enable symlink ownership"
+printf '%s\n' "$control" | grep -q 'darkcard-services-restart' || \
+    fail "postinst does not restart DarkCard user services after OTA"
 
-echo "ok  deb enables and cleans up darkcard user units"
+echo "ok  deb enables, cleans up and restarts darkcard user units"

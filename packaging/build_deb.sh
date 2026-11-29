@@ -261,6 +261,18 @@ if [ "$1" = "configure" ]; then
         chown kali:kali /home/kali/.Xauthority || true
         chmod 600 /home/kali/.Xauthority || true
     fi
+    # A signed OTA replaces the Python UI while the old launcher processes are
+    # still running. Restart them shortly after configure so the new UI appears
+    # without a reboot, but after the in-flight install call has returned. In
+    # offline rootfs builds there is no user manager, so this is best-effort.
+    if [ -d /run/user/1000 ] && id kali >/dev/null 2>&1; then
+        runuser -u kali -- env XDG_RUNTIME_DIR=/run/user/1000 \
+            systemd-run --user --on-active=3s \
+            --unit=darkcard-services-restart --collect \
+            /bin/sh -c \
+            'systemctl --user daemon-reload; systemctl --user restart darkcard-ui.service darkcard-web.service' \
+            >/dev/null 2>&1 || true
+    fi
     # Ship the enable symlink for offline rootfs builds; heal live installs too.
     systemctl enable ssh.service >/dev/null 2>&1 || true
     systemctl start ssh.service >/dev/null 2>&1 || true
