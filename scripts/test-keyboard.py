@@ -158,27 +158,33 @@ check("F wraps rows on page", ui.navigate("f"), 0)
 check("X wraps rows on page", ui.navigate("x"), 0)
 
 # Tab/PgDn jump one ten-app page forward; PgUp jumps one page back. Page keys
-# stop at the ends instead of wrapping from the last page to the first.
+# cycle: the last page returns to page 1 and page 1 returns to the last page.
 ui = make_launcher([])
 check("carousel page size", launcher.CAROUSEL_PAGE_SIZE, 10)
 check("tab jumps a page", ui.navigate("tab"), 10)
+ui.selected = 0
 check("pgdn jumps a page", ui.navigate("pgdn"), 10)
-check("pgup stops on first page", ui.navigate("pgup"), 0)
 ui.selected = 10
-check("tab stops on last built-in page", ui.navigate("tab"), 10)
-check("pgdn stops on last built-in page", ui.navigate("pgdn"), 10)
 check("pgup returns a page", ui.navigate("pgup"), 0)
+ui.selected = 0
+check("pgup cycles to last page", ui.navigate("pgup"), 10)
+ui.selected = 10
+check("tab cycles to first page", ui.navigate("tab"), 0)
+ui.selected = 10
+check("pgdn cycles to first page", ui.navigate("pgdn"), 0)
 ui.selected = 6
 check("carousel keeps selection on page", ui.selected // 10, 0)
 
-# Three real pages (13 built-ins plus ten Store apps) must stay reachable.
+# Three real pages (13 built-ins plus ten Store apps) must all stay reachable.
 _saved_apps = launcher.APPS
 try:
     launcher.APPS = _saved_apps + [None] * 10
     check("carousel counts three pages", launcher.carousel_page_count(), 3)
     ui.selected = 20
-    check("tab stops on third page", ui.navigate("tab"), 20)
-    check("pgdn stops on third page", ui.navigate("pgdn"), 20)
+    check("tab cycles from third page", ui.navigate("tab"), 0)
+    ui.selected = 20
+    check("pgdn cycles from third page", ui.navigate("pgdn"), 0)
+    ui.selected = 20
     check("pgup leaves third page", ui.navigate("pgup"), 10)
 finally:
     launcher.APPS = _saved_apps
@@ -191,11 +197,11 @@ check("grid Z moves left", grid_index("z", 8, 0), 1)
 check("grid C moves right", grid_index("c", 8, 0), 1)
 check("grid C never activates", grid_index("c", 4, 1), 0)
 check("grid Tab next page", grid_index("tab", 8, 0), 4)
-check("grid Tab stops at last page", grid_index("tab", 8, 4), 4)
+check("grid Tab cycles to first page", grid_index("tab", 8, 4), 0)
 check("grid PgUp previous page", grid_index("pgup", 8, 4), 0)
-check("grid PgUp stops at first page", grid_index("pgup", 8, 0), 0)
-check("menu PgDn stops at end", menu_index("pgdn", 3, 2), 2)
-check("menu PgUp stops at start", menu_index("pgup", 3, 0), 0)
+check("grid PgUp cycles to last page", grid_index("pgup", 8, 0), 4)
+check("menu PgDn cycles to start", menu_index("pgdn", 3, 2), 0)
+check("menu PgUp cycles to end", menu_index("pgup", 3, 0), 2)
 check("menu F still wraps", menu_index("f", 3, 0), 2)
 
 # OK launches the focused app directly; no drill-down panel mode exists.

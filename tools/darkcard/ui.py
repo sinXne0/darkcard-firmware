@@ -410,9 +410,9 @@ def menu_index(key: str, count: int, current: int) -> int | None:
     if key in ("down", "j", "m", "x"):
         return (current + 1) % count
     if key == "pgup":
-        return max(0, current - 1)
+        return (current - 1) % count
     if key == "pgdn":
-        return min(count - 1, current + 1)
+        return (current + 1) % count
     return None
 
 
@@ -427,11 +427,9 @@ def grid_index(key: str, count: int, current: int,
     row = (current % page_size) // cols
     col = current % cols
     if key in ("tab", "pgdn"):
-        # Page keys stop at the last/first page instead of wrapping around;
-        # otherwise users cannot tell they have reached the end of a list.
-        page = min(page + 1, pages - 1)
+        page = (page + 1) % pages
     elif key == "pgup":
-        page = max(page - 1, 0)
+        page = (page - 1) % pages
     elif key in ("up", "k", "i", "f"):
         row = (row - 1) % rows
     elif key in ("down", "j", "m", "x"):

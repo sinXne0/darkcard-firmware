@@ -1837,15 +1837,15 @@ class Launcher:
         row, col = divmod(local, CAROUSEL_COLS)
         last_start = (carousel_page_count(count) - 1) * CAROUSEL_PAGE_SIZE
 
-        # Page keys stop at the ends. Wrapping from the last page to the first
-        # made it look as though later pages did not exist.
+        # Page keys cycle: PgDn/Tab from the last page returns to page 1 and
+        # PgUp from page 1 returns to the last page.
         if key in ("tab", "pgdn"):
             if page_start >= last_start:
-                return self.selected
+                return 0
             return min(page_start + CAROUSEL_PAGE_SIZE, last_start)
         if key == "pgup":
             if page_start == 0:
-                return self.selected
+                return last_start
             return max(page_start - CAROUSEL_PAGE_SIZE, 0)
         if key in ("up", "k", "i", "f"):
             if page_count > CAROUSEL_COLS:
