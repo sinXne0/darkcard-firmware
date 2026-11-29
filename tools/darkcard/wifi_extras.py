@@ -181,6 +181,8 @@ def handshake_quality(log_path: Path) -> dict:
         "bssid": "",
         "path": str(log_path),
         "present": False,
+        "half": False,
+        "complete": False,
     }
     try:
         if not log_path.exists():
@@ -195,9 +197,15 @@ def handshake_quality(log_path: Path) -> dict:
     bssid = ""
     snr: int | None = None
 
-    # Log-style detection
+    # Log-style detection. A half handshake is evidence of EAPOL traffic, but
+    # it must never be labelled as a completed handshake.
     for line in lines:
         low = line.lower()
+        if "wpa half" in low:
+            result["half"] = True
+            continue
+        if "wpa handshake" in low:
+            result["complete"] = True
         if "eapol" in low or "wpa handshake" in low or "handshake" in low:
             # Count explicit mentions; avoid double-counting same line badly
             eapol += max(1, low.count("eapol")) if "eapol" in low else 1
@@ -253,6 +261,8 @@ def handshake_quality(log_path: Path) -> dict:
         eapol = len(re.findall(r"\bEAPOL\b", text, flags=re.IGNORECASE))
 
     result["eapol_count"] = int(eapol)
+    # Only an explicit airodump "WPA handshake" line proves completion here;
+    # a raw EAPOL counter can be a partial exchange or a log annotation.
     result["snr"] = snr
     result["bssid"] = bssid
     return result

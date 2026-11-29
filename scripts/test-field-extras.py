@@ -203,6 +203,18 @@ def main() -> int:
         missing_hq = wifi_extras.handshake_quality(Path(td) / "missing.csv")
         check("handshake_quality missing tolerant", missing_hq.get("present"), False)
 
+        half_path = Path(td) / "half.log"
+        half_path.write_text("20:00:00  WPA HALF: AA:BB:CC:DD:EE:FF\n",
+                             encoding="utf-8")
+        half_hq = wifi_extras.handshake_quality(half_path)
+        check("half handshake flagged", half_hq.get("half"), True)
+        check("half handshake not complete", half_hq.get("complete"), False)
+        full_path = Path(td) / "full.log"
+        full_path.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n",
+                             encoding="utf-8")
+        full_hq = wifi_extras.handshake_quality(full_path)
+        check("completed handshake flagged", full_hq.get("complete"), True)
+
         # eth_extras parsers via monkeypatched shell
         lldp_sample = """
 LLDP, length 120

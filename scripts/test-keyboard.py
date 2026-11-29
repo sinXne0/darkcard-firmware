@@ -918,10 +918,46 @@ with tempfile.TemporaryDirectory() as td:
     check("handshake missing", apps.handshake_seen(log), False)
     log.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n")
     check("handshake found", apps.handshake_seen(log), True)
+    check("wrong bssid does not match log",
+          apps.handshake_seen(log, "11:22:33:44:55:66"), False)
+
+    def write_eapol_pcap(path: Path, frames: int = 4,
+                         bssid: str = "AA:BB:CC:DD:EE:FF") -> None:
+        # Radiotap + 802.11 data frame + LLC/SNAP EAPOL-Key frames, in the
+        # format airodump-ng writes for WPA captures.
+        import struct as _struct
+        address = bytes.fromhex(bssid.replace(":", ""))
+        radiotap = _struct.pack("<BBHI", 0, 0, 8, 0)
+        header = (_struct.pack("<H", 0x0208) + b"\x00\x00" +
+                  b"\x00" * 6 + address + b"\x00" * 6 + b"\x00\x00")
+        eapol = (b"\xaa\xaa\x03\x00\x00\x00\x88\x8e" +
+                 b"\x02\x03\x00\x5f\x00")
+        packet = radiotap + header + eapol
+        blob = _struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+        for _ in range(frames):
+            blob += _struct.pack("<IIII", 0, 0, len(packet), len(packet))
+            blob += packet
+        path.write_bytes(blob)
+
     pcap = Path(td) / "hs_pcap.cap"
-    pcap.write_bytes(b"\x00" * 8 + b"\x88\x8e" + b"\x00" * 8 + b"\x88\x8e")
+    write_eapol_pcap(pcap)
     check("handshake found in pcap",
           apps.handshake_seen(Path(td) / "hs_pcap.log"), True)
+    check("handshake pcap matches target",
+          apps.handshake_seen(Path(td) / "hs_pcap.log",
+                              "AA:BB:CC:DD:EE:FF"), True)
+    check("handshake pcap rejects other target",
+          apps.handshake_seen(Path(td) / "hs_pcap.log",
+                              "11:22:33:44:55:66"), False)
+    half = Path(td) / "hs_half.log"
+    half.write_text("20:00:00  WPA HALF: AA:BB:CC:DD:EE:FF\n")
+    check("half handshake is not complete", apps.handshake_seen(half), False)
+    write_eapol_pcap(Path(td) / "hs_partial.cap", frames=2)
+    check("partial pcap is not complete",
+          apps.handshake_seen(Path(td) / "hs_partial.log"), False)
+    check("partial EAPOL is counted, not hidden",
+          apps.handshake_eapol_count(Path(td) / "hs_partial.log",
+                                     "AA:BB:CC:DD:EE:FF"), 2)
 check("deauth command shape",
       apps.deauth_command("AA:BB:CC:DD:EE:FF", "wlan1"),
       ["aireplay-ng", "--deauth", "5", "-a", "AA:BB:CC:DD:EE:FF", "wlan1"])
@@ -981,6 +1017,8 @@ def fake_tools_run(command, timeout=15):
     if command == ["iw", "dev", apps.MONITOR_IFACE, "set", "channel", "6"]:
         monitor_vif["tuned"] += 1
         return ""
+    if "aireplay-ng" in command:
+        return "Sending 5 deauthentication packets to the AP"
     if command[:1] == ["nmcli"]:
         return NMCLI_SCAN_OUTPUT
     if command[:3] == ["ip", "-br", "link"]:
@@ -1444,7 +1482,8 @@ with tempfile.TemporaryDirectory() as td:
                       ("aireplay-ng", "--deauth", "--inject")), True)
         eth.on_key("esc")
         check("ethernet sniff stopped",
-              eth.proc is None and eth.status == "SNIFF STOPPED", True)
+              eth.proc is None and
+              eth.status == "SNIFF STOPPED / NO DATA", True)
 
         eth.on_key("ok")
         eth.proc.result = 0
@@ -2473,5 +2512,215 @@ with tempfile.TemporaryDirectory() as td:
 os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
 onboarding._data()
 sound._data()
+
+# Honest status: failed commands and missing evidence must change what the
+# operator sees. Plain-string monkeypatches keep working via getattr().
+status_run = apps.run
+status_wifi_dir = apps.WIFI_DIR
+status_pics = apps.PICS
+status_eth_dir = apps.ETH_DIR
+status_install = payloads.install
+status_needs_update = payloads.needs_update
+try:
+    import case as dc_case
+    import jobs as dc_jobs
+    status_case_active = dc_case.active
+    status_case_in_scope = dc_case.in_scope
+    status_jobs_get = dc_jobs.get
+except ImportError:  # pragma: no cover - modules ship with the package
+    dc_case = dc_jobs = None
+try:
+    denied = ui.CommandResult("permission denied", 1)
+    check("nonzero exit detected", apps.command_error(denied), True)
+    check("string marker still detected", apps.command_error("sudo: no tty"), True)
+    check("successful output accepted",
+          apps.command_error(ui.CommandResult("ok", 0)), False)
+
+    apps.run = lambda command, timeout=15: denied
+    check("mode failure reported",
+          apps.set_wifi_mode("wlan1", True).startswith("MODE FAIL"), True)
+    check("channel failure reported",
+          apps.tune_monitor_channel("wlan1", "6").startswith("CHANNEL FAIL"),
+          True)
+
+    def failed_phy_run(command, timeout=15):
+        if command[:4] == ["iw", "dev", "wlan1", "info"]:
+            return ui.CommandResult("type managed\nwiphy 0\n", 0)
+        return ui.CommandResult("operation not permitted", 1)
+
+    apps.run = failed_phy_run
+    check("monitor fallback failure reported",
+          apps.ensure_monitor("wlan1", "6")[3].startswith("MODE FAIL"), True)
+
+    def failed_scan_run(command, timeout=15):
+        if command[:4] == ["iw", "dev", "wlan1", "info"]:
+            return ui.CommandResult("type monitor\n", 0)
+        if "airodump-ng" in command:
+            return ui.CommandResult("airodump-ng: command not found", 127)
+        return ui.CommandResult("", 0)
+
+    apps.run = failed_scan_run
+    with tempfile.TemporaryDirectory() as td:
+        apps.WIFI_DIR = Path(td) / "wifi"
+        check("scan failure reported",
+              apps.scan_alfa_monitor("wlan1", 1)[1].startswith("SCAN FAIL"),
+              True)
+
+    check("failed burst not claimed",
+          apps.deauth_sent(ui.CommandResult(
+              "Sending 5 deauthentication packets", 1)), False)
+    check("silent burst not claimed",
+          apps.deauth_sent(ui.CommandResult("", 0)), False)
+    check("positive burst accepted",
+          apps.deauth_sent(ui.CommandResult(
+              "Sending 5 deauthentication packets to the AP", 0)), True)
+    check("timeout with proof accepted",
+          apps.deauth_sent(ui.CommandResult(
+              "Sending 5 deauthentication packets to the AP", 124)), True)
+
+    if dc_case is not None:
+        def forbidden_run(command, timeout=15):
+            raise AssertionError("deauth must stop before command execution")
+
+        apps.run = forbidden_run
+        dc_case.active = lambda: True
+        dc_case.in_scope = lambda *args: (_ for _ in ()).throw(
+            RuntimeError("scope backend down"))
+        scope_tool = object.__new__(apps.WifiTools)
+        scope_tool.proc = None
+        scope_tool.scan_thread = None
+        scope_tool.pmkid_job = ""
+        scope_tool.target = {"bssid": "AA:BB:CC:DD:EE:FF", "ssid": "Lab",
+                             "sec": "WPA2"}
+        scope_tool.sound = _NullSound()
+        scope_tool.status = ""
+        scope_tool.send_deauth()
+        check("scope failure blocks injection",
+              scope_tool.status.startswith("SCOPE CHECK FAIL"), True)
+
+    if dc_jobs is not None:
+        dc_jobs.get = lambda job_id: {
+            "status": "failed", "error": "hcxpcapngtool missing",
+            "returncode": 2,
+        }
+        pmkid_tool = object.__new__(apps.WifiTools)
+        pmkid_tool.pmkid_job = "job-1"
+        pmkid_tool.capture_iface = ""
+        pmkid_tool.capture_created = False
+        pmkid_tool.capture_mode_changed = False
+        pmkid_tool.scan_thread = None
+        pmkid_tool.proc = None
+        pmkid_tool.target = None
+        pmkid_tool.sound = _NullSound()
+        pmkid_tool.status = ""
+        pmkid_tool.tick()
+        check("pmkid failure surfaced",
+              pmkid_tool.status.startswith("PMKID FAIL hcxpcapngtool"), True)
+        check("pmkid job cleared", pmkid_tool.pmkid_job, "")
+
+    apps.run = lambda command, timeout=15: ui.CommandResult(
+        "No default controller available", 1)
+    bt_keys = webdevice.WebKeys()
+    bt = apps.BluetoothRecon(screen=ScreenSpy(), keys=bt_keys,
+                             sound=_NullSound())
+    bt.rescan()
+    check("bluetooth power failure", bt.status.startswith("BT POWER FAIL"), True)
+    bt_keys.close()
+
+    with tempfile.TemporaryDirectory() as td:
+        apps.PICS = Path(td)
+
+        def media_run(command, timeout=15):
+            target = None
+            if "-o" in command:
+                target = Path(command[command.index("-o") + 1])
+            elif "arecord" in command:
+                target = Path(command[-1])
+            if target is not None:
+                target.write_bytes(b"x" * 10)
+                return ui.CommandResult("command not found", 127)
+            return ui.CommandResult("", 0)
+
+        apps.run = media_run
+        media_keys = webdevice.WebKeys()
+        media = apps.CameraMic(screen=ScreenSpy(), keys=media_keys,
+                               sound=_NullSound())
+        media.photo()
+        check("partial photo not saved",
+              media.status.startswith("no camera image"), True)
+        media.audio()
+        check("partial audio not saved", media.status.startswith("audio FAIL"),
+              True)
+        media_keys.close()
+
+    apps.run = lambda command, timeout=15: ui.CommandResult(
+        "permission denied", 1)
+    field_keys = webdevice.WebKeys()
+    field = apps.FieldUtilities(screen=ScreenSpy(), keys=field_keys,
+                                sound=_NullSound())
+    field.path = Path(tempfile.mkdtemp(prefix="dc-field-missing-")) / "gone"
+    check("field list failure visible", field.listing(), [])
+    check("field status note", field.status_note.startswith("LIST FAIL"), True)
+    check("field network failure visible",
+          "ip FAIL" in field.network_text(), True)
+    field_keys.close()
+
+    def eth_fail_run(command, timeout=15):
+        if command[:3] == ["ip", "-br", "link"]:
+            return ui.CommandResult("eth0 UP mode DEFAULT\n", 0)
+        if command[:4] == ["ip", "-4", "route", "show", "dev"]:
+            return ui.CommandResult(
+                "10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.42\n",
+                0)
+        if command[:4] == ["ip", "-br", "addr", "show", "dev"]:
+            return ui.CommandResult("eth0 UP 10.0.0.42/24", 0)
+        if command[:1] == ["nmap"]:
+            return ui.CommandResult("nmap: command not found", 127)
+        return ui.CommandResult("", 0)
+
+    apps.run = eth_fail_run
+    with tempfile.TemporaryDirectory() as td:
+        apps.ETH_DIR = Path(td)
+        eth_keys = webdevice.WebKeys()
+        eth_fail = apps.EthernetTools(screen=ScreenSpy(), keys=eth_keys,
+                                      sound=_NullSound())
+        eth_fail.discover_hosts()
+        check("ethernet discovery failure",
+              eth_fail.status.startswith("DISCOVER FAIL"), True)
+        eth_fail.target = {"ip": "10.0.0.1"}
+        eth_fail.port_scan()
+        check("ethernet port scan failure",
+              eth_fail.status.startswith("SCAN FAIL"), True)
+        eth_keys.close()
+
+    payloads.needs_update = lambda entry: True
+
+    def fail_one_install(entry):
+        if entry["id"] == "broken":
+            raise RuntimeError("bad checksum")
+
+    payloads.install = fail_one_install
+    changed, failed = payloads.sync({"payloads": [
+        {"id": "good"}, {"id": "broken"}]})
+    check("payload sync changed", changed, ["good"])
+    check("payload sync failed", failed, ["broken"])
+
+    check("ota payload check failure shown",
+          'index, payload_updates, payload_status = None, [], "?"'
+          in launcher_source, True)
+    check("ota payload failure shown",
+          "FW OK / PAYLOAD FAIL" in launcher_source, True)
+finally:
+    apps.run = status_run
+    apps.WIFI_DIR = status_wifi_dir
+    apps.PICS = status_pics
+    apps.ETH_DIR = status_eth_dir
+    payloads.install = status_install
+    payloads.needs_update = status_needs_update
+    if dc_case is not None:
+        dc_case.active = status_case_active
+        dc_case.in_scope = status_case_in_scope
+    if dc_jobs is not None:
+        dc_jobs.get = status_jobs_get
 
 print("all keyboard checks passed")

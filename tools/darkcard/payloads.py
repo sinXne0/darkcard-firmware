@@ -181,18 +181,20 @@ def install(entry: dict) -> None:
             shutil.rmtree(previous, ignore_errors=True)
 
 
-def sync(index: dict | None = None) -> list[str]:
-    """Install every missing/outdated payload. Returns the IDs that changed."""
+def sync(index: dict | None = None) -> tuple[list[str], list[str]]:
+    """Install missing/outdated payloads; report changed and failed IDs."""
     index = index or fetch_index()
     changed: list[str] = []
+    failed: list[str] = []
     for entry in index.get("payloads", []):
         if needs_update(entry):
             try:
                 install(entry)
                 changed.append(entry["id"])
             except Exception as exc:
+                failed.append(entry["id"])
                 debug(f"payload update failed {entry.get('id')}: {exc}")
-    return changed
+    return changed, failed
 
 
 def discover() -> list[dict]:

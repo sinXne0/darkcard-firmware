@@ -326,4 +326,9 @@ def update(manifest: dict, prepare: bool = True) -> str:
             VERSION_FILE.write_text(manifest["version"] + "\n")
         except OSError:
             pass
-    return current_version()
+    installed = current_version()
+    expected = str(manifest.get("version", ""))
+    if expected and installed != expected:
+        raise RuntimeError(
+            f"version mismatch: installed {installed}, expected {expected}")
+    return installed

@@ -26,6 +26,13 @@ HOME = Path(os.environ.get("HOME", "/home/kali"))
 BSSID_RE = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 
 
+def _path_size(path: Path | None) -> int:
+    try:
+        return path.stat().st_size if path is not None and path.is_file() else 0
+    except OSError:
+        return 0
+
+
 def _ensure_dir(path: Path, fallback: Path) -> Path:
     """Use a temp fallback if the user's home is not writable.
 
@@ -388,19 +395,30 @@ def wifi_info(iface: str) -> dict[str, str]:
     }
 
 
-def command_error(result: str) -> bool:
-    """Recognise command failures even when stderr has no ``error:`` prefix."""
-    text = result.strip()
+_FAILURE_MARKERS = (
+    "command failed", "does not exist", "no such device", "not found",
+    "permission denied", "operation not permitted", "not supported",
+    "invalid argument", "device or resource busy", "is busy",
+    "sudo:", "cannot find device", "unknown command", "wpa_supplicant",
+)
+
+
+def command_error(result: str, rc: int | None = None) -> bool:
+    """Recognise command failures from either output or exit status.
+
+    ``run()`` returns a ``CommandResult`` carrying the real return code, but a
+    lot of host tests (and older callers) pass plain strings. Reading the code
+    with ``getattr`` keeps both forms working.
+    """
+    text = str(result).strip()
+    if rc is None:
+        rc = getattr(result, "returncode", None)
+    if rc is not None and rc != 0:
+        return True
     if not text:
         return False
     low = text.lower()
-    if text.startswith("error:"):
-        return True
-    return any(marker in low for marker in (
-        "command failed", "does not exist", "no such device", "not found",
-        "permission denied", "operation not permitted", "not supported",
-        "invalid argument", "device or resource busy", "is busy",
-    ))
+    return "error:" in low or any(marker in low for marker in _FAILURE_MARKERS)
 
 
 def set_wifi_mode(iface: str, monitor: bool) -> str:
@@ -419,7 +437,7 @@ def set_wifi_mode(iface: str, monitor: bool) -> str:
     for command in commands:
         result = run(command, timeout=8)
         if command_error(result):
-            return f"MODE FAIL {result[:24]}"
+            return f"MODE FAIL {str(result)[:24]}"
     return "MONITOR ON" if monitor else "MANAGED ON"
 
 
@@ -443,7 +461,7 @@ def tune_monitor_channel(iface: str, channel: str) -> str:
     if not str(channel).isdigit() or not iface:
         return ""
     result = run(["iw", "dev", iface, "set", "channel", str(channel)], timeout=5)
-    return result if command_error(result) else ""
+    return f"CHANNEL FAIL {str(result)[:20]}" if command_error(result) else ""
 
 
 def ensure_monitor(iface: str, channel: str = "") -> tuple[str, bool, bool, str]:
@@ -460,13 +478,14 @@ def ensure_monitor(iface: str, channel: str = "") -> tuple[str, bool, bool, str]
     if not phy:
         return "", False, False, "NO WI-FI PHY"
     run(["iw", "dev", MONITOR_IFACE, "del"], timeout=5)
+    error = ""
     result = run(["iw", "phy", phy, "interface", "add", MONITOR_IFACE,
                   "type", "monitor"], timeout=8)
     if not command_error(result):
         result = run(["ip", "link", "set", MONITOR_IFACE, "up"], timeout=5)
         if not command_error(result):
-            result = tune_monitor_channel(MONITOR_IFACE, channel)
-        if not command_error(result):
+            error = tune_monitor_channel(MONITOR_IFACE, channel)
+        if not error:
             return MONITOR_IFACE, True, False, ""
         run(["iw", "dev", MONITOR_IFACE, "del"], timeout=5)
     state = set_wifi_mode(iface, True)
@@ -509,9 +528,15 @@ def scan_alfa_monitor(iface: str, seconds: int = 12
     try:
         WIFI_DIR.mkdir(parents=True, exist_ok=True)
         prefix = WIFI_DIR / f"scan_{time.strftime('%Y%m%dT%H%M%S')}_{os.getpid()}"
-        run(["timeout", str(seconds), "airodump-ng", "--write", str(prefix),
-             "--output-format", "csv", iface], timeout=seconds + 8)
+        scan_result = run(["timeout", str(seconds), "airodump-ng",
+                           "--write", str(prefix), "--output-format", "csv",
+                           iface], timeout=seconds + 8)
         rows = parse_scan_csv(Path(str(prefix) + "-01.csv"))
+        # ``timeout`` returns 124 by design after the bounded scan, so only a
+        # real command failure with no parsed rows is reported as an error.
+        if not rows and command_error(scan_result) and \
+                getattr(scan_result, "returncode", None) != 124:
+            error = f"SCAN FAIL {str(scan_result)[:24]}"
     except OSError as exc:
         error = f"SCAN FAIL {str(exc)[:24]}"
     finally:
@@ -609,42 +634,168 @@ def parse_scan_csv(path: Path) -> list[dict[str, str]]:
     return found[:8]
 
 
-def _eapol_markers(path: Path, limit: int = 2) -> int:
-    """Count EAPOL ethertype markers in a capture without loading it all.
-
-    airodump-ng does not always write a readable ``WPA handshake`` line to its
-    log. The pcap still contains the EAPOL frames, so use them as evidence too.
-    """
-    marker = b"\x88\x8e"
-    count = 0
-    tail = b""
+def _pcap_packets(path: Path):
+    """Stream packet bytes from classic pcap or pcapng capture files."""
     try:
         with path.open("rb") as fh:
-            while count < limit:
-                chunk = fh.read(1 << 20)
-                if not chunk:
+            header = fh.read(24)
+            if len(header) < 24:
+                return
+            if header[4:8] == b"\x0a\x0d\x0d\x0a":
+                # pcapng section header: byte-order magic lives in its body.
+                block_head = header[:8]
+                endian = (">" if block_head[:4] == b"\x1a\x2b\x3c\x4d"
+                          else "<")
+                fh.seek(0)
+                while True:
+                    block_head = fh.read(8)
+                    if len(block_head) < 8:
+                        break
+                    block_type = struct.unpack(endian + "I", block_head[4:8])[0]
+                    block_len = struct.unpack(endian + "I", block_head[:4])[0]
+                    if block_len < 12 or block_len > (1 << 26):
+                        break
+                    body = fh.read(block_len - 8)
+                    if len(body) < block_len - 8:
+                        break
+                    if block_type == 0x0A0D0D0A:
+                        endian = (">" if body[:4] == b"\x1a\x2b\x3c\x4d"
+                                  else "<")
+                    elif block_type == 6 and len(body) >= 20:  # enhanced packet
+                        caplen = struct.unpack_from(endian + "I", body, 8)[0]
+                        if 0 < caplen <= len(body) - 20:
+                            yield body[20:20 + caplen]
+                    elif block_type == 3 and len(body) >= 4:  # simple packet
+                        caplen = struct.unpack_from(endian + "I", body, 0)[0]
+                        if 0 < caplen <= len(body) - 4:
+                            yield body[4:4 + caplen]
+                return
+            magic = header[:4]
+            if magic in (b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d"):
+                endian = ">"
+            elif magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1"):
+                endian = "<"
+            else:
+                return
+            while True:
+                record = fh.read(16)
+                if len(record) < 16:
                     break
-                data = tail + chunk
-                count += data.count(marker)
-                tail = data[-1:]
+                caplen = struct.unpack_from(endian + "I", record, 8)[0]
+                if caplen > (1 << 26):
+                    break
+                data = fh.read(caplen)
+                if len(data) < caplen:
+                    break
+                yield data
     except OSError:
-        pass
-    return count
+        return
 
 
-def handshake_seen(log: Path) -> bool:
+def _strip_radiotap(packet: bytes) -> bytes:
+    if len(packet) >= 8 and packet[0] == 0 and packet[1] == 0:
+        length = struct.unpack_from("<H", packet, 2)[0]
+        if 8 <= length < len(packet):
+            return packet[length:]
+    return packet
+
+
+def _frame_bssid(frame: bytes) -> str:
+    """Return the BSSID from an 802.11 data frame, or an empty string."""
+    if len(frame) < 24 or ((frame[0] >> 2) & 3) != 2:
+        return ""
+    flags = struct.unpack_from("<H", frame, 0)[0]
+    to_ds, from_ds = bool(flags & 0x0100), bool(flags & 0x0200)
+    if to_ds and not from_ds:
+        address = frame[4:10]   # ADDR1 is the BSSID
+    elif from_ds and not to_ds:
+        address = frame[10:16]  # ADDR2 is the BSSID
+    elif not to_ds and not from_ds:
+        address = frame[16:22]  # ADDR3 is the BSSID
+    else:
+        return ""  # WDS frames carry no BSSID in the header.
+    return ":".join(f"{byte:02X}" for byte in address)
+
+
+def _packet_eapol_bssid(packet: bytes, expected: str = "") -> str | None:
+    """Return a frame's BSSID when it really carries an EAPOL-Key frame."""
+    frame = _strip_radiotap(packet)
+    bssid = _frame_bssid(frame)
+    # When the UI already selected a target, a frame without a readable BSSID
+    # cannot be attributed to that target. Never borrow evidence from another
+    # AP just because the file name looked related.
+    if expected and bssid.lower() != expected.lower():
+        return None
+    # 802.11 data frames use a LLC/SNAP header before the EAPOL ethertype;
+    # Ethernet captures carry the ethertype at the usual offset instead.
+    if b"\xaa\xaa\x03\x00\x00\x00\x88\x8e" in frame:
+        return bssid
+    if frame[12:14] == b"\x88\x8e":
+        return bssid
+    return None
+
+
+def _eapol_counts(path: Path, expected: str = "") -> tuple[int, set[str]]:
+    count = 0
+    found: set[str] = set()
+    if not path.is_file():
+        return count, found
+    for packet in _pcap_packets(path):
+        bssid = _packet_eapol_bssid(packet, expected)
+        if bssid is not None:
+            count += 1
+            if bssid:
+                found.add(bssid.lower())
+    return count, found
+
+
+def _capture_paths(log: Path) -> list[Path]:
+    if log.suffix.lower() in (".cap", ".pcap"):
+        return [log]
+    stem = re.sub(r"-\d+$", "", str(log.with_suffix("")))
+    return [Path(stem + suffix) for suffix in
+            (".cap", ".pcap", "-01.cap", "-01.pcap")]
+
+
+def capture_log_path(pcap: Path) -> Path:
+    """Pair airodump's numbered capture with the launcher's own log name."""
+    stem = re.sub(r"-\d+$", "", str(pcap.with_suffix("")))
+    return Path(stem + ".log")
+
+
+def handshake_log_bssids(log: Path) -> set[str]:
     try:
-        text = log.read_text(encoding="utf-8", errors="replace")
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        text = ""
-    if "WPA handshake" in text or "WPA HALF" in text:
+        return set()
+    found: set[str] = set()
+    for line in lines:
+        if "wpa handshake" not in line.lower():
+            continue  # "WPA HALF" is not proof of a completed capture.
+        addresses = BSSID_RE.findall(line)
+        found.update(value.lower() for value in addresses)
+        if not addresses:
+            found.add("")
+    return found
+
+
+def handshake_eapol_count(log: Path, bssid: str = "") -> int:
+    """Count real EAPOL-Key frames for a target, not random pcap bytes."""
+    best = 0
+    for pcap in _capture_paths(log):
+        count, _ = _eapol_counts(pcap, bssid)
+        best = max(best, count)
+    return best
+
+
+def handshake_seen(log: Path, bssid: str = "") -> bool:
+    """Only report a handshake from an explicit airodump log or 4 EAPOL frames."""
+    logged = handshake_log_bssids(log)
+    if logged and (not bssid or bssid.lower() in logged):
         return True
-    if not log.suffix:
-        return False
-    prefix = log.with_suffix("")
-    for pcap in (prefix.with_suffix(".cap"), prefix.with_suffix(".pcap"),
-                 Path(str(prefix) + "-01.cap"), Path(str(prefix) + "-01.pcap")):
-        if pcap.is_file() and _eapol_markers(pcap) >= 2:
+    for pcap in _capture_paths(log):
+        count, _ = _eapol_counts(pcap, bssid)
+        if count >= 4:
             return True
     return False
 
@@ -652,6 +803,23 @@ def handshake_seen(log: Path) -> bool:
 def deauth_command(bssid: str, iface: str, count: int = 5) -> list[str]:
     """Short, targeted deauth burst; never a continuous flood."""
     return ["aireplay-ng", "--deauth", str(count), "-a", bssid, iface]
+
+
+def deauth_sent(result: str) -> bool:
+    """Require positive aireplay-ng output before claiming a burst was sent.
+
+    A timeout is only acceptable when the tool first reported that it sent the
+    frames; otherwise a failed or missing binary must never show success.
+    """
+    rc = getattr(result, "returncode", None)
+    if rc not in (None, 0, 124):
+        return False
+    text = str(result)
+    low = text.lower()
+    if not text or command_error(text, 0 if rc == 124 else rc):
+        return False
+    return bool(re.search(r"sending\s+\d+\s+deauthentication", low) or
+                ("deauth" in low and "sent" in low))
 
 
 def capture_files() -> list[Path]:
@@ -769,6 +937,40 @@ class WifiTools(App):
         except Exception:
             return False
         return bool(entry and entry.get("status") in ("queued", "running"))
+
+    def _finish_pmkid(self) -> None:
+        """Publish a PMKID job's real terminal state, not just its start."""
+        if not self.pmkid_job:
+            return
+        try:
+            import jobs
+            entry = jobs.get(self.pmkid_job)
+        except Exception:
+            return
+        if not entry or entry.get("status") in ("queued", "running"):
+            return
+        self.pmkid_job = ""
+        self._release_capture_interface()
+        state = str(entry.get("status", "failed"))
+        if state == "done":
+            self.status = ("PMKID DONE + CASE" if entry.get("evidence")
+                           else "PMKID DONE / NO CASE")
+        elif state == "cancelled":
+            self.status = "PMKID CANCELLED"
+        else:
+            detail = str(entry.get("error") or
+                         (f"exit {entry.get('returncode')}"
+                          if entry.get("returncode") is not None else "failed"))
+            self.status = f"PMKID FAIL {detail[:24]}"
+        self.sound.play("done" if state == "done" else "error")
+
+    def _capture_status(self) -> str:
+        """Report handshake proof with enough detail to expose partials."""
+        bssid = (self.target or {}).get("bssid", "")
+        if handshake_seen(self.log, bssid):
+            return "HS CAPTURED"
+        count = handshake_eapol_count(self.log, bssid)
+        return f"EAPOL {count}/4" if count else "NO HANDSHAKE"
 
     def cycle_adapter(self) -> None:
         """Explicitly pick the next radio; scans then use only that adapter."""
@@ -1056,8 +1258,11 @@ class WifiTools(App):
                         not case.in_scope("ssid", self.target.get("ssid", "")):
                     self.status = "TARGET OUT OF SCOPE"
                     return
-        except Exception:
-            pass
+        except Exception as exc:
+            # A broken scope check must stop an injection, not bypass it.
+            self.status = f"SCOPE CHECK FAIL {str(exc)[:20]}"
+            self.sound.play("error")
+            return
         if "WPA" not in self.target["sec"].upper():
             self.status = "WPA target only"
             return
@@ -1078,17 +1283,16 @@ class WifiTools(App):
             self.target["bssid"], iface)
         try:
             result = run(command, timeout=10)
+            sent = deauth_sent(result)
             label = "DEAUTH SENT + LISTEN" if during_capture else "DEAUTH SENT"
-            self.status = (label if not command_error(result)
-                           else "DEAUTH FAIL")
+            self.status = label if sent else "DEAUTH FAIL"
+            self.sound.play("done" if sent else "error")
         finally:
             if created or changed:
                 release_monitor(iface, created, changed)
 
     def tick(self) -> None:
-        if self.pmkid_job and not self._pmkid_running():
-            self.pmkid_job = ""
-            self._release_capture_interface()
+        self._finish_pmkid()
         if self.scan_thread is not None:
             result = self.scan_result
             if result is not None:
@@ -1113,10 +1317,10 @@ class WifiTools(App):
         if exit_code is not None:
             self._stop_proc()
             self._release_capture_interface()
-            captured = handshake_seen(self.log)
-            self.status = "HS CAPTURED" if captured else "NO HANDSHAKE"
+            captured = handshake_seen(
+                self.log, (self.target or {}).get("bssid", ""))
+            self.status = self._capture_status()
             if exit_code not in (None, 0) and not captured:
-                self.status = f"CAPTURE EXIT {exit_code}"
                 try:
                     detail = self.log.read_text(
                         encoding="utf-8", errors="replace").strip().splitlines()
@@ -1125,15 +1329,13 @@ class WifiTools(App):
                 self.message(["CAPTURE FAILED", f"exit {exit_code}",
                               (detail[-1] if detail else "see tools.log")[:38]],
                              seconds=5)
+                self.status = self._capture_status()
             try:
                 import wifi_extras
                 quality = wifi_extras.handshake_quality(self.log)
-                eapol = int(quality.get("eapol_count") or 0)
                 snr = quality.get("snr")
-                if eapol:
-                    self.status += f" EAPOL {eapol}"
-                    if snr is not None:
-                        self.status += f"/SNR {snr}"
+                if snr is not None and captured:
+                    self.status += f" SNR {snr}"
             except Exception:
                 pass
             self.sound.play("capture_done" if captured else "error")
@@ -1189,7 +1391,7 @@ class WifiTools(App):
                 d.text((8, BAR + 18), "no captures yet", font=font(10), fill=WHITE)
             else:
                 rows(d, [f"{p.name[:24]:24} "
-                         f"{'HS' if handshake_seen(Path(str(p.with_suffix('')) + '.log')) else '--'}"
+                         f"{'HS' if handshake_seen(capture_log_path(p)) else '--'}"
                          for p in self.files], self.target_sel,
                      end=H - 22, size=8)
             d.text((6, H - 12), "ESC BACK", font=font(8), fill=CYAN)
@@ -1228,8 +1430,9 @@ class WifiTools(App):
             if self.view == "capture":
                 self._stop_proc()
                 self._release_capture_interface()
-                self.status = ("HS CAPTURED" if handshake_seen(self.log)
-                               else "CAPTURE STOPPED")
+                self.status = self._capture_status()
+                if self.status == "NO HANDSHAKE":
+                    self.status = "CAPTURE STOPPED"
                 self.view = "handshake"
                 return True
             if self.view == "deauth":
@@ -1425,9 +1628,12 @@ class EthernetTools(App):
     def link_status(self) -> list[str]:
         addr = run(["ip", "-br", "addr", "show", "dev", self.iface], timeout=5)
         eth = run(["ethtool", self.iface], timeout=6)
+        addr_text = (f"ADDR FAIL {str(addr)[:30]}" if command_error(addr)
+                     else str(addr))
+        eth_text = "" if command_error(eth) else str(eth)
 
         def field(name: str) -> str:
-            for line in eth.splitlines():
+            for line in eth_text.splitlines():
                 if name in line and ":" in line:
                     return line.split(":", 1)[1].strip()
             return "?"
@@ -1440,7 +1646,7 @@ class EthernetTools(App):
         return [
             f"IFACE {self.iface}  LINK {'UP' if carrier == '1' else 'DOWN'}",
             f"SPEED {field('Speed:')}  DUPLEX {field('Duplex:')}",
-            (addr or "no address")[:42],
+            (addr_text or "no address")[:42],
             f"NET {subnet_of(self.iface)}",
         ]
 
@@ -1482,12 +1688,17 @@ class EthernetTools(App):
                 except OSError:
                     pass
                 try:
-                    proc.wait(timeout=2)
+                    returncode = proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    pass
+                    returncode = proc.poll()
+            else:
+                returncode = proc.poll()
+        else:
+            returncode = None
         if self._log_fh is not None:
             self._log_fh.close()
             self._log_fh = None
+        return returncode
 
     # -- actions ----------------------------------------------------------
     def start_sniff(self) -> None:
@@ -1509,12 +1720,19 @@ class EthernetTools(App):
         net = subnet_of(self.iface)
         self.status = f"discovering {net}"
         self.sound.play("scan")
-        self.hosts = parse_nmap_hosts(run(["nmap", "-sn", net], timeout=60))
+        result = run(["nmap", "-sn", net], timeout=60)
+        hosts = parse_nmap_hosts(str(result))
+        self.hosts = hosts
         self.host_sel = 0
-        self.target = self.hosts[0] if self.hosts else None
+        self.target = hosts[0] if hosts else None
         self.view = "hosts"
-        self.status = f"{len(self.hosts)} hosts on {net}"
-        self.sound.play("done" if self.hosts else "error")
+        if not hosts and command_error(result):
+            self.status = f"DISCOVER FAIL {str(result)[:26]}"
+            self.sound.play("error")
+            return
+        self.status = (f"{len(hosts)} hosts on {net}" if hosts
+                       else f"no hosts on {net}")
+        self.sound.play("done" if hosts else "error")
 
     def port_scan(self) -> None:
         if not self.target:
@@ -1523,11 +1741,16 @@ class EthernetTools(App):
         ip = self.target["ip"]
         self.sound.play("scan")
         out = run(["nmap", "-sS", "--top-ports", "100", "-T4", ip], timeout=90)
-        self.result_lines = [line.strip()[:42] for line in out.splitlines()
-                             if line.strip()][:7] or ["no ports reported"]
+        if command_error(out):
+            self.result_lines = [f"SCAN FAIL {str(out)[:36]}"]
+            self.status = f"SCAN FAIL {ip}"
+            self.sound.play("error")
+        else:
+            self.result_lines = [line.strip()[:42] for line in str(out).splitlines()
+                                 if line.strip()][:7] or ["no ports reported"]
+            self.status = f"scanned {ip}"
+            self.sound.play("done")
         self.view = "result"
-        self.status = f"scanned {ip}"
-        self.sound.play("done")
 
     def tcp_test(self) -> None:
         if not self.target:
@@ -1535,26 +1758,38 @@ class EthernetTools(App):
             return
         ip = self.target["ip"]
         ping = run(["ping", "-c", "3", ip], timeout=10)
-        match = re.search(r"(\d+)% packet loss", ping)
+        match = re.search(r"(\d+)% packet loss", str(ping))
+        ping_failed = not match and command_error(ping)
         # Keep the useful number: a raw ping summary gets truncated on the
-        # 320px LCD before the loss percentage is visible.
-        loss = f"PACKET LOSS {match.group(1)}%" if match else "ping unavailable"
+        # 320px LCD before the loss percentage is visible. A non-zero ping
+        # exit with a loss summary is a real result, not a failed tool.
+        loss = (f"PACKET LOSS {match.group(1)}%" if match else
+                (f"PING FAIL {str(ping)[:30]}" if ping_failed
+                 else "ping unavailable"))
         self.sound.play("scan")
         scan = run(["nmap", "-Pn", "--open", "-p", "22,80,443", ip], timeout=30)
-        ports = [line.strip()[:42] for line in scan.splitlines()
-                 if "/tcp" in line and "open" in line]
+        if command_error(scan):
+            ports = [f"PORT SCAN FAIL {str(scan)[:24]}"]
+        else:
+            ports = [line.strip()[:42] for line in str(scan).splitlines()
+                     if "/tcp" in line and "open" in line]
         self.result_lines = [loss[:42]] + (ports[:3] or ["no common ports open"])
         self.view = "result"
-        self.status = f"tested {ip}"
-        self.sound.play("done")
+        self.status = (f"tested {ip}" if not ping_failed and
+                       not command_error(scan) else f"TEST FAIL {ip}")
+        self.sound.play("done" if self.status == f"tested {ip}" else "error")
 
     def renew_dhcp(self) -> None:
         down = run(["ifdown", self.iface], timeout=20)
         up = run(["ifup", self.iface], timeout=25)
-        self.status = (f"DHCP {up[:30]}" if not up.startswith("error:")
-                       else up[:38])
-        if down.startswith("error:"):
-            self.status = f"DOWN {down[7:30]}"
+        if command_error(down):
+            self.status = f"DOWN FAIL {str(down)[:26]}"
+        elif command_error(up):
+            self.status = f"UP FAIL {str(up)[:28]}"
+        else:
+            self.status = f"DHCP OK {str(up)[:29]}"
+        self.sound.play("done" if self.status.startswith("DHCP OK")
+                        else "error")
 
     def captures(self) -> list[Path]:
         try:
@@ -1703,16 +1938,24 @@ class EthernetTools(App):
         elapsed = time.monotonic() - self.started
         if self.view == "sniff" and (
                 self.proc.poll() is not None or elapsed >= self.SNIFF_SECONDS):
-            self._stop_proc()
-            self.status = f"CAP {self.capture.name}" if self.capture else "stopped"
+            returncode = self._stop_proc()
+            size = _path_size(self.capture)
+            if self.capture and returncode in (None, 0) and size > 0:
+                self.status = f"CAP {self.capture.name} ({size}B)"
+                self.sound.play("done")
+            else:
+                detail = (f"exit {returncode}" if returncode not in (None, 0)
+                          else "empty file")
+                self.status = f"CAP FAIL {detail}"
+                self.sound.play("error")
             self.view = "menu"
-            self.sound.play("done")
 
     def on_key(self, key: str) -> bool:
         if key in ("esc", "bs", "z", "h") and self.view != "menu":
             if self.view == "sniff":
                 self._stop_proc()
-                self.status = "SNIFF STOPPED"
+                self.status = ("SNIFF STOPPED" if _path_size(self.capture) > 0
+                               else "SNIFF STOPPED / NO DATA")
             if self.view == "dhcp":
                 self.confirm = False
             self.view = "menu"
@@ -1801,16 +2044,32 @@ class BluetoothRecon(App):
         self.devices: list[tuple[str, str]] | None = None
         self.selected = 0
         self.detail = False
+        self.detail_cache: dict[str, str] = {}
         self.status = "scanning ..."
 
     def rescan(self):
-        run(["bluetoothctl", "power", "on"], timeout=6)
+        power = run(["bluetoothctl", "power", "on"], timeout=6)
+        if command_error(power):
+            self.devices = []
+            self.status = f"BT POWER FAIL {str(power)[:24]}"
+            self.sound.play("error")
+            return
         out = run(["timeout", "14", "bluetoothctl", "scan", "le"], timeout=18)
         found = {}
-        for mac, name in re.findall(r"Device\s+([0-9A-Fa-f:]{17})\s*(.*)", out):
+        for mac, name in re.findall(r"Device\s+([0-9A-Fa-f:]{17})\s*(.*)",
+                                    str(out)):
             found[mac] = name.strip() or "(unknown)"
+        rc = getattr(out, "returncode", None)
+        failed = command_error(out, rc if rc not in (None, 124) else 0)
+        if failed and not found:
+            self.devices = []
+            self.status = f"BT SCAN FAIL {str(out)[:24]}"
+            self.sound.play("error")
+            return
         self.devices = sorted(found.items())
-        self.status = f"{len(self.devices)} devices"
+        self.status = (f"{len(self.devices)} devices" if found else
+                       "no BT devices")
+        self.sound.play("done" if found else "error")
 
     def tick(self):
         if self.devices is None:
@@ -1822,7 +2081,14 @@ class BluetoothRecon(App):
         if self.detail and self.devices:
             mac, name = self.devices[self.selected]
             info = run(["timeout", "6", "bluetoothctl", "info", mac], timeout=8)
-            text_block(d, f"{name}\n{mac}\n\n{info[:400]}", 8, BAR + 8, W - 16, size=8)
+            if command_error(info):
+                cached = self.detail_cache.get(mac)
+                body = (cached + "\n(STALE)") if cached else "DETAIL UNAVAILABLE"
+            else:
+                body = str(info)
+                self.detail_cache[mac] = body
+            text_block(d, f"{name}\n{mac}\n\n{body[:380]}", 8, BAR + 8,
+                       W - 16, size=8)
             return img
         if not self.devices:
             d.text((8, BAR + 20), "scanning / no devices", font=font(10), fill=WHITE)
@@ -1875,38 +2141,93 @@ class IRToolkit(App):
         self.tx = devs[1] if len(devs) > 1 else devs[0] if devs else None
         return f"rx:{self.rx or '-'} tx:{self.tx or '-'}"
 
+    @staticmethod
+    def _normalise_signal(values: list) -> list[tuple[str, int]]:
+        """Accept old integer signals and new pulse/space pair signals."""
+        normalised: list[tuple[str, int]] = []
+        for item in values:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                kind = str(item[0]).lower()
+                duration = int(item[1])
+            else:
+                duration = int(item)
+                # Legacy stores held durations only and replayed them all as
+                # pulses; preserve that meaning for existing saved signals.
+                kind = "pulse"
+            normalised.append((kind if kind == "space" else "pulse",
+                               duration & 0x7fffffff))
+        return normalised
+
+    def _save_signals(self) -> None:
+        tmp = self.store.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(json.dumps(self.signals), encoding="utf-8")
+            os.replace(tmp, self.store)
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def capture(self):
         if not self.rx:
             self.status = "no LIRC device"
             return
-        proc = subprocess.Popen(["timeout", "5", "mode2", "-d", self.rx],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = None
         try:
+            proc = subprocess.Popen(["timeout", "5", "mode2", "-d", self.rx],
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True)
             out, _ = proc.communicate(timeout=7)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out, _ = proc.communicate()
-        values = [int(x) for x in re.findall(r"^\s*(?:pulse|space)\s+(\d+)", out, re.M)]
-        if values:
+            rc = proc.returncode
+        except subprocess.TimeoutExpired as exc:
+            if proc is not None:
+                proc.kill()
+                proc.communicate()
+            self.status = f"IR RX FAIL {str(exc)[:24]}"
+            self.sound.play("error")
+            return
+        except (OSError, ValueError) as exc:
+            self.status = f"IR RX FAIL {str(exc)[:24]}"
+            self.sound.play("error")
+            return
+        pairs = re.findall(r"^\s*(pulse|space)\s+(\d+)", str(out), re.M | re.I)
+        values = [[kind.lower(), int(duration)] for kind, duration in pairs]
+        if values and rc in (0, 124):
             name = f"sig{len(self.signals) + 1}"
             self.signals[name] = values[:512]
-            self.store.write_text(json.dumps(self.signals))
-            self.status = f"saved {name} ({len(values)} pulses)"
+            try:
+                self._save_signals()
+                self.status = f"saved {name} ({len(values)} pulses)"
+            except OSError as exc:
+                self.status = f"IR SAVE FAIL {str(exc)[:24]}"
         else:
-            self.status = f"nothing captured: {out[:40]}"
+            self.status = f"nothing captured: {str(out)[:40]}"
+            self.sound.play("error")
 
     def replay(self, values=None):
         values = values or (next(iter(self.signals.values())) if self.signals else [])
         if not values or not self.tx:
             self.status = "nothing to send / no TX"
             return
+        normalised = self._normalise_signal(values)
+        payload = b"".join(struct.pack(
+            "<i", duration | (0x80000000 if kind == "pulse" else 0))
+            for kind, duration in normalised)
+        fd = None
         try:
             fd = os.open(self.tx, os.O_WRONLY)
-            os.write(fd, b"".join(struct.pack("<i", v) for v in values))
-            os.close(fd)
-            self.status = f"sent {len(values)} pulses"
+            remaining = memoryview(payload)
+            while remaining:
+                written = os.write(fd, remaining)
+                if written <= 0:
+                    raise OSError("short LIRC write")
+                remaining = remaining[written:]
+            self.status = f"sent {len(normalised)} pulses"
+            self.sound.play("done")
         except OSError as exc:
             self.status = f"TX failed: {exc}"
+            self.sound.play("error")
+        finally:
+            if fd is not None:
+                os.close(fd)
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
@@ -1946,21 +2267,32 @@ class GPIOTools(App):
         self.tab = 0
         self.scroll = 0
         self.out = ""
+        self.status_note = ""
         self.refresh()
 
     def refresh(self):
+        self.status_note = ""
         if self.tab == 0:
-            self.out = run(["i2cdetect", "-y", "1"], timeout=8) or "i2c bus unavailable"
+            result = run(["i2cdetect", "-y", "1"], timeout=8)
+            if command_error(result):
+                self.status_note = f"I2C FAIL {str(result)[:24]}"
+            self.out = str(result) or "i2c bus unavailable"
         elif self.tab == 1:
-            self.out = run(["gpioinfo"], timeout=8)
-            if not self.out:
+            result = run(["gpioinfo"], timeout=8)
+            if command_error(result):
+                self.status_note = f"GPIO FAIL {str(result)[:24]}"
+            self.out = str(result)
+            if not self.out.strip():
                 self.out = "\n".join(str(p) for p in sorted(Path("/sys/class/gpio").glob("gpio*"))[:20])
         elif self.tab == 2:
             devs = list(Path("/dev").glob("spidev*")) + list(Path("/dev").glob("tty*"))
             self.out = "\n".join(str(p) for p in devs[:40])
         else:
-            self.out = run(["pinctrl", "get", "12"], timeout=5) + "\n" + \
-                       run(["pinctrl", "get", "13"], timeout=5)
+            pins = [run(["pinctrl", "get", pin], timeout=5)
+                    for pin in ("12", "13")]
+            if any(command_error(result) for result in pins):
+                self.status_note = "PINCTRL FAIL"
+            self.out = "\n".join(str(result) for result in pins)
         self.scroll = 0
 
     def lines(self):
@@ -1973,6 +2305,8 @@ class GPIOTools(App):
                    fill=GREEN if i == self.tab else DIM)
         lines = self.lines()[self.scroll:self.scroll + 8]
         text_block(d, "\n".join(lines), 6, BAR + 20, W - 12, size=8, leading=1)
+        if self.status_note:
+            d.text((6, H - 21), self.status_note[:50], font=font(7), fill=RED)
         d.text((6, H - 11), f"r: refresh  lines: {len(self.lines())}", font=font(7), fill=CYAN)
         return img
 
@@ -2011,18 +2345,22 @@ class FieldUtilities(App):
         except OSError:
             self.buffer = ""
         self.path = HOME
+        self.status_note = ""
 
     def network_text(self):
-        return "\n".join([
-            run(["ip", "-brief", "addr"], timeout=5),
-            run(["ip", "route"], timeout=5),
-            run(["iw", "dev"], timeout=5),
-        ])
+        parts: list[str] = []
+        for command in (["ip", "-brief", "addr"], ["ip", "route"],
+                        ["iw", "dev"]):
+            result = run(command, timeout=5)
+            parts.append((f"{command[0]} FAIL {str(result)[:24]}"
+                          if command_error(result) else str(result)))
+        return "\n".join(parts)
 
     def listing(self):
         try:
             items = sorted(p.name for p in self.path.iterdir())
-        except OSError:
+        except OSError as exc:
+            self.status_note = f"LIST FAIL {str(exc)[:24]}"
             items = []
         return items
 
@@ -2053,7 +2391,9 @@ class FieldUtilities(App):
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
         if self.mode == "menu":
-            rows(d, self.ITEMS, self.selected, start=BAR + 16, end=H - 10)
+            rows(d, self.ITEMS, self.selected, start=BAR + 16, end=H - 24)
+            d.text((6, H - 12), self.status_note[:52], font=font(7),
+                   fill=RED if self.status_note else DIM)
         elif self.mode == "network":
             text_block(d, self.network_text()[self.scroll * 60:][:700], 6, BAR + 8, W - 12, size=8, leading=1)
             d.text((6, H - 11), "up/down scroll  esc back", font=font(7), fill=CYAN)
@@ -2084,10 +2424,15 @@ class FieldUtilities(App):
 
         if key in ("esc", "bs"):
             if self.mode == "notes":
+                tmp = self.note.with_suffix(".txt.tmp")
                 try:
-                    self.note.write_text(self.buffer, encoding="utf-8")
+                    tmp.write_text(self.buffer, encoding="utf-8")
+                    os.replace(tmp, self.note)
+                    self.status_note = "NOTE SAVED"
                 except OSError:
                     self.status_note = "NOTE SAVE FAILED"
+                finally:
+                    tmp.unlink(missing_ok=True)
             self.mode = "menu"
             self.selected = 0
             return True
@@ -2128,6 +2473,13 @@ class CameraMic(App):
         self.selected = 0
         self.status = "ready"
 
+    @staticmethod
+    def _media_size(path: Path) -> int:
+        try:
+            return path.stat().st_size if path.is_file() else 0
+        except OSError:
+            return 0
+
     def photo(self):
         out = PICS / f"img-{int(time.time())}.jpg"
         attempts = [
@@ -2135,23 +2487,35 @@ class CameraMic(App):
             ["rpicam-still", "-o", str(out), "--timeout", "1200"],
             ["ffmpeg", "-y", "-f", "v4l2", "-i", "/dev/video0", "-frames:v", "1", str(out)],
         ]
+        result = ""
         for cmd in attempts:
             result = run(cmd, timeout=20)
-            if out.exists():
+            if not command_error(result) and self._media_size(out) > 1024:
                 self.status = f"saved {out.name}"
                 return
-        self.status = f"no camera backend: {result[:40]}"
+            if self._media_size(out) == 0:
+                out.unlink(missing_ok=True)
+        self.status = f"no camera image: {str(result)[:40]}"
 
     def audio(self):
         out = PICS / f"audio-{int(time.time())}.wav"
-        result = run(["timeout", "9", "arecord", "-d", "5", "-f", "cd", str(out)], timeout=12)
-        self.status = f"saved {out.name}" if out.exists() else f"audio: {result[:40]}"
+        result = run(["timeout", "9", "arecord", "-d", "5", "-f", "cd",
+                      str(out)], timeout=12)
+        if not command_error(result) and self._media_size(out) > 44:
+            self.status = f"saved {out.name}"
+        else:
+            if self._media_size(out) == 0:
+                out.unlink(missing_ok=True)
+            self.status = f"audio FAIL {str(result)[:36]}"
 
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
         rows(d, self.ITEMS, self.selected, start=BAR + 10, end=H - 30)
         d.text((6, H - 22), self.status[:48], font=font(8), fill=CYAN)
-        files = sorted(p.name for p in PICS.iterdir())[:2]
+        try:
+            files = sorted(p.name for p in PICS.iterdir())[:2]
+        except OSError:
+            files = []
         d.text((6, H - 11), "files: " + ", ".join(files)[:44], font=font(7), fill=DIM)
         return img
 

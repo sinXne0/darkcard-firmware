@@ -145,7 +145,7 @@ def _record_evidence(job_id: str, entry: dict) -> None:
         if not case.active():
             return
         output = Path(str(entry.get("output", "")))
-        if not output.is_file():
+        if not output.is_file() or output.stat().st_size == 0:
             return
         record = case.record(entry.get("evidence_kind") or "job", output, {
             "job_id": job_id,

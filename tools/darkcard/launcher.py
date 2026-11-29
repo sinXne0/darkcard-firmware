@@ -989,10 +989,12 @@ class Launcher:
         firmware_update = pending = False
         index = None
         payload_updates: list = []
+        payload_status = "ok"
 
         def recheck() -> bool:
             nonlocal channel, manifest, current, available, firmware_update
             nonlocal notes, signed, index, payload_updates, pending
+            nonlocal payload_status
             self.message(["CHECKING GITHUB...", "device pull / wifi"], seconds=1)
             channel = ota.get_channel()
             try:
@@ -1011,8 +1013,9 @@ class Launcher:
                 index = payloads.fetch_index()
                 payload_updates = [e for e in index.get("payloads", [])
                                    if payloads.needs_update(e)]
+                payload_status = "ok"
             except Exception:
-                index, payload_updates = None, []
+                index, payload_updates, payload_status = None, [], "?"
             pending = firmware_update or bool(payload_updates)
             return True
 
@@ -1022,9 +1025,12 @@ class Launcher:
             lines = [
                 f"DEVICE PULL / {channel.upper()}",
                 f"fw {current} -> {available}",
-                f"{signed}  payloads {len(payload_updates)}",
+                f"{signed}  payloads "
+                f"({'?' if payload_status == '?' else len(payload_updates)})",
                 notes[:36] if notes else "package update",
-                "OK INSTALL" if pending else "UP TO DATE",
+                ("RECHECK PAYLOADS" if payload_status == "?" and
+                 not firmware_update else
+                 ("OK INSTALL" if pending else "UP TO DATE")),
             ]
             self.screen.show(self.draw_lines(
                 "OTA UPDATE", lines, "1 CHANNEL OK INSTALL/CHECK ESC BACK"))
@@ -1060,29 +1066,37 @@ class Launcher:
                         self.message(["OTA FAILED", str(exc)[:38]], seconds=7)
                         return
                 changed: list[str] = []
+                failed: list[str] = []
                 if payload_updates:
                     self.message(["UPDATING PAYLOADS...",
                                   f"{len(payload_updates)} item(s)"], seconds=1)
-                    changed = payloads.sync(index)
+                    changed, failed = payloads.sync(index)
                 if installed:
                     self.play_sound("ota")
                     self.screen.show(self.draw_lines(
-                        "OTA COMPLETE",
-                        [f"installed {installed}", f"payloads {len(changed)}"],
+                        "OTA COMPLETE" if not failed else "FW OK / PAYLOAD FAIL",
+                        [f"installed {installed}",
+                         f"payloads +{len(changed)} -{len(failed)}"],
                         "restarting..." if not self.virtual
                         else "virtual session stays up"))
                     time.sleep(2)
                     if self.virtual:
                         # SystemExit would only kill the web launcher thread and
                         # leave the browser UI frozen with a live HTTP server.
-                        self.message(["OTA COMPLETE", f"installed {installed}",
-                                      "reload UI when ready"], seconds=4)
+                        self.message([
+                            "OTA COMPLETE" if not failed else "FW OK / PAYLOAD FAIL",
+                            f"installed {installed}",
+                            "reload UI when ready"], seconds=4)
                         return
                     # darkcard-ui.service has Restart=always; exiting applies
                     # the new package without killing the updater mid-install.
                     raise SystemExit(0)
-                self.message(["PAYLOADS UPDATED", ", ".join(changed)[:38] or "none"],
-                             seconds=3)
+                title = ("PAYLOADS UPDATED" if not failed else
+                         "PAYLOADS PARTIAL")
+                detail = (", ".join(changed) if changed else "none")
+                if failed:
+                    detail += f" / FAIL {','.join(failed)[:20]}"
+                self.message([title, detail[:38]], seconds=3)
                 return
 
     # -- community payloads -------------------------------------------------

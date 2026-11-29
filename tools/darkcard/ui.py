@@ -457,7 +457,20 @@ PRIVILEGED = {
 }
 
 
-def run(command: list[str], timeout: int = 15) -> str:
+class CommandResult(str):
+    """Command output that also carries the process exit code.
+
+    It is a plain ``str`` subclass so existing callers that only inspect output
+    keep working, while status checks can read ``result.returncode``.
+    """
+
+    def __new__(cls, text: str, returncode: int):
+        value = super().__new__(cls, text)
+        value.returncode = returncode
+        return value
+
+
+def run(command: list[str], timeout: int = 15) -> CommandResult:
     if any(Path(c).name in PRIVILEGED for c in command):
         command = ["sudo", "-n"] + command
     try:
@@ -465,9 +478,10 @@ def run(command: list[str], timeout: int = 15) -> str:
         # Both streams matter: aireplay-ng/iw often print a useful warning on
         # stderr after a short stdout banner. Returning only one stream hid
         # real failures and made attack actions look successful.
-        return "\n".join(part for part in (out.stdout, out.stderr) if part).strip()
+        text = "\n".join(part for part in (out.stdout, out.stderr) if part).strip()
+        return CommandResult(text, out.returncode)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"error: {exc}"
+        return CommandResult(f"error: {exc}", 1)
 
 
 class App:

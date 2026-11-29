@@ -148,4 +148,30 @@ ota.ROLLBACK_FILE.write_text(json.dumps({
 ota.mark_boot_ok()
 check("boot marker cleared after first frame", ota.ROLLBACK_FILE.exists(), False)
 
+# A successful dpkg call is not enough: the running version must match the
+# manifest we just installed, or the launcher must show a failure.
+real_download = ota.download_package
+real_install = ota.install_package
+real_version_file = ota.VERSION_FILE
+try:
+    ota.VERSION_FILE = WORK / "version-check"
+    ota.download_package = lambda manifest, destination: None
+    ota.install_package = lambda path: None
+
+    ota.VERSION_FILE.write_text("1.0.23\n", encoding="utf-8")
+    try:
+        ota.update(manifest, prepare=False)
+        raise SystemExit("FAIL installed version mismatch accepted")
+    except RuntimeError as exc:
+        check("installed version verified", "version mismatch" in str(exc), True)
+
+    ota.install_package = lambda path: ota.VERSION_FILE.write_text(
+        "1.0.24\n", encoding="utf-8")
+    check("matching installed version accepted",
+          ota.update(manifest, prepare=False), "1.0.24")
+finally:
+    ota.download_package = real_download
+    ota.install_package = real_install
+    ota.VERSION_FILE = real_version_file
+
 print("all ota checks passed")
