@@ -2,25 +2,32 @@
 """Audible, generated UI sounds for DarkCard.
 
 Every cue is a short 48 kHz stereo WAV synthesised with the standard library
-and cached under ``$DARKCARD_DATA/sounds``. Playback is fire-and-forget through
-ALSA's ``aplay``. Before each cue the player forces the card's DAPM speaker pin,
-DAC gains and amplifier switch on, then retries the softvol control after the
+and cached under ``$DARKCARD_DATA/sounds``. The physical player keeps one raw
+48 kHz stereo ``aplay`` stream open and feeds cues into it, so the ES8389
+codec, DAPM route and speaker amplifier stay powered between key presses.
+Starting a fresh PCM for each short blip made the first few milliseconds of
+the cue disappear while the codec woke up.
+
+Before opening the stream the player forces the card's DAPM speaker pin, DAC
+gains and amplifier switch on, then retries the softvol control after the
 first PCM open; the ES8389 softvol does not appear until ALSA has opened the
 device. If ALSA or the speaker is unavailable the UI keeps working silently.
 
 The cues are short and monotonic field-hardware blips, not chimes or cartoon
 effects, but they are mixed loud enough to hear on the Cardputer's tiny
 speaker. State lives in ``sound.json`` beside the other DarkCard data and
-starts enabled at 90% softvol.
+starts enabled at 90% softvol. Virtual web sessions never open ALSA.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import math
 import os
 import struct
 import subprocess
+import threading
 import time
 import uuid
 import wave
@@ -42,6 +49,18 @@ MAX_VOLUME = 100
 # Peak sample amplitude. Set high enough to be heard on the tiny mono speaker
 # even after the short attack/release envelope; softvol still caps the output.
 PEAK = 0.5
+
+# A single raw PCM stream is held open with silence. Cue frames are written
+# into the same stream, so the ES8389 and I2S DMA never power down between
+# key presses. Mixing through a second aplay process would hit `Device busy`.
+HOLD_COMMAND = [
+    "aplay", "-q", "-D", "default", "-f", "S16_LE", "-r", str(RATE),
+    "-c", str(CHANNELS), "-t", "raw", "-",
+]
+HOLD_CHUNK_SECONDS = 0.05
+HOLD_CHUNK = int(RATE * CHANNELS * 2 * HOLD_CHUNK_SECONDS)
+SILENCE = b"\x00" * HOLD_CHUNK
+HOLD_RETRY_SECONDS = 0.25
 
 # The ES8389 softvol control only appears after the first PCM open, so mixer
 # setup has to be retried rather than marked applied after one failure.
@@ -215,35 +234,72 @@ def ensure(cue: str) -> Path | None:
         return None
 
 
+def _cue_frames(cue: str) -> bytes | None:
+    """Return raw S16_LE frames from a cached cue, never a stale WAV header."""
+    wav_path_value = ensure(cue)
+    if wav_path_value is None:
+        return None
+    try:
+        with wave.open(str(wav_path_value), "rb") as wav:
+            if not (wav.getnchannels() == CHANNELS and
+                    wav.getframerate() == RATE and
+                    wav.getsampwidth() == 2):
+                return None
+            return wav.readframes(wav.getnframes())
+    except (OSError, ValueError, EOFError, wave.Error):
+        return None
+
+
 class Sound:
-    """Non-blocking cue player shared by the launcher and its tool apps."""
+    """Non-blocking cue player shared by the launcher and its tool apps.
+
+    Physical players own one long-lived raw PCM stream. A small daemon thread
+    keeps silence flowing and splices queued cues into that same stream, so the
+    ES8389 route stays hot and short blips are not lost during codec startup.
+    """
 
     def __init__(self, virtual: bool = False) -> None:
         # Virtual web sessions reuse the launcher code but must never touch the
         # physical ALSA device or mixer, even when running on the card itself.
         self.virtual = bool(virtual)
         self._last: dict[str, float] = {}
-        self._children: deque = deque()
         self._volume_applied = False
         self._route_ready = False
         self._route_at = 0.0
+        self._lock = threading.RLock()
+        self._queue: deque[bytes] = deque()
+        self._pending = b""
+        self._hold_proc: subprocess.Popen | None = None
+        self._hold_thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._closed = False
+        if not self.virtual:
+            atexit.register(self.close)
+            self._start_hold()
 
     def state(self) -> dict:
         return load()
 
     def set_enabled(self, enabled: bool) -> dict:
-        state = load()
-        state["enabled"] = bool(enabled)
-        return save(state)
+        state = save({"enabled": enabled, "volume": load()["volume"]})
+        if self.virtual:
+            return state
+        if state["enabled"]:
+            self._start_hold()
+        else:
+            self._close_hold()
+        return state
 
     def toggle(self) -> dict:
         return self.set_enabled(not load()["enabled"])
 
     def set_volume(self, volume: int) -> dict:
-        state = load()
-        state["volume"] = max(MIN_VOLUME, min(MAX_VOLUME, int(volume)))
+        state = save({"enabled": load()["enabled"],
+                      "volume": max(MIN_VOLUME, min(MAX_VOLUME, int(volume)))})
         self._volume_applied = False
-        return save(state)
+        if not self.virtual:
+            self.apply_volume(force=True)
+        return state
 
     def _run(self, command: list[str], timeout: float) -> subprocess.CompletedProcess | None:
         """Run a short ALSA helper; failures never reach the launcher."""
@@ -295,31 +351,126 @@ class Sound:
         self._volume_applied = ok
         return ok
 
+    def _start_hold(self) -> bool:
+        """Open (or reuse) the physical raw PCM stream that carries all cues."""
+        if self.virtual or self._closed:
+            return False
+        with self._lock:
+            if not load()["enabled"]:
+                return False
+            proc = self._hold_proc
+            if proc is not None and proc.poll() is None:
+                return True
+            self.configure_route(force=True)
+            if not self._volume_applied:
+                self.apply_volume(force=True)
+            try:
+                proc = subprocess.Popen(
+                    HOLD_COMMAND, stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    close_fds=True)
+            except (OSError, ValueError):
+                return False
+            self._hold_proc = proc
+            # Opening the PCM creates the ES8389 softvol control. Retry now so
+            # the held stream uses the configured volume from the first cue.
+            if not self._volume_applied:
+                self.apply_volume(force=True)
+            if not self._route_ready:
+                self.configure_route(force=True)
+            if self._hold_thread is None or not self._hold_thread.is_alive():
+                self._stop.clear()
+                self._hold_thread = threading.Thread(
+                    target=self._hold_worker, name="darkcard-audio-hold",
+                    daemon=True)
+                self._hold_thread.start()
+            return True
+
+    def _hold_worker(self) -> None:
+        """Keep the PCM fed with silence and splice queued cues into it."""
+        while not self._stop.is_set():
+            if self._closed:
+                return
+            if not load()["enabled"]:
+                self._close_hold()
+                time.sleep(0.1)
+                continue
+            if not self._start_hold():
+                time.sleep(HOLD_RETRY_SECONDS)
+                continue
+            try:
+                with self._lock:
+                    if not self._pending and self._queue:
+                        self._pending = self._queue.popleft()
+                    if self._pending:
+                        chunk = self._pending[:HOLD_CHUNK]
+                        self._pending = self._pending[len(chunk):]
+                    else:
+                        chunk = SILENCE
+                    proc = self._hold_proc
+                if proc is None or proc.poll() is not None:
+                    self._close_hold()
+                    continue
+                if chunk and proc.stdin is not None:
+                    proc.stdin.write(chunk)
+                    proc.stdin.flush()
+            except (AttributeError, BrokenPipeError, OSError, ValueError):
+                self._close_hold()
+            time.sleep(HOLD_CHUNK_SECONDS)
+
+    def _close_hold(self) -> None:
+        """Stop the held PCM stream; safe to call repeatedly."""
+        with self._lock:
+            proc = self._hold_proc
+            self._hold_proc = None
+            self._queue.clear()
+            self._pending = b""
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.0)
+                except (OSError, subprocess.SubprocessError):
+                    proc.kill()
+        except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+            pass
+
+    def close(self) -> None:
+        """Release the held stream when a launcher instance shuts down."""
+        self._closed = True
+        self._stop.set()
+        self._close_hold()
+        thread = self._hold_thread
+        if (thread is not None and thread.is_alive() and
+                threading.current_thread() is not thread):
+            try:
+                thread.join(timeout=1.0)
+            except RuntimeError:
+                pass
+
     def test(self, cue: str = "scan") -> tuple[bool, str]:
-        """Synchronously play one cue and report what ALSA accepted."""
+        """Queue one cue into the held stream and report ALSA startup status."""
         if self.virtual:
             return False, "VIRTUAL SILENT"
         if cue not in CUES:
             return False, "BAD CUE"
         if not load()["enabled"]:
             return False, "SOUND OFF"
-        wav = ensure(cue)
-        if wav is None:
+        frames = _cue_frames(cue)
+        if frames is None:
             return False, "WAV FAILED"
         route_ok = self.configure_route(force=True)
         volume_ok = self.apply_volume(force=True)
-        result = self._run(["aplay", "-q", "-D", "default", str(wav)], 6.0)
-        if result is None:
+        if not self._start_hold():
             return False, "APLAY MISSING"
-        if result.returncode not in (0, None):
-            detail = (result.stderr or result.stdout or b"")
-            if isinstance(detail, str):
-                lines = detail.strip().splitlines()
-            else:
-                lines = detail.decode("utf-8", "replace").strip().splitlines()
-            return False, (lines[-1][:36] if lines else "APLAY FAILED")
+        with self._lock:
+            self._queue.append(frames)
         if not route_ok or not volume_ok:
-            # The ES8389 softvol control can appear only after this first PCM
+            # The ES8389 softvol control can appear only after the first PCM
             # open, so retry now instead of reporting a false mixer failure.
             if not volume_ok:
                 volume_ok = self.apply_volume(force=True)
@@ -330,44 +481,29 @@ class Sound:
             return True, "PLAYED / MIXER RETRY"
         return True, "TEST SENT"
 
-    def _reap(self) -> None:
-        while self._children:
-            child = self._children[0]
-            poll = getattr(child, "poll", None)
-            if poll is None or poll() is None:
-                return
-            self._children.popleft()
-
     def play(self, cue: str) -> bool:
-        """Play one cue if enabled and not debounced. Never blocks or raises."""
+        """Queue one cue if enabled and not debounced. Never blocks or raises."""
         if self.virtual:
             return False
         if cue not in CUES:
             return False
         state = load()
         if not state["enabled"]:
+            self._close_hold()
             return False
         now = time.monotonic()
         if now - self._last.get(cue, now - 10.0) < DEBOUNCE.get(cue, 0.1):
             return False
         self._last[cue] = now
-        self._reap()
-        wav = ensure(cue)
-        if wav is None:
+        frames = _cue_frames(cue)
+        if frames is None:
             return False
-        self.configure_route()
-        self.apply_volume()
-        command = ["aplay", "-q", "-D", "default", str(wav)]
-        try:
-            self._children.append(subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, close_fds=True))
-        except (OSError, ValueError):
+        if not self._start_hold():
             return False
-        # Opening the PCM creates the ES8389 softvol control. Retry immediately
-        # so the next cue (and the SOUND test) uses the configured volume.
+        with self._lock:
+            self._queue.append(frames)
         if not self._volume_applied:
             self.apply_volume(force=True)
         if not self._route_ready:
-            self.configure_route()
+            self.configure_route(force=True)
         return True

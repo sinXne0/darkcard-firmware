@@ -1904,9 +1904,9 @@ with tempfile.TemporaryDirectory() as td:
 os.environ["DARKCARD_DATA"] = _SETUP_DATA.name
 onboarding._data()
 
-# UI sounds: generated 48 kHz stereo WAVs, audible default volume, forced
-# ES8389 speaker route, mixer retries and no hardware access from virtual
-# sessions.
+# UI sounds: generated 48 kHz stereo WAVs, audible default volume, a held raw
+# PCM stream that keeps the ES8389 speaker route powered, mixer retries and no
+# hardware access from virtual sessions.
 sound_source = Path(sound.__file__).read_text()
 check("sound settings item", "SOUND" in launcher.SETTINGS_ITEMS, True)
 check("sound default volume", sound.DEFAULT_VOLUME, 90)
@@ -1917,7 +1917,11 @@ check("sound cues present", all(cue in sound.CUES for cue in (
     "nav", "select", "back", "error", "pin", "scan", "done", "capture",
     "capture_done", "ota", "boot")), True)
 check("sound uses quiet aplay",
-      '["aplay", "-q", "-D", "default", str(wav)]' in sound_source, True)
+      '"aplay", "-q", "-D", "default"' in sound_source, True)
+check("sound keeps a raw PCM stream open", all(text in sound_source for text in (
+      "HOLD_COMMAND", '"-t", "raw"', "def _hold_worker")), True)
+check("sound queues cues into held stream", all(text in sound_source for text in (
+      "def _cue_frames", "self._queue.append(frames)")), True)
 check("sound route enables speaker", all(text in sound_source for text in (
     '"Speaker", "on"', '"DACL", "200"', '"DACR", "200"',
     '"Speaker Switch", "on"', "name=Speaker Switch",
@@ -1981,14 +1985,47 @@ with tempfile.TemporaryDirectory() as td:
     spawned: list = []
     mixer: list[list[str]] = []
 
+    class FakeStdin:
+        def write(self, data):
+            return len(data)
+
+        def flush(self):
+            pass
+
+        def close(self):
+            pass
+
     class FakeSoundPopen:
         def __init__(self, command, **kwargs):
             self.command = command
             self.kwargs = kwargs
+            self.stdin = FakeStdin()
             spawned.append(self)
 
         def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
             return 0
+
+        def kill(self):
+            pass
+
+    class FakeSoundThread:
+        def __init__(self, target=None, name=None, daemon=None):
+            self._alive = False
+
+        def start(self):
+            self._alive = True
+
+        def is_alive(self):
+            return self._alive
+
+        def join(self, timeout=None):
+            self._alive = False
 
     class FakeSoundResult:
         def __init__(self, returncode=0, stderr=b""):
@@ -2006,18 +2043,25 @@ with tempfile.TemporaryDirectory() as td:
         return FakeSoundResult(0, b"")
 
     real_popen, real_sound_run = sound.subprocess.Popen, sound.subprocess.run
+    real_thread = sound.threading.Thread
     real_monotonic = sound.time.monotonic
     clock = [100.0]
     sound.subprocess.Popen = FakeSoundPopen
     sound.subprocess.run = fake_sound_run
+    sound.threading.Thread = FakeSoundThread
     sound.time.monotonic = lambda: clock[0]
     try:
         player = sound.Sound()
-        check("sound plays a cue", player.play("nav"), True)
-        check("aplay command", spawned[-1].command,
-              ["aplay", "-q", "-D", "default", str(wav)])
+        check("one physical PCM stream held", len(spawned), 1)
+        check("held aplay command", spawned[-1].command, sound.HOLD_COMMAND)
+        check("held aplay stdin is a pipe", spawned[-1].kwargs["stdin"],
+              sound.subprocess.PIPE)
         check("aplay output detached", spawned[-1].kwargs["stdout"],
               sound.subprocess.DEVNULL)
+        check("sound plays a cue", player.play("nav"), True)
+        check("cue queued into held stream",
+              player._queue[-1] == sound._cue_frames("nav"), True)
+        check("no extra aplay for cue", len(spawned), 1)
         check("speaker route forced", all(control in mixer for control in (
               ["amixer", "-q", "-D", "default", "sset", "Speaker", "on"],
               ["amixer", "-q", "-D", "default", "sset", "DACL", "200"],
@@ -2038,29 +2082,26 @@ with tempfile.TemporaryDirectory() as td:
         check("volume clamps high", player.set_volume(120)["volume"], 100)
         check("volume clamps low", player.set_volume(10)["volume"], 20)
         check("volume saved", sound.load()["volume"], 20)
-        check("aplay never waited", len(spawned), 2)
         check("sound test reports success", player.test("scan"),
               (True, "TEST SENT"))
-        check("sound test played a cue",
-              [c for c in mixer if c[0] == "aplay"][-1],
-              ["aplay", "-q", "-D", "default", str(sound.wav_path("scan"))])
+        check("sound test queues a cue",
+              player._queue[-1] == sound._cue_frames("scan"), True)
 
-        def fake_aplay_fail(command, **kwargs):
-            mixer.append(list(command))
-            if command[0] == "aplay":
-                return FakeSoundResult(1, b"ALSA lib: Device busy\n")
-            return FakeSoundResult(0, b"")
+        def fail_popen(*args, **kwargs):
+            raise OSError("aplay missing")
 
-        sound.subprocess.run = fake_aplay_fail
+        player._close_hold()
+        sound.subprocess.Popen = fail_popen
         try:
-            ok, status = player.test("scan")
-            check("sound test reports ALSA failure",
-                  (ok, "Device busy" in status), (False, True))
+            check("sound test reports ALSA failure", player.test("scan"),
+                  (False, "APLAY MISSING"))
         finally:
-            sound.subprocess.run = fake_sound_run
+            sound.subprocess.Popen = FakeSoundPopen
+        player.close()
     finally:
         sound.subprocess.Popen = real_popen
         sound.subprocess.run = real_sound_run
+        sound.threading.Thread = real_thread
         sound.time.monotonic = real_monotonic
 
     played: list[str] = []
