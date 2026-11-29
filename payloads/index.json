@@ -192,24 +192,24 @@
     {
       "id": "wardrive",
       "name": "Wardrive",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "author": "DarkCard Project",
-      "description": "GPS-tagged wardriving with or without an Alfa adapter: monitor capture with managed and NetworkManager fallback, Bluetooth LE and aux captures, capture settings, deduplicated WiGLE CSV and GeoJSON export into the active case, and validated WiGLE/WDGoWars uploads with retry and signed JSON.",
+      "description": "GPS-tagged wardriving with or without an Alfa adapter: faster cached capture, unnamed BLE and RSSI collection, probe evidence, cloaked SSID recovery, confidence-scored WiGLE CSV/GeoJSON case export, a richer native LCD dashboard with live web panel, and validated WiGLE/WDGoWars uploads with retry and signed JSON.",
       "category": "wireless",
       "path": "wireless/wardrive",
       "entry": "main.py",
       "files": {
         "README.md": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/README.md",
-          "sha256": "943027ab6fdec6dce979e0645a284e57d1f600c0dc5e6c820887c2eca081c426"
+          "sha256": "cd59ab050bea69ce36fc976e08dd08e8dc4cff7e57411252acaaea571936c0f7"
         },
         "main.py": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/main.py",
-          "sha256": "6696a0f84e9dd2462b64f9e6302106850b18536a1598eba736c94eb07db36d3c"
+          "sha256": "49b5127077f660d6f1c1db4a418ef87cd6272501826284ac8426733f1814edae"
         },
         "payload.json": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/payload.json",
-          "sha256": "c0328f4c8b84630e93b8faa964096d8d451a36f4b330796fd7e81f68431b6e4f"
+          "sha256": "200195744363a00bc2c303842fba790fc5325bc0f925da9e5d0af5b05d36e7e4"
         }
       }
     }

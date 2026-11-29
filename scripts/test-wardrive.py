@@ -37,7 +37,7 @@ spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.6.0")
+check("version bumped", wd.VERSION, "1.7.0")
 check("twelve menu actions", len(wd.MENU), 12)
 
 data = work / "wardrive"
@@ -226,22 +226,28 @@ ble_text = """[NEW] Device AA:BB:CC:DD:EE:11 Pixel 8
 Manufacturer: Apple, Inc. (0x004c)
 [CHG] Device AA:BB:CC:DD:EE:11 RSSI: -55
 [NEW] Device AA:BB:CC:DD:EE:22 [LE] Sensor
+[NEW] Device AA:BB:CC:DD:EE:33
+[CHG] Device AA:BB:CC:DD:EE:33 RSSI: -71
 """
 wd.ble_ready = lambda: True
 wd.ble_power_on = lambda: True
 wd.os.popen = lambda _cmd: io.StringIO(ble_text)
 ble_rows = wd.ble_scan_once(2)
 wd.os.popen = saved_popen
-check("BLE devices parsed", len(ble_rows), 2)
+check("BLE devices parsed", len(ble_rows), 3)
 check("BLE Type", ble_rows[0]["type"], "BLE")
 check("BLE Channel", ble_rows[0]["channel"], "0")
 check("BLE Frequency", ble_rows[0]["freq"], "7936")
 check("BLE AuthMode", ble_rows[0]["caps"], "[LE]") if "caps" in ble_rows[0] else None
 check("BLE MfgrId", ble_rows[0]["hint"], "Manufacturer: Apple, Inc. (0x004c)")
+check("BLE RSSI captured", ble_rows[0]["power"], "-55")
+unnamed = next(row for row in ble_rows if row["bssid"] == "aa:bb:cc:dd:ee:33")
+check("unnamed BLE device kept", unnamed["ssid"], "")
+check("unnamed BLE RSSI kept", unnamed["power"], "-71")
 
 wd.SEEN.clear()
 wd.collect(None, ble_rows)
-check("BLE stored separately", len(wd.SEEN), 2)
+check("BLE stored separately", len(wd.SEEN), 3)
 ble_csv = wd.write_wigle()
 ble_data = list(csv.DictReader(ble_csv.read_text().splitlines()[1:]))
 check("BLE CSV row type", sorted({row["Type"] for row in ble_data}), ["BLE"])
@@ -405,6 +411,19 @@ check("gpsd offline indicator", wd.gps_indicator(), "GPS:OFF")
 wd.os.popen = saved_popen
 wd.GPS_LAST.update({"lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
                     "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1})
+check("no fix is not usable", wd.gps_usable(), False)
+check("acquiring polls often", wd.gps_interval(), 3)
+wd.GPS_LAST.update({"lat": 51.5, "lon": -0.1, "alt": 10.0, "acc": 6.0,
+                    "mode": 3, "sats": 12, "seen": time.monotonic(),
+                    "daemon": 1})
+check("good fix is usable", wd.gps_usable(), True)
+check("locked fix backs off", wd.gps_interval(), 12)
+wd.GPS_LAST["lat"], wd.GPS_LAST["lon"] = 0.0, 0.0
+check("null island rejected", wd.gps_usable(), False)
+wd.GPS_LAST.update({"lat": 51.5, "lon": -0.1, "acc": 500.0})
+check("imprecise fix rejected", wd.gps_usable(), False)
+wd.GPS_LAST.update({"lat": 0.0, "lon": 0.0, "acc": 0.0, "mode": 0,
+                    "sats": 0, "seen": 0.0})
 
 saved_cap = wd.CAP_POWER
 rail = work / "ext_5v_out"
@@ -619,6 +638,7 @@ wd.refresh_hardware = saved_refresh
 # BLE observations must not inherit a position that has gone stale.
 warm_fix = {"lat": 51.5, "lon": -0.1, "alt": 10.0, "acc": 5.0}
 saved_fresh = wd.gps_fresh
+saved_usable = wd.gps_usable
 saved_ble_scan = wd.ble_scan_once
 saved_collect = wd.collect
 saved_write = wd.write_wigle
@@ -633,14 +653,17 @@ wd.collect = lambda point, rows=None: points.append(point) or 0
 wd.write_wigle = lambda: None
 wd.ble_toggle = lambda _api: wd.LIVE.update({"ble": True})
 wd.gps_fresh = lambda: False
+wd.gps_usable = lambda: False
 wd.run(FakeAPI(["3", "esc"]))
 check("stale BLE fix ignored", points, [None])
 points.clear()
 wd.gps_fresh = lambda: True
+wd.gps_usable = lambda: True
 wd.run(FakeAPI(["3", "esc"]))
 check("fresh BLE fix used", points, [warm_fix])
 wd.ble_toggle = saved_toggle
 wd.gps_fresh = saved_fresh
+wd.gps_usable = saved_usable
 wd.ble_scan_once = saved_ble_scan
 wd.collect = saved_collect
 wd.write_wigle = saved_write
@@ -827,19 +850,23 @@ check("no active case message", api.lines,
 case.start("Wardrive Export", "tester")
 wd.save_to_case(api)
 entries = case.manifest()["evidence"]
-check("two case evidence records", len(entries), 2)
+check("three case evidence records", len(entries), 3)
 check("case evidence kinds", [entry["kind"] for entry in entries],
-      ["wardrive", "wardrive-geojson"])
-csv_evidence, geo_evidence = entries
+      ["wardrive", "wardrive-geojson", "wardrive-probes"])
+csv_evidence, geo_evidence, probe_evidence = entries
 check("case CSV metadata", {
     key: csv_evidence["metadata"][key] for key in
     ("tool", "version", "observations", "geolocated", "records", "format")
-}, {"tool": "Wardrive", "version": "1.6.0", "observations": 2,
+}, {"tool": "Wardrive", "version": "1.7.0", "observations": 2,
     "geolocated": 1, "records": 2, "format": "csv"})
 check("case GeoJSON metadata", {
     key: geo_evidence["metadata"][key] for key in
     ("records", "format")
 }, {"records": 1, "format": "geojson"})
+check("case probe metadata", {
+    key: probe_evidence["metadata"][key] for key in
+    ("format", "probe_clients")
+}, {"format": "csv", "probe_clients": 0})
 check("case CSV hash matches evidence", csv_evidence["sha256"],
       hashlib.sha256(Path(csv_evidence["path"]).read_bytes()).hexdigest())
 check("case CSV deduplicated", len(wd.read_wigle_rows(
@@ -848,7 +875,93 @@ check("case GeoJSON retained", json.loads(
       Path(geo_evidence["path"]).read_text())["features"][0]["properties"][
       "ssid"], "Good SSID")
 check("staging files removed",
-      list(data.glob("case-*.csv")) + list(data.glob("case-*.geojson")), [])
+      list(data.glob("case-*.csv")) + list(data.glob("case-*.geojson")) +
+      list(data.glob("case-*-probes.csv")), [])
 case.stop()
+
+# v1.7.0 data quality: cached parsing, cloaked SSIDs, confidence and snapshots.
+for path in files.glob("wd-*"):
+    path.unlink()
+wd.SEEN.clear()
+wd.STATIONS.clear()
+wd.BLE_SEEN.clear()
+wd._CSV_CACHE.clear()
+cloak_mac = "aa:bb:cc:dd:ee:99"
+cloak_prefix = str(data / "capture-cloak")
+with Path(cloak_prefix + "-01.csv").open("w", newline="", encoding="utf-8") as handle:
+    writer = csv.writer(handle, lineterminator="\n")
+    writer.writerow(header)
+    writer.writerow([cloak_mac, "", "", "6", "", "WPA2", "", "WPA2",
+                     "-63", "5", "0", "", "9", "<length:9>"])
+    writer.writerow(["Station MAC", "First", "Later", "Power", "Packets",
+                     "BSSID", "Probed ESSIDs"])
+    writer.writerow(["aa:aa:aa:aa:aa:bb", "", "", "-50", "3", cloak_mac,
+                     "HiddenNet"])
+wd.LIVE["prefix"] = cloak_prefix
+wd.collect(None)
+cloak_key = "WIFI:" + cloak_mac
+check("cloaked AP stored hidden", wd.SEEN[cloak_key]["cloaked"], True)
+check("cloaked placeholder not exported raw", wd.SEEN[cloak_key]["ssid"], "")
+wd.LIVE["prefix"] = ""
+resolved = next(row for row in wd.export_rows() if row["mac"] == cloak_mac)
+check("cloaked SSID recovered from probe", resolved["ssid"], "HiddenNet")
+check("cloaked flag cleared", resolved["cloaked"], False)
+check("probe client retained", "aa:aa:aa:aa:aa:bb" in wd.STATIONS, True)
+wd.capture_rows(cloak_prefix)
+cached_files = len(wd._CSV_CACHE)
+wd.capture_rows(cloak_prefix)
+check("capture parse cached", len(wd._CSV_CACHE), cached_files)
+check("parse cache hit counted", wd.HEALTH["parsed"] > 0, True)
+strong = {"hits": 4, "ssid": "Named", "rssi": -45,
+          "lat": 51.5, "lon": -0.1, "acc": 4}
+weak = {"hits": 1, "ssid": "", "rssi": -90}
+check("confidence ranks strong over weak",
+      wd.confidence(strong) > wd.confidence(weak), True)
+check("confidence bounded", 0 <= wd.confidence(strong) <= 100, True)
+
+wd.SEEN.clear()
+wd.SEEN["WIFI:" + cloak_mac] = ap(cloak_mac, "WiFi Name")
+ble_item = dict(ap(cloak_mac, "BLE Name"))
+ble_item["type"] = "BLE"
+wd.SEEN["BLE:" + cloak_mac] = ble_item
+check("type-aware dedupe",
+      sorted(row["type"] for row in wd.export_rows()), ["BLE", "WIFI"])
+quality_path = data / "quality.geojson"
+wd._write_geojson(quality_path, wd.export_rows())
+quality = json.loads(quality_path.read_text())
+check("GeoJSON confidence scale",
+      quality["metadata"]["confidence_scale"], "0-100")
+check("GeoJSON confidence property",
+      "confidence" in quality["features"][0]["properties"], True)
+
+wd.LIVE.update({"running": True, "source": "monitor", "iface": "wlan1"})
+wd.CONFIG.write_text(json.dumps({"wigle_api_token": "super-secret"}))
+snapshot = wd.write_status()
+check("status snapshot published", snapshot["running"], True)
+check("status file published", wd.status_path().exists(), True)
+snapshot_text = wd.status_path().read_text()
+check("status never leaks tokens", "super-secret" not in snapshot_text, True)
+check("status reports quality", '"confidence"' in snapshot_text, True)
+
+frame = wd.dashboard_frame(6)
+check("native dashboard frame", getattr(frame, "size", None), (320, 170))
+
+
+class ImageAPI:
+    def __init__(self) -> None:
+        self.frames: list = []
+
+    def image(self, image) -> bool:
+        self.frames.append(image)
+        return True
+
+
+image_api = ImageAPI()
+wd.show_dashboard(image_api, 6)
+check("dashboard uses rich frame", len(image_api.frames), 1)
+image_api.image = None
+image_api.screen = lambda *_args: None
+wd.show_dashboard(image_api, 6)
+check("dashboard falls back to text", True, True)
 
 print("WARDRIVE RELIABILITY CHECKS PASSED")

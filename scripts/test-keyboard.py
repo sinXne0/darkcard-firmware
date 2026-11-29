@@ -1724,6 +1724,17 @@ check("wardrive last upload state", 'LIVE["last_upload"]' in wardrive_src, True)
 check("payload API eight rows",
       "lines[:8]" in Path(payloads.__file__).read_text(), True)
 
+# Rich payload frames use the same Screen contract, so the web mirror sees them.
+check("payload image API", hasattr(payloads.PayloadAPI, "image"), True)
+image_screen = webdevice.WebScreen()
+image_api = payloads.PayloadAPI(types.SimpleNamespace(screen=image_screen))
+image_before = image_screen.png()[1]
+good_frame = launcher.Image.new("RGB", (launcher.W, launcher.H), (1, 2, 3))
+check("payload image accepted", image_api.image(good_frame), True)
+check("payload image mirrored", image_screen.png()[1] > image_before, True)
+bad_frame = launcher.Image.new("RGB", (10, 10), (1, 2, 3))
+check("wrong payload frame rejected", image_api.image(bad_frame), False)
+
 # Kali terminal capability: full keyboard translation and ANSI rendering.
 check("terminal API", hasattr(payloads.PayloadAPI, "terminal"), True)
 check("terminal key q", terminal.key_to_bytes("q", {}), b"q")

@@ -23,12 +23,33 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 # A process may be restarted quickly during one drive. A counter keeps capture
 # and CSV paths unique even when two actions land in the same second.
 _COUNTER = 0
 _STARTING = False
+
+# Data-quality thresholds. A fix is only attached to an observation when its
+# reported accuracy is good enough to be useful on a map; a weak or ancient fix
+# would quietly corrupt an otherwise clean drive.
+GPS_MAX_ACC = 200.0
+GPS_FRESH_SECONDS = 20.0
+BLE_MIN_INTERVAL = 18.0
+
+# Hot-path caching. The UI redraws roughly seven times a second; probing `iw`,
+# reading the config and globbing the evidence dir on every frame wasted CPU
+# and battery. Cached probes use short TTLs and are invalidated on writes.
+CACHE_TTL = {"interfaces": 5.0, "config": 2.0, "files": 1.0}
+_CACHE: dict[str, tuple] = {}
+_CSV_CACHE: dict[str, tuple] = {}
+
+# Capture-health counters and a short RSSI trace for the native dashboard.
+HEALTH: dict[str, float] = {
+    "ticks": 0.0, "rows": 0.0, "parsed": 0.0, "parse_ms": 0.0,
+    "gps_fixes": 0.0, "ble_scans": 0.0, "writes": 0.0, "last_capture": 0.0,
+}
+RSSI_HISTORY: list[int] = []
 
 
 def data_root() -> Path:
@@ -44,6 +65,7 @@ CONFIG = DATA / "config.json"
 LOG = DATA / "airodump.log"
 PID = DATA / "airodump.pid"
 STATE = DATA / "state.json"
+STATUS_FILE = DATA / "status.json"
 BLE_LOG = DATA / "ble.log"
 BLE_PID = DATA / "ble.pid"
 
@@ -102,12 +124,19 @@ def ensure_dirs() -> None:
 
 
 def load_config() -> dict:
+    # Key the cache on the file's identity, not only on a timer: a token saved
+    # in the browser is visible to the next payload tick immediately, and an
+    # unchanged config is never re-read during the seven-per-second redraw.
+    marker = _config_marker()
+    entry = _CACHE.get("config")
+    if entry is not None and entry[1] == marker:
+        return dict(entry[2])
     try:
         value = json.loads(CONFIG.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
-            return {}
+            value = {}
     except (OSError, ValueError):
-        return {}
+        value = {}
     # Hand-edited or older configs can hold numbers/lists; keep the UI and
     # upload paths from crashing on values that should be strings.
     for key in ("wigle_api_name", "wigle_api_token", "wigle_token",
@@ -115,7 +144,8 @@ def load_config() -> dict:
                 "wardrive_band", "wardrive_dwell", "wardrive_channels"):
         if value.get(key) is not None:
             value[key] = str(value[key])
-    return value
+    _CACHE["config"] = (time.monotonic(), marker, value)
+    return dict(value)
 
 
 def capture_config() -> dict:
@@ -164,6 +194,7 @@ def save_config(cfg: dict) -> None:
                 json.dump(cfg, handle, indent=2)
                 handle.write("\n")
             os.replace(tmp, CONFIG)
+            cache_clear("config")
         finally:
             try:
                 tmp.unlink()
@@ -225,6 +256,37 @@ def as_float(value) -> float:
         return float(value or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+# -- caching ----------------------------------------------------------------
+
+def cached(key: str, producer, ttl: float | None = None):
+    """Return a short-lived cached value, refreshing it when the TTL expires."""
+    now = time.monotonic()
+    entry = _CACHE.get(key)
+    if entry is not None and now - entry[0] <= (
+            CACHE_TTL.get(key, 1.0) if ttl is None else ttl):
+        return entry[1]
+    value = producer()
+    _CACHE[key] = (now, value)
+    return value
+
+
+def cache_clear(*keys: str) -> None:
+    """Invalidate one key, or the whole cache when called without keys."""
+    if keys:
+        for key in keys:
+            _CACHE.pop(key, None)
+    else:
+        _CACHE.clear()
+
+
+def _config_marker() -> tuple:
+    try:
+        info = CONFIG.stat()
+        return (info.st_mtime_ns, info.st_size)
+    except OSError:
+        return (0, 0)
 
 
 def local_to_utc(value: str) -> str:
@@ -366,7 +428,7 @@ def mfgr_id(mac: str, hint: str = "") -> str:
     return OUI_MFGR.get(str(mac or "").replace(":", "").lower()[:6], "")
 
 
-def interfaces() -> list[str]:
+def _interfaces_probe() -> list[str]:
     output = os.popen("iw dev 2>/dev/null").read()
     found = []
     for line in output.splitlines():
@@ -376,6 +438,10 @@ def interfaces() -> list[str]:
             if len(parts) > 1:
                 found.append(parts[1])
     return found or ["wlan0"]
+
+
+def interfaces() -> list[str]:
+    return cached("interfaces", _interfaces_probe)
 
 
 def default_adapter() -> str:
@@ -394,6 +460,8 @@ def set_monitor(iface: str, enabled: bool) -> bool:
     leave it usable for managed scans and NetworkManager.
     """
     wanted = "monitor" if enabled else "managed"
+    key = "adapter:" + iface
+    cache_clear(key)
     if adapter_info(iface).get("mode", "") == wanted:
         return True
     name = quote(iface)
@@ -405,10 +473,11 @@ def set_monitor(iface: str, enabled: bool) -> bool:
     )
     if not ok:
         return False
+    cache_clear(key)
     return adapter_info(iface).get("mode", "") == wanted
 
 
-def adapter_info(iface: str) -> dict:
+def _adapter_probe(iface: str) -> dict:
     """Read the kernel's view of one Wi-Fi adapter without touching it."""
     info = {"mode": "", "state": "", "driver": ""}
     output = os.popen(f"iw dev {quote(iface)} info 2>/dev/null").read()
@@ -427,6 +496,10 @@ def adapter_info(iface: str) -> dict:
     except OSError:
         pass
     return info
+
+
+def adapter_info(iface: str) -> dict:
+    return cached("adapter:" + iface, lambda: _adapter_probe(iface))
 
 
 def adapter_label(driver: str) -> str:
@@ -505,39 +578,59 @@ def ble_power_on() -> bool:
 
 
 def ble_scan_once(seconds: int = 8) -> list[dict]:
-    """Parse one bounded `bluetoothctl scan le` run into WiGLE BLE rows."""
+    """Parse one bounded `bluetoothctl scan le` run into WiGLE BLE rows.
+
+    Unnamed advertisements are kept too: a device without a friendly name is
+    still a real observation, and its RSSI and company ID remain useful. Older
+    code silently dropped every device that had no name line.
+    """
     if not ble_ready() or not ble_power_on():
         return []
     ensure_dirs()
     output = os.popen(
         f"timeout {max(2, int(seconds))} bluetoothctl scan le 2>&1").read()
-    names: dict[str, str] = {}
-    hints: dict[str, str] = {}
+    devices: dict[str, dict] = {}
     last_mac = ""
     for line in output.splitlines():
         lowered = line.lower()
         found = re.search(MAC_RE, line)
         if found:
             last_mac = found.group(0).lower()
+            devices.setdefault(last_mac, {"name": "", "rssi": "", "hint": ""})
         # BlueZ prints company identification on a continuation line with no
         # MAC. Attach it to the device that was just reported so MfgrId is
         # populated in the WiGLE CSV instead of silently lost.
         if "manufacturer" in lowered:
             if last_mac:
-                hints[last_mac] = line.strip()
+                devices[last_mac]["hint"] = line.strip()
             continue
         if not found or "device" not in lowered:
             continue
-        tail = line.split(last_mac, 1)[-1].strip()
-        if tail and "rssi" not in lowered:
-            names[last_mac] = tail.strip("[]")
+        entry = devices[last_mac]
+        # Split on the MAC exactly as printed: BlueZ uppercases it, while the
+        # dictionary key is lowercased for WiGLE output.
+        tail = line.split(found.group(0), 1)[-1].strip()
+        rssi = re.search(r"rssi:\s*(-?\d+)", lowered)
+        if rssi:
+            entry["rssi"] = rssi.group(1)
+            continue
+        name = re.match(r"^name:\s*(.+)$", tail, re.IGNORECASE)
+        if name:
+            entry["name"] = name.group(1).strip()[:32]
+            continue
+        if tail and not entry["name"]:
+            tail = re.sub(r"^\[le\]\s*", "", tail, flags=re.IGNORECASE)
+            if tail:
+                entry["name"] = tail.strip("[]")[:32]
     rows: list[dict] = []
-    for mac in sorted(names):
+    for mac in sorted(devices):
+        info = devices[mac]
         rows.append({
-            "type": "BLE", "bssid": mac, "ssid": names[mac][:32],
+            "type": "BLE", "bssid": mac, "ssid": info["name"],
             "auth": "[LE]", "first": utc_now(), "channel": "0",
-            "freq": "7936", "power": "", "hint": hints.get(mac, ""),
+            "freq": "7936", "power": info["rssi"], "hint": info["hint"],
         })
+    HEALTH["ble_scans"] += 1
     return rows
 
 
@@ -565,10 +658,15 @@ def ble_indicator() -> str:
 
 
 def refresh_hardware() -> dict | None:
-    """Sample GPS and adapter state once per menu refresh."""
+    """Sample GPS and adapter state once per menu refresh.
+
+    Only a fresh, accurate fix is returned for tagging; a weak fix still shows
+    in GPS STATUS but must not be written into observation coordinates.
+    """
     fix = poll_gps()
+    point = fix if gps_usable() else None
     HARDWARE.update(adapter_info(LIVE.get("iface") or default_adapter()))
-    return fix
+    return point
 
 
 # -- GPS -------------------------------------------------------------------
@@ -647,22 +745,29 @@ def poll_gps() -> dict | None:
                 continue
             if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                 continue
+            # (0, 0) is the gpsd "unknown position" sentinel, not a fix in the
+            # Atlantic. Tagging drives with it used to create a clean-looking
+            # but completely false cluster on the map.
+            if lat == 0.0 and lon == 0.0:
+                continue
             try:
                 epx = float(report.get("epx") or 0.0)
                 epy = float(report.get("epy") or 0.0)
                 alt = float(report.get("alt") or 0.0)
             except (TypeError, ValueError):
                 epx, epy, alt = 0.0, 0.0, 0.0
+            accuracy = max(epx, epy)
             fix = {
                 "lat": lat, "lon": lon,
                 "alt": alt if -1000 <= alt <= 20000 else 0.0,
-                "acc": max(epx, epy) if 0 <= max(epx, epy) <= 1000 else 0.0,
+                "acc": accuracy if 0 <= accuracy <= 1000 else 0.0,
             }
     now = time.monotonic()
     GPS_LAST["daemon"] = 0.0 if saw_error else 1.0
     if fix:
         GPS_LAST.update(fix)
         GPS_LAST["seen"] = now
+        HEALTH["gps_fixes"] += 1
         return fix
     if saw_report:
         GPS_LAST["seen"] = now
@@ -673,7 +778,26 @@ def gps_fresh() -> bool:
     # A freshly booted device has a monotonic clock near zero. Without the
     # explicit "never seen" guard, the first 20s would look like a live fix.
     seen = float(GPS_LAST.get("seen", 0.0))
-    return seen > 0 and time.monotonic() - seen <= 20
+    return seen > 0 and time.monotonic() - seen <= GPS_FRESH_SECONDS
+
+
+def gps_usable() -> bool:
+    """True only for a fresh fix accurate enough to tag an observation."""
+    if not gps_fresh() or as_int(GPS_LAST.get("mode")) < 2:
+        return False
+    accuracy = as_float(GPS_LAST.get("acc"))
+    if accuracy > GPS_MAX_ACC:
+        return False
+    try:
+        lat, lon = float(GPS_LAST["lat"]), float(GPS_LAST["lon"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return bool(lat or lon) and -90 <= lat <= 90 and -180 <= lon <= 180
+
+
+def gps_interval() -> int:
+    """Poll gpsd often while acquiring, then back off to save the UI thread."""
+    return 3 if not gps_usable() else 12
 
 
 def gps_indicator() -> str:
@@ -702,63 +826,58 @@ def gps_label() -> str:
 
 # -- capture ---------------------------------------------------------------
 
-def capture_rows(prefix: str | None = None) -> list[dict]:
-    prefix = prefix if prefix is not None else LIVE.get("prefix", "")
-    if not prefix:
-        return []
+def is_cloaked(ssid: str) -> bool:
+    """airodump writes hidden networks as `<length:N>` (or an empty SSID)."""
+    text = str(ssid or "").strip()
+    return not text or text.startswith("<length:")
+
+
+def capture_files(prefix: str) -> list[Path]:
     base = Path(prefix)
-    rows: list[dict] = []
+    if not base.name:
+        return []
     # airodump rotates to -02.csv, -03.csv ... when a capture restarts. There
-    # is deliberately no silent size/row cutoff here: a long drive must not
-    # quietly lose the tail of a capture.
-    for path in sorted(base.parent.glob(base.name + "-*.csv")):
-        try:
-            with path.open("r", encoding="utf-8", errors="replace",
-                           newline="") as handle:
-                for row in csv.reader(handle):
-                    if not row:
-                        continue
-                    first = row[0].strip().lower()
-                    if first == "bssid":
-                        continue
-                    if first.startswith("station mac"):
-                        break
-                    if len(row) < 14 or not mac_ok(first):
-                        continue
-                    rows.append({
-                        "type": "WIFI", "bssid": first,
-                        "ssid": row[13].strip(),
-                        "privacy": row[5].strip(), "auth": row[7].strip(),
-                        "channel": row[3].strip(),
-                        "power": row[8].strip(),
-                        "first": local_to_utc(row[1] if len(row) > 1 else ""),
-                    })
-        except OSError:
-            continue
-    return rows
+    # is deliberately no silent size/row cutoff: a long drive must not lose the
+    # tail of a capture.
+    return sorted(base.parent.glob(base.name + "-*.csv"))
 
 
-def station_rows(prefix: str | None = None) -> list[dict]:
-    """Read airodump's station section, including probe-request SSIDs."""
-    prefix = prefix if prefix is not None else LIVE.get("prefix", "")
-    if not prefix:
-        return []
-    base = Path(prefix)
-    rows: list[dict] = []
-    for path in sorted(base.parent.glob(base.name + "-*.csv")):
-        try:
-            with path.open("r", encoding="utf-8", errors="replace",
-                           newline="") as handle:
-                seen_header = False
-                for row in csv.reader(handle):
-                    if row and row[0].strip().lower().startswith("station mac"):
-                        seen_header = True
+def parse_capture_file(path: Path) -> tuple[list[dict], list[dict]]:
+    """Parse one airodump CSV once per (size, mtime), not once per UI tick.
+
+    Rotated files stop changing during a drive, so the expensive full parse is
+    done once; only the active file is re-read when airodump rewrites it.
+    """
+    try:
+        info = path.stat()
+        marker = (info.st_size, info.st_mtime_ns)
+    except OSError:
+        return [], []
+    hit = _CSV_CACHE.get(str(path))
+    if hit is not None and hit[0] == marker:
+        HEALTH["parsed"] += 1
+        return hit[1], hit[2]
+    started = time.monotonic()
+    access: list[dict] = []
+    stations: list[dict] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace",
+                       newline="") as handle:
+            seen_header = False
+            for row in csv.reader(handle):
+                if not row:
+                    continue
+                first = row[0].strip().lower()
+                if first == "bssid":
+                    continue
+                if first.startswith("station mac"):
+                    seen_header = True
+                    continue
+                if seen_header:
+                    if not mac_ok(first):
                         continue
-                    if not seen_header or not row or not mac_ok(
-                            row[0].strip()):
-                        continue
-                    rows.append({
-                        "mac": row[0].strip().lower(),
+                    stations.append({
+                        "mac": first,
                         "bssid": (row[5].strip().lower()
                                   if len(row) > 5 else ""),
                         "power": (row[3].strip() if len(row) > 3 else ""),
@@ -766,9 +885,50 @@ def station_rows(prefix: str | None = None) -> list[dict]:
                         "first": (local_to_utc(row[1])
                                   if len(row) > 1 else utc_now()),
                     })
-        except OSError:
-            continue
-    return rows
+                    continue
+                if len(row) < 14 or not mac_ok(first):
+                    continue
+                ssid = row[13].strip()
+                access.append({
+                    "type": "WIFI", "bssid": first, "ssid": ssid,
+                    "cloaked": is_cloaked(ssid),
+                    "privacy": row[5].strip(), "auth": row[7].strip(),
+                    "channel": row[3].strip(), "power": row[8].strip(),
+                    "first": local_to_utc(row[1] if len(row) > 1 else ""),
+                })
+    except OSError:
+        return [], []
+    HEALTH["parse_ms"] += (time.monotonic() - started) * 1000
+    _CSV_CACHE[str(path)] = (marker, access, stations)
+    return access, stations
+
+
+def capture_snapshot(prefix: str | None = None) -> tuple[list[dict], list[dict]]:
+    """Read APs and stations in one pass over the rotated capture files."""
+    prefix = prefix if prefix is not None else LIVE.get("prefix", "")
+    if not prefix:
+        return [], []
+    paths = capture_files(prefix)
+    valid = {str(path) for path in paths}
+    for key in list(_CSV_CACHE):
+        if key not in valid:
+            _CSV_CACHE.pop(key, None)
+    access: list[dict] = []
+    stations: list[dict] = []
+    for path in paths:
+        aps, clients = parse_capture_file(path)
+        access.extend(aps)
+        stations.extend(clients)
+    return access, stations
+
+
+def capture_rows(prefix: str | None = None) -> list[dict]:
+    return capture_snapshot(prefix)[0]
+
+
+def station_rows(prefix: str | None = None) -> list[dict]:
+    """Return airodump's station section, including probe-request SSIDs."""
+    return capture_snapshot(prefix)[1]
 
 
 def parse_iw_scan(output: str) -> list[dict]:
@@ -888,9 +1048,30 @@ def apply_fix(item: dict, point: dict) -> None:
     item["acc"] = point.get("acc", "")
 
 
+def confidence(item: dict) -> int:
+    """0-100 quality score from repeat sightings, signal and position."""
+    score = min(40, 10 * max(1, as_int(item.get("hits") or 1)))
+    ssid = str(item.get("ssid") or "").strip()
+    if ssid and not is_cloaked(ssid):
+        score += 20
+    rssi = as_int(item.get("rssi"))
+    if rssi >= -50:
+        score += 20
+    elif rssi >= -70:
+        score += 12
+    elif rssi >= -85:
+        score += 6
+    if item.get("lat") not in ("", None) and item.get("lon") not in ("", None):
+        score += 10
+        accuracy = as_float(item.get("acc"))
+        if 0 <= accuracy <= 30:
+            score += 10
+    return min(100, score)
+
+
 def collect(fix: dict | None, rows: list[dict] | None = None) -> int:
     point = fix or {}
-    observations = capture_rows()
+    observations, clients = capture_snapshot()
     if rows:
         observations.extend(rows)
     now = time.monotonic()
@@ -901,11 +1082,15 @@ def collect(fix: dict | None, rows: list[dict] | None = None) -> int:
         kind = str(row.get("type") or "WIFI").upper()
         key = row_key({**row, "bssid": mac})
         power = as_int(row.get("power"))
+        ssid = str(row.get("ssid") or "").strip()
+        cloaked = (kind == "WIFI" and
+                   (bool(row.get("cloaked")) or is_cloaked(ssid)))
         current = SEEN.get(key)
         if current is None:
             current = {
                 "type": kind, "mac": mac,
-                "ssid": str(row.get("ssid") or "").strip(),
+                "ssid": "" if cloaked else ssid,
+                "cloaked": cloaked, "hits": 1,
                 "caps": (capabilities(str(row.get("privacy") or ""),
                                       str(row.get("auth") or ""))
                          if kind == "WIFI" else "[LE]"),
@@ -923,11 +1108,15 @@ def collect(fix: dict | None, rows: list[dict] | None = None) -> int:
                 apply_fix(current, point)
             SEEN[key] = current
         else:
+            current["hits"] = as_int(current.get("hits")) + 1
             current.setdefault("mac", mac)
             if power > as_int(current.get("rssi")):
                 current["rssi"] = power
-            if row.get("ssid"):
-                current["ssid"] = str(row["ssid"]).strip()
+            # A `<length:N>` placeholder must never replace a name learned in
+            # an earlier, better observation of the same BSSID.
+            if ssid and not cloaked:
+                current["ssid"] = ssid
+                current["cloaked"] = False
             if row.get("channel"):
                 current["channel"] = str(row["channel"])
                 current["freq"] = (frequency(row["channel"])
@@ -937,14 +1126,27 @@ def collect(fix: dict | None, rows: list[dict] | None = None) -> int:
             if point and now - float(current.get("t", now)) <= 30:
                 apply_fix(current, point)
             current["t"] = now
+        if kind == "BLE":
+            previous = BLE_SEEN.get(key)
+            if previous is None or power > as_int(previous.get("rssi")):
+                BLE_SEEN[key] = {
+                    "mac": mac, "ssid": current["ssid"],
+                    "rssi": power, "mfgr": current["mfgr"],
+                }
+        if -100 <= power <= 0:
+            RSSI_HISTORY.append(power)
+            del RSSI_HISTORY[:-24]
         probes = str(row.get("probes") or "").strip()
         if probes:
             STATIONS[mac] = {
                 "bssid": str(row.get("bssid") or "").lower(),
                 "power": power, "probes": probes, "first": row.get("first"),
             }
-    for station in station_rows():
+    for station in clients:
         STATIONS[station["mac"]] = station
+    HEALTH["ticks"] += 1
+    HEALTH["rows"] += len(observations)
+    HEALTH["last_capture"] = now
     return len(SEEN)
 
 
@@ -991,6 +1193,7 @@ def write_wigle() -> Path | None:
     if not _write_wigle_rows(path, list(SEEN.values())):
         LIVE["note"] = "CSV WRITE FAIL"
         return None
+    HEALTH["writes"] += 1
     return path
 
 
@@ -1026,25 +1229,50 @@ def read_wigle_rows(path: Path) -> list[dict]:
     return result
 
 
+def reveal_cloaked(rows: list[dict]) -> list[dict]:
+    """Resolve `<length:N>` SSIDs from probe requests seen by nearby clients."""
+    hints: dict[str, list[str]] = {}
+    for station in STATIONS.values():
+        bssid = str(station.get("bssid") or "").lower()
+        if not mac_ok(bssid):
+            continue
+        for probe in str(station.get("probes") or "").split(","):
+            probe = probe.strip()
+            if probe:
+                hints.setdefault(bssid, []).append(probe)
+    for row in rows:
+        if not (row.get("cloaked") or is_cloaked(row.get("ssid", ""))):
+            continue
+        wanted = re.search(r"<length:(\d+)>", str(row.get("ssid") or ""))
+        for probe in hints.get(str(row.get("mac") or "").lower(), []):
+            if wanted is None or len(probe) == int(wanted.group(1)):
+                row["ssid"] = probe
+                row["cloaked"] = False
+                break
+    return rows
+
+
 def export_rows() -> list[dict]:
-    """Merge every saved scan and the live session, deduplicated by MAC."""
+    """Merge saved scans and the live session, deduplicated by type and MAC."""
     merged: dict[str, dict] = {}
 
     def add(row: dict) -> None:
         mac = str(row.get("mac") or "").strip().lower()
         if not mac_ok(mac):
             return
+        kind = str(row.get("type") or "WIFI").upper()
+        key = f"{kind}:{mac}"
         item = dict(row)
         item["mac"] = mac
-        current = merged.get(mac)
+        item["type"] = kind
+        current = merged.get(key)
         if current is None:
-            merged[mac] = item
+            merged[key] = item
             return
 
         def score(value: dict) -> tuple:
-            located = bool(str(value.get("lat") or "") and
-                           str(value.get("lon") or ""))
-            return (located, as_int(value.get("rssi")),
+            return (confidence(value), as_int(value.get("hits") or 1),
+                    as_int(value.get("rssi")),
                     bool(str(value.get("ssid") or "")))
 
         best = item if score(item) > score(current) else current
@@ -1052,14 +1280,14 @@ def export_rows() -> list[dict]:
                  if entry.get("first")]
         if first:
             best["first"] = min(first)
-        merged[mac] = best
+        merged[key] = best
 
     for path in csv_files():
         for row in read_wigle_rows(path):
             add(row)
     for item in SEEN.values():
         add(item)
-    return [merged[key] for key in sorted(merged)]
+    return reveal_cloaked([merged[key] for key in sorted(merged)])
 
 
 def _optional_float(value) -> float | None:
@@ -1071,6 +1299,15 @@ def _optional_float(value) -> float | None:
 
 def _write_geojson(path: Path, rows: list[dict]) -> int:
     """Write located observations as a GeoJSON FeatureCollection."""
+    probes: dict[str, list[str]] = {}
+    for station in STATIONS.values():
+        bssid = str(station.get("bssid") or "").lower()
+        if not mac_ok(bssid):
+            continue
+        for ssid in str(station.get("probes") or "").split(","):
+            ssid = ssid.strip()
+            if ssid:
+                probes.setdefault(bssid, []).append(ssid)
     features: list[dict] = []
     for row in rows:
         lat, lon = _optional_float(row.get("lat")), _optional_float(row.get("lon"))
@@ -1078,12 +1315,13 @@ def _write_geojson(path: Path, rows: list[dict]) -> int:
             continue
         if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (not lat and not lon):
             continue
+        mac = str(row.get("mac") or "").lower()
         features.append({
             "type": "Feature",
             "geometry": {"type": "Point",
                          "coordinates": [round(lon, 7), round(lat, 7)]},
             "properties": {
-                "mac": row["mac"], "ssid": row.get("ssid", ""),
+                "mac": mac, "ssid": row.get("ssid", ""),
                 "auth_mode": row.get("caps", ""),
                 "channel": row.get("channel", ""),
                 "frequency_mhz": _optional_float(row.get("freq")),
@@ -1092,13 +1330,26 @@ def _write_geojson(path: Path, rows: list[dict]) -> int:
                 "accuracy_m": _optional_float(row.get("acc")),
                 "first_seen": row.get("first", ""),
                 "type": row.get("type", "WIFI"),
+                "confidence": confidence(row),
+                "observations": as_int(row.get("hits") or 1),
+                "cloaked": bool(row.get("cloaked")),
+                "probes": probes.get(mac, []),
             },
         })
     tmp = Path(str(path) + ".tmp")
     try:
-        tmp.write_text(json.dumps(
-            {"type": "FeatureCollection", "features": features},
-            indent=2) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps({
+            "type": "FeatureCollection",
+            "metadata": {
+                "generator": TITLE + " " + VERSION,
+                "confidence_scale": "0-100",
+                "gps_max_accuracy_m": GPS_MAX_ACC,
+                "observations": len(rows),
+                "geolocated": len(features),
+                "probe_clients": len(STATIONS),
+            },
+            "features": features,
+        }, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         try:
@@ -1109,8 +1360,39 @@ def _write_geojson(path: Path, rows: list[dict]) -> int:
     return len(features)
 
 
+def _write_station_rows(path: Path, stations: list[dict]) -> int:
+    """Write client/probe evidence as a small, readable CSV."""
+    tmp = Path(str(path) + ".tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, lineterminator="\n")
+            writer.writerow([
+                "MAC", "BSSID", "Power", "Probed ESSIDs", "FirstSeen",
+                "Latitude", "Longitude", "AccuracyMeters",
+            ])
+            point = GPS_LAST if gps_usable() else {}
+            for station in stations:
+                writer.writerow([
+                    str(station.get("mac") or ""),
+                    str(station.get("bssid") or ""),
+                    str(station.get("power") or ""),
+                    str(station.get("probes") or ""),
+                    str(station.get("first") or ""),
+                    point.get("lat", ""), point.get("lon", ""),
+                    point.get("acc", ""),
+                ])
+        os.replace(tmp, path)
+    except (OSError, ValueError, TypeError):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return 0
+    return len(stations)
+
+
 def save_to_case(api) -> None:
-    """Export the drive into the active case as WiGLE CSV + GeoJSON."""
+    """Export the drive into the active case as WiGLE CSV + GeoJSON + probes."""
     try:
         import case
         if not case.active():
@@ -1130,31 +1412,36 @@ def save_to_case(api) -> None:
     label = unique_stamp()
     csv_path = DATA / f"case-{label}.csv"
     geo_path = DATA / f"case-{label}.geojson"
+    probe_path = DATA / f"case-{label}-probes.csv"
+    probes = len(STATIONS)
     points = 0
     try:
         if not _write_wigle_rows(csv_path, rows):
             raise OSError("CSV write failed")
         points = _write_geojson(geo_path, rows)
+        _write_station_rows(probe_path, list(STATIONS.values()))
         for path, kind, count in (
                 (csv_path, "wardrive", len(rows)),
-                (geo_path, "wardrive-geojson", points)):
+                (geo_path, "wardrive-geojson", points),
+                (probe_path, "wardrive-probes", probes)):
             case.record(kind, path, {
                 "tool": TITLE, "version": VERSION,
                 "observations": len(rows), "geolocated": points,
-                "records": count, "format": path.suffix.lstrip("."),
+                "probe_clients": probes, "records": count,
+                "format": path.suffix.lstrip("."),
             })
     except (ImportError, RuntimeError, OSError, ValueError, TypeError,
             AttributeError) as exc:
         api.message(["CASE SAVE FAILED", str(exc)[:30]], seconds=5)
         return
     finally:
-        for path in (csv_path, geo_path):
+        for path in (csv_path, geo_path, probe_path):
             try:
                 path.unlink()
             except OSError:
                 pass
     api.message([f"SAVED {len(rows)} AP / {points} GPS",
-                 "CASE EVIDENCE", "CSV + GEOJSON"], seconds=5)
+                 f"{probes} PROBE CLIENTS", "CSV + GEOJSON"], seconds=5)
 
 
 def restore_adapter() -> bool:
@@ -1227,8 +1514,15 @@ def start_scan(iface: str, restarts: int = 0) -> str:
         })
         SEEN.clear()
         STATIONS.clear()
+        BLE_SEEN.clear()
+        _CSV_CACHE.clear()
+        if as_int(restarts) == 0:
+            for key in HEALTH:
+                HEALTH[key] = 0.0
+            RSSI_HISTORY.clear()
         scan_tick.last_count = -1
         scan_tick.last_write = 0.0
+        cache_clear("files", "pending")
         save_state()
         if source == "managed":
             LIVE["note"] = "MANAGED SCAN"
@@ -1327,10 +1621,26 @@ scan_tick.last_write = 0.0
 
 # -- upload ----------------------------------------------------------------
 
+def _files_marker() -> tuple:
+    try:
+        info = FILES.stat()
+        return (info.st_mtime_ns, info.st_size)
+    except OSError:
+        return (0, 0)
+
+
 def csv_files() -> list[Path]:
-    if not FILES.exists():
-        return []
-    return sorted(FILES.glob("wd-*.csv"))
+    """List saved CSVs, re-globbing only when the evidence dir changes."""
+    marker = _files_marker()
+    entry = _CACHE.get("files")
+    if entry is not None and entry[1] == marker:
+        return [Path(name) for name in entry[2]]
+    try:
+        names = sorted(str(path) for path in FILES.glob("wd-*.csv"))
+    except OSError:
+        names = []
+    _CACHE["files"] = (time.monotonic(), marker, names)
+    return [Path(name) for name in names]
 
 
 def pending_files(target: str) -> list[Path]:
@@ -1598,11 +1908,36 @@ def upload_advanced(path: Path, cfg: dict, cancel=None) -> str:
     return "OK"
 
 
-def pending_counts() -> dict:
+def _pending_uncached() -> dict:
+    # One directory listing replaces four glob/stat passes on every redraw.
+    try:
+        names = {path.name for path in FILES.iterdir()}
+    except OSError:
+        names = set()
+    csv_names = [name for name in names
+                 if name.startswith("wd-") and name.endswith(".csv")]
+    advanced_prefixes = ("mesh-", "nodes-", "aircraft-")
+    advanced = [name for name in names
+                if name.endswith(".json") and
+                name.startswith(advanced_prefixes)]
     return {
-        "wigle": len(pending_files("wigle")),
-        "wdg": len(pending_files("wdg")) + len(advanced_files()),
+        "wigle": sum(1 for name in csv_names
+                     if name + ".wigle.uploaded" not in names),
+        "wdg": (sum(1 for name in csv_names
+                    if name + ".wdg.uploaded" not in names) +
+                sum(1 for name in advanced
+                    if name + ".wdg.uploaded" not in names)),
     }
+
+
+def pending_counts() -> dict:
+    marker = _files_marker()
+    entry = _CACHE.get("pending")
+    if entry is not None and entry[1] == marker:
+        return dict(entry[2])
+    result = _pending_uncached()
+    _CACHE["pending"] = (time.monotonic(), marker, result)
+    return dict(result)
 
 
 def upload(target: str, all_files: bool = True, progress=None,
@@ -1972,6 +2307,249 @@ def status_footer() -> str:
             f"W{counts['wigle']}D{counts['wdg']}")[:52]
 
 
+def status_path() -> Path:
+    """Follow FILES so host tests and the device agree on the snapshot path."""
+    return FILES.parent / STATUS_FILE.name
+
+
+def status_snapshot() -> dict:
+    """Read-only, credential-free view of the current drive."""
+    counts = pending_counts()
+    wifi = sum(1 for item in SEEN.values()
+               if str(item.get("type") or "WIFI").upper() == "WIFI")
+    scores = [confidence(item) for item in SEEN.values()]
+    average = round(sum(scores) / len(scores)) if scores else 0
+    rail = gps_cap_powered()
+    return {
+        "ok": True, "tool": TITLE, "version": VERSION,
+        "running": bool(LIVE.get("running")),
+        "source": str(LIVE.get("source") or "-"),
+        "interface": str(LIVE.get("iface") or default_adapter()),
+        "note": str(LIVE.get("note") or ""),
+        "adapter": adapter_tag(),
+        "observations": len(SEEN), "wifi": wifi,
+        "ble": len(SEEN) - wifi, "clients": len(STATIONS),
+        "gps": {
+            "indicator": gps_indicator(),
+            "mode": as_int(GPS_LAST.get("mode")),
+            "sats": as_int(GPS_LAST.get("sats")),
+            "latitude": as_float(GPS_LAST.get("lat")),
+            "longitude": as_float(GPS_LAST.get("lon")),
+            "altitude": as_float(GPS_LAST.get("alt")),
+            "accuracy": as_float(GPS_LAST.get("acc")),
+            "fresh": gps_fresh(), "usable": gps_usable(),
+            "cap": "ON" if rail else "OFF" if rail is False else "N/A",
+        },
+        "capture": {
+            "files": len(csv_files()),
+            "pending": counts,
+            "confidence": average,
+            "rssi": list(RSSI_HISTORY),
+            "health": {key: round(value, 2) for key, value
+                       in HEALTH.items()},
+        },
+        "last_upload": str(LIVE.get("last_upload") or ""),
+    }
+
+
+def write_status() -> dict:
+    """Atomically publish a snapshot the read-only web endpoint can serve."""
+    snapshot = status_snapshot()
+    path = status_path()
+    tmp = Path(str(path) + ".tmp")
+    try:
+        ensure_dirs()
+        tmp.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    return snapshot
+
+
+# -- native dashboard ------------------------------------------------------
+
+_DASH_COLORS = {
+    "bg": (10, 11, 10), "panel": (18, 20, 18), "hi": (27, 31, 27),
+    "green": (142, 170, 126), "cyan": (104, 143, 137),
+    "amber": (176, 141, 84), "red": (176, 91, 76),
+    "dim": (55, 66, 54), "white": (194, 196, 182),
+}
+_FONTS: dict[tuple[int, bool], object] = {}
+
+
+def _dash_font(size: int, bold: bool = False):
+    key = (size, bold)
+    if key in _FONTS:
+        return _FONTS[key]
+    from PIL import ImageFont
+    path = ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
+            if bold else
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")
+    try:
+        value = ImageFont.truetype(path, size)
+    except OSError:
+        value = ImageFont.load_default()
+    _FONTS[key] = value
+    return value
+
+
+def _fit(draw, text: str, width: int, fnt) -> str:
+    value = str(text)
+    try:
+        size = draw.textlength(value, font=fnt)
+    except (AttributeError, TypeError):
+        box = draw.textbbox((0, 0), value, font=fnt)
+        size = box[2] - box[0]
+    if size <= width:
+        return value
+    while value and size > width:
+        value = value[:-1]
+        try:
+            size = draw.textlength(value + ".", font=fnt)
+        except (AttributeError, TypeError):
+            box = draw.textbbox((0, 0), value + ".", font=fnt)
+            size = box[2] - box[0]
+    return value + "." if value else ""
+
+
+def _bar(draw, x: int, y: int, width: int, height: int, ratio: float,
+         fill: tuple, track: tuple) -> None:
+    draw.rounded_rectangle((x, y, x + width, y + height), radius=2,
+                           fill=track)
+    done = max(0, min(width, int(width * max(0.0, min(1.0, ratio)))))
+    if done:
+        draw.rounded_rectangle((x, y, x + done, y + height), radius=2,
+                               fill=fill)
+
+
+def dashboard_frame(selected: int):
+    """Compose a richer 320x170 frame for the native LCD and web mirror."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    colors = _DASH_COLORS
+    img = Image.new("RGB", (320, 170), colors["bg"])
+    draw = ImageDraw.Draw(img)
+    small = _dash_font(8)
+    tiny = _dash_font(7)
+    bold = _dash_font(12, True)
+    huge = _dash_font(21, True)
+
+    running = bool(LIVE.get("running"))
+    note = str(LIVE.get("note") or "")
+    mode = "LIVE" if running else "ERR" if note else "IDLE"
+    mode_color = (colors["green"] if running else
+                  colors["red"] if note else colors["dim"])
+    iface = str(LIVE.get("iface") or default_adapter())
+    source = str(LIVE.get("source") or "-")[:4]
+    counts = pending_counts()
+
+    # Header.
+    draw.text((6, 2), "WARDRIVE", font=bold, fill=colors["green"])
+    draw.text((94, 5), "v" + VERSION, font=small, fill=colors["dim"])
+    draw.rounded_rectangle((240, 3, 314, 16), radius=3,
+                           fill=colors["hi"], outline=mode_color)
+    draw.text((247, 4), mode, font=small, fill=mode_color)
+    draw.text((280, 4), _fit(draw, iface[:5], 30, small), font=small,
+              fill=colors["white"])
+
+    # Observation card.
+    draw.rounded_rectangle((3, 21, 157, 63), radius=4, fill=colors["panel"],
+                           outline=colors["dim"])
+    draw.text((9, 24), "OBSERVATIONS", font=small, fill=colors["dim"])
+    wifi = sum(1 for item in SEEN.values()
+               if str(item.get("type") or "WIFI").upper() == "WIFI")
+    draw.text((9, 33), f"{len(SEEN):04d}", font=huge, fill=colors["green"])
+    draw.text((80, 37), f"WIFI {wifi:04d}", font=small, fill=colors["cyan"])
+    draw.text((80, 49), f"BLE {len(SEEN) - wifi:03d}  CLI {len(STATIONS):03d}",
+              font=tiny, fill=colors["white"])
+
+    # GPS card.
+    draw.rounded_rectangle((163, 21, 317, 63), radius=4, fill=colors["panel"],
+                           outline=colors["dim"])
+    draw.text((169, 24), "GPS FIX", font=small, fill=colors["dim"])
+    usable = gps_usable()
+    fix_color = (colors["green"] if usable else
+                 colors["amber"] if gps_fresh() else colors["dim"])
+    fix_mode = f"{as_int(GPS_LAST.get('mode'))}D" if gps_fresh() else "--"
+    draw.text((169, 33), fix_mode, font=huge, fill=fix_color)
+    draw.text((224, 37), f"{as_int(GPS_LAST.get('sats')):02d} SAT",
+              font=small, fill=colors["white"])
+    draw.text((224, 50), f"ACC {as_float(GPS_LAST.get('acc')):.0f}m",
+              font=tiny, fill=colors["dim"])
+    coords = (f"{float(GPS_LAST['lat']):.4f},{float(GPS_LAST['lon']):.4f}"
+              if usable else "NO POSITION")
+    draw.text((169, 56), coords, font=tiny, fill=colors["cyan"])
+
+    # Quality, signal trace and upload queue.
+    scores = [confidence(item) for item in SEEN.values()]
+    quality = round(sum(scores) / len(scores)) if scores else 0
+    for index, label in enumerate(("QUALITY", "SIGNAL", "QUEUE")):
+        y = 67 + index * 16
+        draw.text((6, y + 2), label, font=small, fill=colors["dim"])
+        draw.rounded_rectangle((64, y, 314, y + 12), radius=3,
+                               fill=colors["panel"], outline=colors["dim"])
+    _bar(draw, 67, 70, 244, 6, quality / 100.0,
+         colors["green"] if quality >= 60 else colors["amber"],
+         colors["hi"])
+    trace = RSSI_HISTORY[-24:]
+    if len(trace) >= 2:
+        points = []
+        for index, rssi in enumerate(trace):
+            x = 67 + int(index * 244 / (len(trace) - 1))
+            y = 93 - int((max(-100, min(-30, rssi)) + 100) * 8 / 70)
+            points.append((x, y))
+        draw.line(points, fill=colors["cyan"], width=2)
+    else:
+        draw.line((67, 89, 311, 89), fill=colors["dim"], width=2)
+    queue = counts["wigle"] + counts["wdg"]
+    _bar(draw, 67, 102, 244, 6, min(1.0, queue / 10.0),
+         colors["amber"] if queue else colors["green"], colors["hi"])
+
+    # Action grid: four columns, three rows; all twelve actions stay visible.
+    for index, label in enumerate(MENU):
+        col, row = index % 4, index // 4
+        x = 3 + col * 79
+        y = 113 + row * 14
+        active = index == selected
+        draw.rounded_rectangle(
+            (x, y, x + 77, y + 12), radius=2,
+            fill=colors["hi"] if active else colors["panel"],
+            outline=colors["green"] if active else colors["dim"],
+            width=1,
+        )
+        if active:
+            draw.rectangle((x, y + 1, x + 2, y + 11), fill=colors["green"])
+        text = f"{index + 1:02d} {label}"
+        draw.text((x + 5, y + 2), _fit(draw, text, 68, small), font=small,
+                  fill=colors["white"] if active else colors["dim"])
+
+    # Footer mirrors the text screen's telemetry.
+    token = token_state()
+    footer = (f"{gps_indicator():9} {adapter_tag():9} {ble_indicator():7} "
+              f"W{counts['wigle']}D{counts['wdg']} {token}")
+    draw.text((5, 155), _fit(draw, footer, 310, small), font=small,
+              fill=colors["white"])
+    return img
+
+
+def show_dashboard(api, selected: int) -> None:
+    """Prefer the rich frame, but keep the original text screen as fallback."""
+    image_api = getattr(api, "image", None)
+    if callable(image_api):
+        try:
+            frame = dashboard_frame(selected)
+            if frame is not None and image_api(frame):
+                return
+        except (OSError, TypeError, ValueError):
+            pass
+    api.screen(TITLE, dashboard_lines(selected), status_footer())
+
+
 def run(api) -> None:
     stored = load_state()
     LIVE["iface"] = stored.get("iface") or default_adapter()
@@ -2002,32 +2580,41 @@ def run(api) -> None:
         api.message([result], seconds=6)
 
     selected = 0
+    last_gps = 0.0
     last_poll = 0.0
     last_ble = 0.0
+    last_status = 0.0
     fix: dict | None = None
     while True:
         now = time.monotonic()
-        if now - last_poll > 3:
+        # GPS is the slowest probe. Poll often while acquiring, then back off
+        # once a good fix exists so the UI does not freeze for two seconds on
+        # every refresh during a long drive.
+        if now - last_gps >= gps_interval():
             fix = refresh_hardware()
+            last_gps = now
+        if now - last_poll >= 3:
             if LIVE.get("running"):
                 previous_note = LIVE.get("note", "")
                 scan_tick(fix)
                 if LIVE.get("note") and LIVE["note"] != previous_note:
                     api.message([LIVE["note"]], seconds=3)
             last_poll = now
-        if LIVE.get("ble") and now - last_ble > 18:
+        if LIVE.get("ble") and now - last_ble >= BLE_MIN_INTERVAL:
             rows = ble_scan_once()
             if rows:
                 # Never reuse a fix that has gone stale since the last GPS
                 # poll; that would tag new BLE devices with an old position.
-                point = (fix if fix and gps_fresh() and
-                         as_int(GPS_LAST.get("mode")) >= 2 else None)
+                point = fix if fix and gps_usable() else None
                 collect(point, rows)
                 write_wigle()
                 BLE_LAST["devices"] = len(rows)
                 BLE_LAST["seen"] = time.monotonic()
             last_ble = now
-        api.screen(TITLE, dashboard_lines(selected), status_footer())
+        if now - last_status >= 3:
+            write_status()
+            last_status = now
+        show_dashboard(api, selected)
         key = api.read_key(0.15)
         if key in ("esc", "bs"):
             if LIVE.get("running"):

@@ -1,9 +1,9 @@
 {
   "id": "wardrive",
   "name": "Wardrive",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "author": "DarkCard Project",
-  "description": "GPS-tagged wardriving with or without an Alfa adapter: monitor capture with managed and NetworkManager fallback, Bluetooth LE and aux captures, capture settings, deduplicated WiGLE CSV and GeoJSON export into the active case, and validated WiGLE/WDGoWars uploads with retry and signed JSON.",
+  "description": "GPS-tagged wardriving with or without an Alfa adapter: faster cached capture, unnamed BLE and RSSI collection, probe evidence, cloaked SSID recovery, confidence-scored WiGLE CSV/GeoJSON case export, a richer native LCD dashboard with live web panel, and validated WiGLE/WDGoWars uploads with retry and signed JSON.",
   "entry": "main.py",
   "category": "wireless"
 }

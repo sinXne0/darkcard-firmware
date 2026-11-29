@@ -198,7 +198,7 @@ Uses `bluetoothctl scan le` to enumerate LE devices, with an info view on
 
 ## Wardrive payload
 
-The **Wardrive** payload (v1.6.0) works with or without an Alfa AWUS036ACS:
+The **Wardrive** payload (v1.7.0) works with or without an Alfa AWUS036ACS:
 
 - With a monitor-capable adapter it captures beacons and probe requests with
   `airodump-ng`. With the built-in `wlan0` or any other radio that cannot do
@@ -206,7 +206,8 @@ The **Wardrive** payload (v1.6.0) works with or without an Alfa AWUS036ACS:
   when `iw` sees nothing while associated. Nothing is reported as an empty
   drive just because the Alfa is absent.
 - **BLE SCAN** adds `bluetoothctl scan le` advertisements as WiGLE `BLE` rows,
-  including company identifiers from the advertising data when available.
+  including unnamed devices, RSSI and company identifiers from the advertising
+  data when available.
 - **CAPTURE SET** stores band, dwell, channel list and auto-restart in the
   wardrive config; a dead scanner is detected by PID and capture prefix and is
   restarted with a fresh file instead of silently ending the drive.
@@ -216,9 +217,15 @@ The **Wardrive** payload (v1.6.0) works with or without an Alfa AWUS036ACS:
   `aircraft-*.json` files are uploaded to WDGWars' signed JSON endpoint.
 - Each scan writes one atomic WiGLE 1.6 CSV with real UTC `FirstSeen` values,
   BLE/Mesh `Type` values and validated GPS from the powered LoRa+GNSS cap. A
-  later fix is never backfilled into stale observations. **SAVE TO CASE**
-  merges and deduplicates the drive into the active case as WiGLE CSV and
-  GeoJSON evidence; the GPS cap rail is powered down on exit.
+  later fix is never backfilled into stale observations. Confidence scoring,
+  probe evidence, cloaked-SSID recovery and cached incremental CSV parsing keep
+  the data clean and the UI responsive. **SAVE TO CASE** merges and deduplicates
+  the drive into the active case as WiGLE CSV, GeoJSON and client/probe CSV
+  evidence; the GPS cap rail is powered down on exit.
+- A native 320x170 dashboard shows counts, GPS, quality, a live RSSI trace and a
+  highlighted action grid on the LCD and in the browser. The payload publishes
+  a credential-free `status.json` snapshot served read-only at
+  `/api/wardrive`; the web UI shows the same live state in a compact panel.
 - Uploads require explicit success markers, retry transient failures, and
   chunk large WDG CSV uploads to avoid proxy timeouts. The original CSV is
   marked uploaded only after every chunk succeeds. Tools-layer retries honour

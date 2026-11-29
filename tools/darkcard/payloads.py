@@ -21,7 +21,7 @@ import urllib.request
 from pathlib import Path
 from types import ModuleType
 
-from ui import debug
+from ui import H, W, debug
 
 INDEX_URL = (
     "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/"
@@ -461,6 +461,23 @@ class PayloadAPI:
     def screen(self, title: str, lines: list[str], footer: str = "") -> None:
         self.launcher.screen.show(
             self.launcher.draw_lines(title, lines[:8], footer))
+
+    def image(self, image) -> bool:
+        """Show a full-frame image on the same LCD/web screen as screen().
+
+        Payloads that need a richer dashboard can compose a 320x170 RGB image
+        and hand it here. Size is enforced so a bad payload cannot corrupt the
+        framebuffer or the web mirror. Returns False when the screen cannot
+        accept it; older launchers simply lack this method and callers fall
+        back to screen().
+        """
+        try:
+            if tuple(getattr(image, "size", ())) != (W, H):
+                return False
+            self.launcher.screen.show(image.convert("RGB"))
+            return True
+        except (AttributeError, OSError, TypeError, ValueError):
+            return False
 
     def message(self, lines: list[str], seconds: float = 3.0) -> None:
         self.launcher.message(lines[:7], seconds)

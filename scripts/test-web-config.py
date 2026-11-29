@@ -183,6 +183,10 @@ try:
               for item in listing), True)
     check("token config download blocked",
           request("/api/download?path=wardrive/config.json")[0], 404)
+    check("status snapshot hidden from listing",
+          any("status.json" in item["name"] for item in listing), False)
+    check("status snapshot download blocked",
+          request("/api/download?path=wardrive/status.json")[0], 404)
     check("evidence download works",
           request("/api/download?path=wardrive/files/wd-check.csv")[0], 200)
 
@@ -225,6 +229,35 @@ try:
           "/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)" in page, True)
     check("button focus isolated", "closest('button')" in page, True)
     check("file links use textContent", "a.textContent=x.name" in page, True)
+    check("wardrive panel present", 'id="wardrive-panel"' in page, True)
+    check("wardrive panel polls API", "/api/wardrive" in page, True)
+
+    check("wardrive API absent", get_json("/api/wardrive")["available"], False)
+    status_file = CONFIG.parent / "status.json"
+    status_file.write_text(json.dumps({
+        "ok": True, "tool": "Wardrive", "version": "1.7.0",
+        "running": True, "source": "monitor", "interface": "wlan1",
+        "note": "", "adapter": "ALFA:OK", "observations": 12,
+        "wifi": 10, "ble": 2, "clients": 3,
+        "gps": {"indicator": "GPS:3D/12", "mode": 3, "sats": 12,
+                "latitude": 51.5, "longitude": -0.1, "accuracy": 6.0,
+                "fresh": True, "usable": True, "cap": "ON"},
+        "capture": {"files": 2, "confidence": 84,
+                    "pending": {"wigle": 1, "wdg": 2},
+                    "health": {"ticks": 10}},
+        "last_upload": "WIGLE:1/1 OK",
+        "wigle_api_token": "must-not-leak",
+    }), encoding="utf-8")
+    wardrive = get_json("/api/wardrive")
+    check("wardrive API available", wardrive["available"], True)
+    check("wardrive API telemetry",
+          (wardrive["observations"], wardrive["capture"]["confidence"]),
+          (12, 84))
+    check("wardrive API GPS",
+          (wardrive["gps"]["indicator"], wardrive["gps"]["usable"]),
+          ("GPS:3D/12", True))
+    check("wardrive API allow-lists fields",
+          "must-not-leak" not in json.dumps(wardrive), True)
 
     # Protocol hardening: no request smuggling, no unbounded/degenerate lengths.
     status, _ = raw_post(

@@ -111,6 +111,10 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
 #save-tokens{width:100%;min-height:32px;margin-top:4px;color:var(--green);
        border-color:var(--green);background:#182018;letter-spacing:1px}
 #config-status{min-height:16px;margin-top:6px;color:var(--dim);font-size:11px}
+#wardrive-panel .metrics{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin:6px 0}
+#wardrive-panel .metric{border-bottom:1px solid rgba(255,255,255,.05);padding:2px 0}
+#wardrive-panel .metric b{color:var(--green);font-weight:normal}
+#wardrive-live{color:var(--cyan)}
 </style>
 </head>
 <body>
@@ -150,6 +154,22 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
        fields keep the existing value. Use WIGLE UPLOAD, WDG UPLOAD or
        UPLOAD BOTH in the wardrive payload. The header API KEYS button jumps
        back to this panel.</p>
+  </section>
+  <section class="panel" id="wardrive-panel">
+    <div class="legend">WARDRIVE LIVE // read-only snapshot</div>
+    <div class="metrics">
+      <div class="metric">STATE <b id="wd-state">--</b></div>
+      <div class="metric">IFACE <b id="wd-iface">--</b></div>
+      <div class="metric">AP / BLE <b id="wd-ap">--</b></div>
+      <div class="metric">CLIENTS <b id="wd-clients">--</b></div>
+      <div class="metric">GPS <b id="wd-gps">--</b></div>
+      <div class="metric">ACC <b id="wd-acc">--</b></div>
+      <div class="metric">QUALITY <b id="wd-quality">--</b></div>
+      <div class="metric">QUEUE <b id="wd-queue">--</b></div>
+    </div>
+    <div id="wardrive-live">no wardrive session yet</div>
+    <p class="help">Published by the wardrive payload every few seconds.
+       This panel is read-only: use the virtual keypad to control the card.</p>
   </section>
   <section class="panel">
     <div class="legend">Click a modifier once for a one-shot, or use your keyboard.</div>
@@ -276,6 +296,27 @@ async function refreshAux(){
     }
     if(!(f.files||[]).length) list.textContent='no evidence files yet';
     document.getElementById('logs').textContent=(l.lines||[]).slice(-20).join('\n')||'no log lines';
+    refreshWardrive();
+  }catch(_){}
+}
+async function refreshWardrive(){
+  try{
+    const w=await fetch('/api/wardrive',{cache:'no-store'}).then(r=>r.json());
+    const set=(id,text)=>{document.getElementById(id).textContent=text;};
+    set('wd-state', w.available?((w.running?'LIVE':w.note||'IDLE')+' '+w.source):'--');
+    set('wd-iface', w.interface||'--');
+    set('wd-ap', (w.observations||0)+' / '+(w.ble||0));
+    set('wd-clients', w.clients||0);
+    const g=w.gps||{};
+    set('wd-gps', g.indicator||'--');
+    set('wd-acc', g.usable?((g.accuracy||0).toFixed(0)+'m'):'--');
+    const c=w.capture||{};
+    set('wd-quality', (c.confidence||0)+'/100');
+    const p=c.pending||{};
+    set('wd-queue', 'W'+(p.wigle||0)+'D'+(p.wdg||0));
+    set('wardrive-live', w.available?
+      ('v'+w.version+' // '+w.adapter+' // '+(w.last_upload||'idle')):
+      'no wardrive session yet');
   }catch(_){}
 }
 async function poll(){
@@ -486,6 +527,7 @@ def _log_lines() -> list[str]:
 
 
 WARDROVE_CONFIG = Path("wardrive") / "config.json"
+WARDROVE_STATUS = Path("wardrive") / "status.json"
 TOKEN_KEYS = ("wigle_api_name", "wigle_api_token", "wigle_token",
               "wdgwars_key")
 # The HTTP server is threaded: serialise the read-modify-write cycle so two
@@ -503,7 +545,68 @@ def _is_hidden_file(path: Path, root: Path) -> bool:
         relative = path.relative_to(root).as_posix()
     except ValueError:
         return True
-    return relative == WARDROVE_CONFIG.as_posix()
+    return relative in (WARDROVE_CONFIG.as_posix(),
+                        WARDROVE_STATUS.as_posix())
+
+
+def _int(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _wardrive_status() -> dict:
+    """Read the payload's snapshot as an allow-listed, read-only response."""
+    try:
+        raw = json.loads(
+            (_data_root() / WARDROVE_STATUS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"ok": True, "available": False}
+    if not isinstance(raw, dict):
+        return {"ok": True, "available": False}
+    gps = raw.get("gps") if isinstance(raw.get("gps"), dict) else {}
+    capture = raw.get("capture") if isinstance(raw.get("capture"), dict) else {}
+    pending = capture.get("pending") if isinstance(
+        capture.get("pending"), dict) else {}
+    return {
+        "ok": True, "available": True,
+        "tool": str(raw.get("tool") or "Wardrive"),
+        "version": str(raw.get("version") or ""),
+        "running": bool(raw.get("running")),
+        "source": str(raw.get("source") or "-"),
+        "interface": str(raw.get("interface") or ""),
+        "note": str(raw.get("note") or ""),
+        "adapter": str(raw.get("adapter") or ""),
+        "observations": _int(raw.get("observations")),
+        "wifi": _int(raw.get("wifi")), "ble": _int(raw.get("ble")),
+        "clients": _int(raw.get("clients")),
+        "gps": {
+            "indicator": str(gps.get("indicator") or "--"),
+            "mode": _int(gps.get("mode")), "sats": _int(gps.get("sats")),
+            "latitude": _float(gps.get("latitude")),
+            "longitude": _float(gps.get("longitude")),
+            "accuracy": _float(gps.get("accuracy")),
+            "fresh": bool(gps.get("fresh")), "usable": bool(gps.get("usable")),
+            "cap": str(gps.get("cap") or "N/A"),
+        },
+        "capture": {
+            "files": _int(capture.get("files")),
+            "confidence": _int(capture.get("confidence")),
+            "pending": {"wigle": _int(pending.get("wigle")),
+                        "wdg": _int(pending.get("wdg"))},
+            "health": capture.get("health") if isinstance(
+                capture.get("health"), dict) else {},
+        },
+        "last_upload": str(raw.get("last_upload") or ""),
+    }
 
 
 def _read_tokens() -> dict:
@@ -670,6 +773,9 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
                     "status": ui.status,
                     "observer": state["observer"],
                 }).encode("utf-8")
+                return 200, body, "application/json", {}
+            if path == "/api/wardrive":
+                body = json.dumps(_wardrive_status()).encode("utf-8")
                 return 200, body, "application/json", {}
             if path == "/api/url":
                 body = json.dumps(

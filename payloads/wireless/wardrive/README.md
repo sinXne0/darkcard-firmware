@@ -1,7 +1,7 @@
 # Wardrive payload
 
 GPS-tagged Wi-Fi, Bluetooth LE and auxiliary wardriving for the M5Stack Cardputer
-Zero. Version 1.6.0 works with or without an Alfa adapter.
+Zero. Version 1.7.0 works with or without an Alfa adapter.
 
 ## What it does
 
@@ -12,16 +12,19 @@ Zero. Version 1.6.0 works with or without an Alfa adapter.
   drive still collects real networks instead of reporting "no networks found".
 - **BLE:** `bluetoothctl scan le` adds LE advertisements as WiGLE `BLE` rows with
   channel `0`, frequency `7936`, `[LE]` auth mode and the company identifier
-  from advertising data when present. BLE capture is toggled from the menu and
-  continues alongside Wi-Fi scanning or by itself.
+  from advertising data when present. Unnamed advertisements are kept as well
+  (with an empty SSID), and RSSI is captured for every device. BLE capture is
+  toggled from the menu and continues alongside Wi-Fi scanning or by itself.
 - **Other captures:** locally produced MeshCore nodes and ADS-B records in
   `files/mesh-*.json`, `files/nodes-*.json` or `files/aircraft-*.json` are sent
   through WDGWars' signed JSON endpoint. WiGLE CSVs from Kismet, hcxdumptool or
   a phone can be merged with **IMPORT DATA**.
-- Shows a live **status dashboard**: scan state, capture source, adapter, GPS
-  state, AP and client counts, BLE state, key state and the last upload result.
-  The footer repeats `GPS:3D/12`, `GPS:SAT8`, `GPS:RX` or `GPS:--`, the adapter
-  tag and pending upload counts.
+- Shows a live **rich native dashboard** drawn at the panel's true 320x170
+  resolution: a large observation count with Wi-Fi/BLE/client breakdown, a GPS
+  card with mode, satellites, accuracy and coordinates, quality/signal/queue
+  meters with a live RSSI trace, and all twelve actions in a highlighted grid.
+  The same frame is mirrored to the browser; an eight-line text screen remains
+  as a fallback on older launchers.
 - Runs **TEST RADIO**, an 8-second adapter check that forces monitor mode,
   captures real beacons, then restores the original interface mode.
 - Powers the LoRa+GNSS cap through the `ext_5v_out` rail, then reads position
@@ -30,8 +33,10 @@ Zero. Version 1.6.0 works with or without an Alfa adapter.
   BSSID, SSID, auth mode, real `FirstSeen`, channel, frequency, RSSI, lat/lon,
   altitude, accuracy, MfgrId and `Type` (`WIFI` or `BLE`).
 - **SAVE TO CASE** merges every saved scan and the live session, deduplicates by
-  MAC address, and records a WiGLE CSV plus a GeoJSON FeatureCollection into the
-  active case as hashed evidence. Geolocated rows only appear in the GeoJSON.
+  type and MAC address, and records a WiGLE CSV, a GeoJSON FeatureCollection
+  and a client/probe CSV into the active case as hashed evidence. Geolocated
+  rows only appear in the GeoJSON. Hidden `<length:N>` SSIDs are resolved from
+  probe requests when a client reveals a matching name.
 - Uploads pending CSVs to **WiGLE** (`/api/v2/file/upload`) and/or **WDGoWars**
   (`/api/upload-csv`), plus signed JSON to WDGWars (`/api/upload`). Only
   explicit success markers count. Successful uploads are marked with sibling
@@ -84,23 +89,48 @@ Zero. Version 1.6.0 works with or without an Alfa adapter.
 - **Honest indicators:** starting a scan no longer fakes an adapter OK result;
   `ALFA:OK`/`WIFI:OK` only appear after a real beacon capture.
 
+## Data quality and efficiency
+
+- **Confidence scoring:** every observation gets a 0-100 score from repeat
+  sightings, signal strength, a real SSID and position accuracy. The score is
+  used to pick the best duplicate and is exported in GeoJSON properties and the
+  live web snapshot.
+- **Cleaner GPS:** gpsd's `(0, 0)` "unknown position" sentinel and fixes worse
+  than 200 m accuracy are never tagged into observations. GPS is sampled often
+  while acquiring and every 12 seconds once a good fix exists, so the UI does
+  not freeze on a slow `gpspipe` read during a long drive.
+- **Incremental parsing:** rotated airodump CSVs are parsed once per file size
+  and timestamp; unchanged files are reused on later ticks. Config, interface
+  probes and evidence-directory listings are cached with mtime-aware keys,
+  removing repeated `iw` calls and globs from the redraw loop.
+- **Probe evidence:** client MACs, BSSIDs, power and probed SSIDs are exported as
+  a separate CSV in the case, and are attached to matching GeoJSON features.
+- **Status snapshot:** `status.json` is published every few seconds with counts,
+  GPS, health metrics and pending uploads. It never contains tokens. The web UI
+  serves it read-only at `/api/wardrive` and shows a compact panel.
+
 ## Runtime dashboard
 
-The payload fills the LCD with a compact two-column dashboard:
+The payload composes a 320x170 frame for the native LCD and the browser mirror:
 
 ```
-LIVE wlan1  moni AP 0142 CL 0031 [7]
-GPS:3D/12 ALFA:OK BLE:012 KEY W:S D:S
->7 WIGLE          8 WDG
- 9 UPLOAD BOTH   10 IMPORT DATA
-11 API KEYS      12 SAVE TO CASE
+WARDRIVE v1.7              [LIVE wlan1]
+OBSERVATIONS               GPS FIX
+0142       WIFI 0120       3D  12 SAT
+          BLE 022 CLI 031  51.5123,-0.1234
+QUALITY   [==========--]
+SIGNAL    /\/\/\---/\/
+QUEUE     [==--------]
+01 START/STOP  02 ADAPTER  03 BLE SCAN  04 CAPTURE SET
+... 12 actions in four columns / three rows
+GPS:3D/12 ALFA:OK BLE:012 W1D2 KEY W:S D:S
 ```
 
-Line 1 shows `LIVE` / `IDLE` / `ERR`, the selected adapter, capture source
-(`moni` or `man`), AP and client counts. Line 2 shows GPS state, adapter tag,
-BLE state and key state (`S` set / `-` empty). The footer shows the last upload
-result and pending counts `W<n>D<n>`. `>` marks the selected action. All twelve
-actions stay visible in six rows.
+Cards show the observation breakdown and GPS fix; the meters show confidence,
+a rolling RSSI trace and the upload queue. `LIVE` / `IDLE` / `ERR`, the capture
+source, adapter tag and pending counts `W<n>D<n>` remain visible. The selected
+action is highlighted with a green accent. Older launchers without the image
+API receive the original eight-line text screen instead.
 
 ## Controls
 
@@ -181,6 +211,7 @@ Data lives in `/home/kali/.local/share/darkcard/wardrive/`:
 - `capture-*.csv` — raw airodump capture files
 - `airodump.log`, `ble.log` — raw scanner output
 - `state.json` — last adapter, scan and BLE state
+- `status.json` — read-only live snapshot served by the web panel
 - `config.json` — API keys and capture settings
 
 Nothing is uploaded automatically. Review the files and use the upload menu.

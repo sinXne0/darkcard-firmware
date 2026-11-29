@@ -5,8 +5,7 @@ keyboard). It boots the DarkCard animated GIF splash → autologin → a custom 
 launcher. No stock APPLaunch grid or login prompt. The official cardputer.cc
 Store stays installed and is reachable from a tile.
 
-Nothing here is derived from RaspyJack. All DarkCard UI, tools and branding are
-written from scratch.
+All DarkCard UI, tools and branding are written from scratch.
 
 ## Install
 

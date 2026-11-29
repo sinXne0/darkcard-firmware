@@ -1,4 +1,4 @@
-"""Original DarkCard tools. No code from RaspyJack or any other firmware."""
+"""Original DarkCard tools written for this firmware."""
 
 from __future__ import annotations
 
