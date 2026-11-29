@@ -138,6 +138,14 @@ CAROUSEL_SLOTS = tuple(
     for row in range(CAROUSEL_ROWS) for col in range(CAROUSEL_COLS)
 )
 CAROUSEL_PAGE_SIZE = CAROUSEL_ROWS * CAROUSEL_COLS
+
+
+def carousel_page_count(count: int | None = None) -> int:
+    """Return the real number of carousel pages, never fewer than one."""
+    total = len(APPS) if count is None else count
+    return max(1, (total + CAROUSEL_PAGE_SIZE - 1) // CAROUSEL_PAGE_SIZE)
+
+
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 # The official Store delegates dependency resolution to apt-get. The shipped
 # image has no package indexes, so a fresh install would fail with
@@ -862,17 +870,26 @@ class Launcher:
                    fill=STOCK_YELLOW if focused else STOCK_MUTED)
 
     def draw_page_dots(self, d: ImageDraw.ImageDraw) -> None:
-        """Five dots mirror the stock carousel page indicator."""
-        active = (self.selected // CAROUSEL_PAGE_SIZE) % len(CAROUSEL_SLOTS)
-        span = (5 - 1) * 10
-        for dot in range(5):
-            x = W // 2 - span // 2 + dot * 10
+        """Show one dot per real page plus an exact n/N page counter."""
+        pages = carousel_page_count()
+        active = min(self.selected // CAROUSEL_PAGE_SIZE, pages - 1)
+        spacing = 10 if pages <= 5 else max(4, 160 // max(1, pages - 1))
+        span = (pages - 1) * spacing
+        start = W // 2 - span // 2
+        radius = 4 if pages <= 5 else max(2, spacing // 2)
+        for dot in range(pages):
+            x = start + dot * spacing
             y = 151
             if dot == active:
-                d.rounded_rectangle((x - 5, y - 5, x + 5, y + 5),
-                                    radius=5, fill=STOCK_YELLOW)
+                d.rounded_rectangle((x - radius, y - radius,
+                                     x + radius, y + radius),
+                                    radius=radius, fill=STOCK_YELLOW)
             else:
-                d.ellipse((x - 3, y - 3, x + 3, y + 3), fill=STOCK_MUTED)
+                d.ellipse((x - radius + 1, y - radius + 1,
+                           x + radius - 1, y + radius - 1),
+                          fill=STOCK_MUTED)
+        d.text((6, 146), f"{active + 1}/{pages}", font=font(8),
+               fill=STOCK_MUTED)
 
     @staticmethod
     def draw_arrow(d: ImageDraw.ImageDraw, left: bool) -> None:
@@ -1804,14 +1821,18 @@ class Launcher:
         cols = min(CAROUSEL_COLS, page_count)
         local = self.selected - page_start
         row, col = divmod(local, CAROUSEL_COLS)
+        last_start = (carousel_page_count(count) - 1) * CAROUSEL_PAGE_SIZE
 
+        # Page keys stop at the ends. Wrapping from the last page to the first
+        # made it look as though later pages did not exist.
         if key in ("tab", "pgdn"):
-            nxt = page_start + CAROUSEL_PAGE_SIZE
-            return nxt if nxt < count else 0
+            if page_start >= last_start:
+                return self.selected
+            return min(page_start + CAROUSEL_PAGE_SIZE, last_start)
         if key == "pgup":
             if page_start == 0:
-                return ((count - 1) // CAROUSEL_PAGE_SIZE) * CAROUSEL_PAGE_SIZE
-            return page_start - CAROUSEL_PAGE_SIZE
+                return self.selected
+            return max(page_start - CAROUSEL_PAGE_SIZE, 0)
         if key in ("up", "k", "i", "f"):
             if page_count > CAROUSEL_COLS:
                 row = 0 if row else 1

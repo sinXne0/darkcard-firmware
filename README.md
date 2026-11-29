@@ -55,14 +55,17 @@ partitions and asks for typed confirmation. It erases the card.
   choices. `Esc` at the welcome screen cancels a manual rerun; the home screen
   returns as soon as setup finishes.
 - The home screen is a two-row carousel: five tiles per row, ten per page,
-  titles, position dots and arrow hints. Built-in tiles use shipped PNG icons;
-  apps downloaded from the Store appear as ordinary tiles using the PNG icons
-  installed with them. There is no separate Apps section.
+  titles, position dots, an `n/N` page counter and arrow hints. Built-in tiles
+  use shipped PNG icons; apps downloaded from the Store appear as ordinary
+  tiles using the PNG icons installed with them. There is no separate Apps
+  section.
 - Navigate with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows). `F/X`
-  move between rows, `Z/C` move between columns, `Tab`/`PgDn` jump ten tiles
-  forward and `PgUp` jumps ten back. `OK` opens the focused app and `Esc`
-  returns focus to the first tile. `C` only moves right; it never activates.
-  Letter shortcuts still jump straight to an app.
+  move between rows, `Z/C` move between columns, `Tab`/`PgDn` advance one page
+  and stop at the last page, and `PgUp` goes back one page and stops at the
+  first page. Page keys never wrap, so every page is visible in order. `OK`
+  opens the focused app and `Esc` returns focus to the first tile. `C` only
+  moves right; it never activates. Letter shortcuts still jump straight to an
+  app.
 - Every original tool stays reachable from the carousel: Wi-Fi, Bluetooth, IR,
   GPIO, field utilities, cam/mic, Terminal, Store, Payloads, Update, Settings,
   Ethernet and Case File.
@@ -135,7 +138,8 @@ continues. Opening the Wi-Fi recon view shows `R: SCAN`; that view scans only
 when `R` is pressed.
 After `SCAN TARGETS`, `OK` on a WPA network opens a four-tile handshake flow:
 `LISTEN`, `BURST+LISTEN`, `BURST ONLY` and `BACK`. `F/X/Z/C` move between tiles,
-`Tab`/`PgUp`/`PgDn` change target pages, and `OK` runs the focused tile. Capture
+`Tab`/`PgUp`/`PgDn` change target pages without wrapping at either end, and
+`OK` runs the focused tile. Capture
 tunes the monitor adapter to the target channel, uses an existing monitor
 adapter when available, otherwise creates a temporary `darkcardmon` monitor VIF
 on the selected radio, and removes it when the action finishes. `LISTEN` stays

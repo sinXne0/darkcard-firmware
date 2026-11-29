@@ -405,10 +405,14 @@ def menu_index(key: str, count: int, current: int) -> int | None:
     # F/X/Z/C are the original Cardputer Zero direction keys (up/down/left/
     # right). Single-column menus use F/X for previous/next; Z/C are handled
     # by the caller as back/confirm.
-    if key in ("up", "k", "i", "f", "pgup"):
+    if key in ("up", "k", "i", "f"):
         return (current - 1) % count
-    if key in ("down", "j", "m", "x", "pgdn"):
+    if key in ("down", "j", "m", "x"):
         return (current + 1) % count
+    if key == "pgup":
+        return max(0, current - 1)
+    if key == "pgdn":
+        return min(count - 1, current + 1)
     return None
 
 
@@ -423,9 +427,11 @@ def grid_index(key: str, count: int, current: int,
     row = (current % page_size) // cols
     col = current % cols
     if key in ("tab", "pgdn"):
-        page = (page + 1) % pages
+        # Page keys stop at the last/first page instead of wrapping around;
+        # otherwise users cannot tell they have reached the end of a list.
+        page = min(page + 1, pages - 1)
     elif key == "pgup":
-        page = (page - 1) % pages
+        page = max(page - 1, 0)
     elif key in ("up", "k", "i", "f"):
         row = (row - 1) % rows
     elif key in ("down", "j", "m", "x"):

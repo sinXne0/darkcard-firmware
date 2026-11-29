@@ -31,10 +31,11 @@ icon, and Store-installed apps use the PNG shipped with the app.
 
 The launcher draws a shared top bar with the yellow wordmark, Wi-Fi bars, clock
 and battery. Home is a two-row carousel: five 48x48 cards per row, ten tiles per
-page, titles below each card and position dots at the bottom. Left and right
-arrow hints are drawn at the screen edges. `F/X` move between rows, `Z/C` move
-between columns, `Tab`/`PgDn` move one ten-tile page forward, `PgUp` moves one
-page back, and `OK` opens the focused tool. `C` never activates.
+page, titles below each card, one position dot per real page, an `n/N` counter
+and arrow hints at the screen edges. `F/X` move between rows, `Z/C` move between
+columns, `Tab`/`PgDn` move one ten-tile page forward and stop at the last page,
+`PgUp` moves one page back and stops at the first page, and `OK` opens the
+focused tool. Page keys never wrap. `C` never activates.
 
 Tool screens use the same top bar and a one-column list style: a grey row, a
 green focus rail, a yellow selected label and a right chevron. Carousel tiles
@@ -71,8 +72,9 @@ In the launcher, `F/X/Z/C` are the original Cardputer Zero direction keys
 (`Up/Down/Left/Right`), matching the familiar `fzxc_to_arrow()` convention.
 `J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted app
 and `Esc` returns focus to the first tile. The home screen has two rows of five
-tiles; `Tab`/`PgDn` move ten tiles forward and `PgUp` moves ten back. Apps have
-direct shortcuts `1`–`9` and `0` for the first ten tiles, plus
+tiles; `Tab`/`PgDn` move ten tiles forward and `PgUp` moves ten back, stopping
+at the last or first page instead of wrapping. Apps have direct shortcuts
+`1`–`9` and `0` for the first ten tiles, plus
 `W/B/R/O/T/S/P/U/G/E/N` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store,
 Payloads, Update, Settings, Ethernet and Case File. The old `A` shortcut and
 Apps section are gone.

@@ -34,7 +34,9 @@ import sound  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
 import webdevice  # noqa: E402
-from ui import KEY_NAMES, Keyboard, PRIVILEGED, grid_index  # noqa: E402
+from ui import (  # noqa: E402
+    KEY_NAMES, Keyboard, PRIVILEGED, grid_index, menu_index,
+)
 
 # Normal host checks assume a configured launcher. The wizard itself is
 # exercised below with a fresh, redirected data directory.
@@ -155,15 +157,31 @@ ui.selected = launcher.CAROUSEL_COLS
 check("F wraps rows on page", ui.navigate("f"), 0)
 check("X wraps rows on page", ui.navigate("x"), 0)
 
-# Tab/PgDn jump one ten-app page forward; PgUp jumps one page back.
+# Tab/PgDn jump one ten-app page forward; PgUp jumps one page back. Page keys
+# stop at the ends instead of wrapping from the last page to the first.
 ui = make_launcher([])
 check("carousel page size", launcher.CAROUSEL_PAGE_SIZE, 10)
 check("tab jumps a page", ui.navigate("tab"), 10)
 check("pgdn jumps a page", ui.navigate("pgdn"), 10)
-check("pgup wraps a page", ui.navigate("pgup"),
-      ((len(launcher.APPS) - 1) // 10) * 10)
+check("pgup stops on first page", ui.navigate("pgup"), 0)
+ui.selected = 10
+check("tab stops on last built-in page", ui.navigate("tab"), 10)
+check("pgdn stops on last built-in page", ui.navigate("pgdn"), 10)
+check("pgup returns a page", ui.navigate("pgup"), 0)
 ui.selected = 6
 check("carousel keeps selection on page", ui.selected // 10, 0)
+
+# Three real pages (13 built-ins plus ten Store apps) must stay reachable.
+_saved_apps = launcher.APPS
+try:
+    launcher.APPS = _saved_apps + [None] * 10
+    check("carousel counts three pages", launcher.carousel_page_count(), 3)
+    ui.selected = 20
+    check("tab stops on third page", ui.navigate("tab"), 20)
+    check("pgdn stops on third page", ui.navigate("pgdn"), 20)
+    check("pgup leaves third page", ui.navigate("pgup"), 10)
+finally:
+    launcher.APPS = _saved_apps
 
 # The same 2x2 movement is shared by capture/target grids. Only OK activates;
 # C remains movement even when it lands back on the first tile.
@@ -173,7 +191,12 @@ check("grid Z moves left", grid_index("z", 8, 0), 1)
 check("grid C moves right", grid_index("c", 8, 0), 1)
 check("grid C never activates", grid_index("c", 4, 1), 0)
 check("grid Tab next page", grid_index("tab", 8, 0), 4)
-check("grid PgUp wraps", grid_index("pgup", 8, 0), 4)
+check("grid Tab stops at last page", grid_index("tab", 8, 4), 4)
+check("grid PgUp previous page", grid_index("pgup", 8, 4), 0)
+check("grid PgUp stops at first page", grid_index("pgup", 8, 0), 0)
+check("menu PgDn stops at end", menu_index("pgdn", 3, 2), 2)
+check("menu PgUp stops at start", menu_index("pgup", 3, 0), 0)
+check("menu F still wraps", menu_index("f", 3, 0), 2)
 
 # OK launches the focused app directly; no drill-down panel mode exists.
 ui = make_launcher([])
@@ -304,6 +327,9 @@ check("every carousel icon ships", all(
 check("carousel draws PNG icons",
       "path=APP_ICON_PATHS.get(key)" in launcher_source and
       "img.paste(icon," in launcher_source, True)
+check("home shows exact page count",
+      'f"{active + 1}/{pages}"' in launcher_source and
+      "for dot in range(pages):" in launcher_source, True)
 
 _home_screen = webdevice.WebScreen()
 _home_ui = launcher.Launcher(screen=_home_screen, keys=webdevice.WebKeys())
