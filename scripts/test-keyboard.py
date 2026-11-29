@@ -1644,6 +1644,12 @@ check("package repairs home ownership",
 check("package creates Pictures dir",
       "/home/kali/Pictures/darkcard" in build_src, True)
 check("package creates Xauthority", "/home/kali/.Xauthority" in build_src, True)
+check("package enables recovery SSH",
+      "multi-user.target.wants/ssh.service" in build_src, True)
+check("package keeps password SSH login",
+      "PasswordAuthentication yes" in build_src, True)
+check("package disables root SSH login",
+      "PermitRootLogin no" in build_src, True)
 
 # First-run onboarding: one-time state, masked PIN, explicit Wi-Fi/OTA choice.
 onboarding_source = Path(onboarding.__file__).read_text()

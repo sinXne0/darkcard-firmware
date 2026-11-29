@@ -202,12 +202,26 @@ install -d -m755 "$PKG/etc"
 printf '%s\n' "$VERSION" > "$PKG/etc/darkcard-version"
 chmod 644 "$PKG/etc/darkcard-version"
 
+# Recovery SSH access must survive a fresh flash and every OTA. The image sets
+# the kali password; this drop-in keeps password login available even if a base
+# image ships with it disabled. Root login stays off.
+install -d -m755 "$PKG/etc/ssh/sshd_config.d"
+cat > "$PKG/etc/ssh/sshd_config.d/50-darkcard.conf" <<'SSH'
+PasswordAuthentication yes
+PermitRootLogin no
+AllowUsers kali
+SSH
+chmod 644 "$PKG/etc/ssh/sshd_config.d/50-darkcard.conf"
+install -d -m755 "$PKG/etc/systemd/system/multi-user.target.wants"
+ln -sfn /lib/systemd/system/ssh.service \
+    "$PKG/etc/systemd/system/multi-user.target.wants/ssh.service"
+
 cat > "$PKG/DEBIAN/control" <<CTRL
 Package: $NAME
 Version: $VERSION
 Architecture: all
 Maintainer: DarkCard Project <darkcard@localhost>
-Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils
+Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils, openssh-server
 Section: misc
 Priority: optional
 Description: Original DarkCard field tools for Cardputer Zero
@@ -247,6 +261,9 @@ if [ "$1" = "configure" ]; then
         chown kali:kali /home/kali/.Xauthority || true
         chmod 600 /home/kali/.Xauthority || true
     fi
+    # Ship the enable symlink for offline rootfs builds; heal live installs too.
+    systemctl enable ssh.service >/dev/null 2>&1 || true
+    systemctl start ssh.service >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 SH
@@ -262,6 +279,11 @@ if [ "$1" = "remove" ]; then
     # cannot keep broken user units in default.target.wants.
     rm -f /home/kali/.config/systemd/user/default.target.wants/darkcard-ui.service
     rm -f /home/kali/.config/systemd/user/default.target.wants/darkcard-web.service
+    link=/etc/systemd/system/multi-user.target.wants/ssh.service
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "/lib/systemd/system/ssh.service" ]; then
+        rm -f "$link"
+    fi
+    rm -f /etc/ssh/sshd_config.d/50-darkcard.conf
     unit=/etc/systemd/system/fb_load.service
     if [ -L "$unit" ] && [ "$(readlink "$unit")" = "/dev/null" ]; then
         rm -f "$unit"
