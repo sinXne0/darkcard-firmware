@@ -9,6 +9,7 @@ can hand the display over to the official cardputer.cc AppStore binary.
 from __future__ import annotations
 
 import datetime
+import math
 import re
 import subprocess
 import sys
@@ -23,8 +24,7 @@ sys.path.insert(0, str(HERE))
 
 from ui import (  # noqa: E402
     AMBER, BAR, CYAN, DEBUG_LOG, DIM, GREEN, H, PANEL, PANEL_HI, PURPLE,
-    RED, SCAN, SELECT, WHITE, W, Keyboard, Screen, debug, font, grunge,
-    menu_index, run,
+    RED, SELECT, WHITE, W, Keyboard, Screen, debug, font, menu_index, run,
 )
 
 from apps import (  # noqa: E402
@@ -81,9 +81,9 @@ SHORTCUTS = {
 # Prefer the memorable letter shortcut on the tile; number keys still work.
 SHORT_LABELS = {idx: key.upper() for key, idx in SHORTCUTS.items()
                 if key.isalpha()}
-# Pager-style dashboard: the home screen is a small set of category panels.
-# D-pad moves focus, OK opens the focused panel, Esc backs out. Each panel
-# points at the original DarkCard apps, so no tool is removed or duplicated.
+# Phone-style icon pages: four large tiles per page, paged with Tab/PgUp/PgDn.
+# F/X move rows and Z/C move columns inside a page; OK opens the focused tile
+# and Esc backs out. Every tile points at the original DarkCard apps.
 APP_INDEX = {key: i for i, (_l, _g, _c, key, _cls) in enumerate(APPS)}
 DASHBOARD = [
     # label, glyph, color, panel key, shortcut hint, contained app keys
@@ -99,7 +99,9 @@ DASHBOARD = [
     ("STORE", "ST", GREEN, "store", "S DOWNLOAD", ("store",)),
 ]
 PANEL_COLS = 2
-PANEL_ROWS = (len(DASHBOARD) + PANEL_COLS - 1) // PANEL_COLS
+PANEL_ROWS = 2
+PANEL_PAGE_SIZE = PANEL_COLS * PANEL_ROWS
+PANEL_PAGES = (len(DASHBOARD) + PANEL_PAGE_SIZE - 1) // PANEL_PAGE_SIZE
 STORE_BIN = "/usr/share/APPLaunch/bin/M5CardputerZero-AppStore"
 # The official Store delegates dependency resolution to apt-get. The shipped
 # image has no package indexes, so a fresh install would fail with
@@ -111,6 +113,101 @@ APT_UPDATE = [
     "-o", "Acquire::IndexTargets::deb::Contents-deb::DefaultEnabled=false",
     "-o", "Acquire::Languages=none", "update", "-qq",
 ]
+
+try:  # Pillow >= 9.1
+    _RESAMPLE = Image.Resampling.LANCZOS
+except AttributeError:  # pragma: no cover - older host Pillow
+    _RESAMPLE = Image.LANCZOS
+
+_ICON_CACHE: dict[tuple[str, tuple[int, int, int], int], Image.Image] = {}
+_SUMMARY_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _dim(color: tuple[int, int, int], factor: int = 3) -> tuple[int, int, int]:
+    return tuple(max(0, channel * factor // 5) for channel in color)
+
+
+def _render_icon(key: str, color: tuple[int, int, int], size: int) -> Image.Image:
+    """Draw one crisp tile icon at 4x and downsample it once.
+
+    Icons are cached, so the launcher only pays the supersampling cost when a
+    tile is first drawn. The pasted result has smooth edges at the LCD's native
+    resolution without a larger framebuffer or per-frame scaling work.
+    """
+    scale = 4
+    img = Image.new("RGBA", (size * scale, size * scale), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    q = lambda value: value * scale  # noqa: E731 - local scale helper
+    solid = color + (255,)
+    muted = _dim(color) + (255,)
+
+    if key == "events":
+        d.rounded_rectangle((q(3), q(9), q(31), q(29)), radius=q(3),
+                            outline=solid, width=q(2))
+        d.polygon([(q(3), q(9)), (q(12), q(9)), (q(15), q(13)),
+                   (q(31), q(13)), (q(31), q(28)), (q(3), q(28))],
+                  fill=muted)
+        d.line((q(8), q(18), q(25), q(18)), fill=solid, width=q(1))
+        d.line((q(8), q(23), q(21), q(23)), fill=solid, width=q(1))
+    elif key == "payloads":
+        d.polygon([(q(19), q(3)), (q(7), q(19)), (q(16), q(19)),
+                   (q(13), q(31)), (q(27), q(14)), (q(18), q(14))],
+                  fill=solid)
+    elif key == "recon":
+        d.arc((q(4), q(4), q(30), q(30)), start=205, end=335,
+              fill=solid, width=q(2))
+        d.arc((q(9), q(9), q(25), q(25)), start=205, end=335,
+              fill=muted, width=q(2))
+        d.ellipse((q(15), q(15), q(19), q(19)), fill=solid)
+        d.line((q(17), q(17), q(29), q(6)), fill=solid, width=q(2))
+    elif key == "wired":
+        d.rounded_rectangle((q(11), q(4), q(23), q(15)), radius=q(2),
+                            outline=solid, width=q(2))
+        for px in (14, 17, 20):
+            d.line((q(px), q(15), q(px), q(24)), fill=solid, width=q(2))
+        d.line((q(6), q(24), q(28), q(24)), fill=muted, width=q(2))
+        d.line((q(6), q(24), q(6), q(29)), fill=muted, width=q(2))
+        d.line((q(28), q(24), q(28), q(29)), fill=muted, width=q(2))
+    elif key == "settings":
+        d.ellipse((q(9), q(9), q(25), q(25)), outline=solid, width=q(2))
+        d.ellipse((q(14), q(14), q(20), q(20)), fill=muted)
+        for angle in range(0, 360, 45):
+            rad = math.radians(angle)
+            x1 = q(17 + 10 * math.cos(rad))
+            y1 = q(17 + 10 * math.sin(rad))
+            x2 = q(17 + 14 * math.cos(rad))
+            y2 = q(17 + 14 * math.sin(rad))
+            d.line((x1, y1, x2, y2), fill=solid, width=q(2))
+    elif key == "terminal":
+        d.line((q(18), q(10), q(8), q(17), q(18), q(24)), fill=solid,
+               width=q(3), joint="curve")
+        d.line((q(20), q(25), q(29), q(25)), fill=solid, width=q(3))
+    elif key == "apps":
+        for x in (4, 19):
+            for y in (4, 19):
+                d.rounded_rectangle((q(x), q(y), q(x + 11), q(y + 11)),
+                                    radius=q(2), outline=solid, width=q(2))
+    elif key == "store":
+        d.polygon([(q(6), q(12)), (q(28), q(12)), (q(25), q(30)),
+                   (q(9), q(30))], outline=solid)
+        d.arc((q(11), q(4), q(23), q(18)), start=180, end=360,
+              fill=muted, width=q(2))
+        d.line((q(12), q(18), q(12), q(24)), fill=muted, width=q(1))
+        d.line((q(22), q(18), q(22), q(24)), fill=muted, width=q(1))
+    else:
+        d.rounded_rectangle((q(5), q(5), q(29), q(29)), radius=q(4),
+                            outline=solid, width=q(2))
+        d.line((q(11), q(17), q(23), q(17)), fill=solid, width=q(2))
+    return img.resize((size, size), _RESAMPLE)
+
+
+def icon_for(key: str, color: tuple[int, int, int], size: int = 34) -> Image.Image:
+    cache_key = (key, color, size)
+    cached = _ICON_CACHE.get(cache_key)
+    if cached is None:
+        cached = _render_icon(key, color, size)
+        _ICON_CACHE[cache_key] = cached
+    return cached
 
 
 class Launcher:
@@ -125,6 +222,7 @@ class Launcher:
         self.sound = soundfx.Sound(virtual=self.virtual)
         self.sound_status = ""
         self.selected = 0
+        self.page = 0
         self.mode = "home"
         self.panel_item = 0
         self.setting_sel = 0
@@ -500,8 +598,8 @@ class Launcher:
 
     # -- low-level drawing ------------------------------------------------
     def base(self, title: str) -> tuple[Image.Image, ImageDraw.ImageDraw]:
-        # The grunge pass draws hundreds of points every frame. Cache the
-        # static chrome once per title and only repaint the cheap title text.
+        # Cache the clean chrome once per title and only repaint the title
+        # text. No grain or scanlines: they only make the native LCD look soft.
         cached = self._bases.get(title)
         if cached is None:
             cached = Image.new("RGB", (W, H), BG)
@@ -509,7 +607,6 @@ class Launcher:
             cd.rectangle((0, 0, W, BAR), fill=PANEL)
             cd.rectangle((0, BAR - 1, W, BAR - 1), fill=GREEN2)
             cd.rectangle((0, H - 12, W, H), fill=PANEL)
-            grunge(cd, 2)
             self._bases[title] = cached
         img = cached.copy()
         d = ImageDraw.Draw(img)
@@ -586,103 +683,108 @@ class Launcher:
             self.note_key(name)
             return name
 
-    def matrix(self, d: ImageDraw.ImageDraw, x0: int, y0: int,
-               x1: int, y1: int) -> None:
-        # Slow, dim phosphor dots; deliberately not a bright animation.
-        for x in range(x0, x1, 6):
-            for y in range(y0, y1, 6):
-                if (x // 6 + y // 6 + self.frame // 5) % 7 == 0:
-                    d.rectangle((x, y, x + 1, y + 1), fill=DIM)
-
     # -- home screen ------------------------------------------------------
-    def hero(self, d: ImageDraw.ImageDraw, img: Image.Image) -> None:
+    def home_background(self) -> Image.Image:
+        """Clean, cached chrome for the phone-style launcher."""
         if self._hero_bg is None:
-            # Pre-render the panel fill and its grain once. The old code
-            # regenerated the whole texture on every ~150ms frame.
-            pw, ph = 99, H - BAR - 12
-            panel = Image.new("RGB", (pw, ph), PANEL2)
-            pd = ImageDraw.Draw(panel)
-            for y in range(0, ph, 3):
-                pd.line((0, y, pw, y), fill=SCAN)
-            state = (3 * 2654435761 + 1013904223) & 0xFFFFFFFF
-            for _ in range(110):
-                state = (1103515245 * state + 12345) & 0x7FFFFFFF
-                px = state % pw
-                state = (1103515245 * state + 12345) & 0x7FFFFFFF
-                py = state % ph
-                pd.point((px, py), fill=(35, 39, 34) if (state >> 8) & 1
-                         else (6, 7, 6))
-            self._hero_bg = panel
-        img.paste(self._hero_bg, (0, BAR))
-        self.matrix(d, 3, BAR + 3, 97, H - 15)
-        d.rectangle((2, BAR + 2, 98, H - 14), outline=DIM)
-        d.text((9, BAR + 8), "DARK", font=font(19, bold=True), fill=GREEN)
-        d.text((9, BAR + 28), "CARD", font=font(19, bold=True), fill=GREEN)
-        d.line((9, BAR + 54, 91, BAR + 54), fill=RED)
-        d.text((9, BAR + 59), "// KALI", font=font(9), fill=CYAN)
-        d.text((9, BAR + 73), "CARDPUTER ZERO", font=font(8), fill=WHITE)
-        d.text((9, BAR + 87), "[ AUTH USE ONLY ]", font=font(7), fill=RED)
-        pulse = ">" if (self.frame // 4) % 2 else "+"
-        d.text((9, H - 32), f"SYS {pulse} READY", font=font(9), fill=GREEN)
+            cached = Image.new("RGB", (W, H), BG)
+            cd = ImageDraw.Draw(cached)
+            cd.rectangle((0, 0, W, BAR), fill=PANEL)
+            cd.rectangle((0, BAR - 1, W, BAR - 1), fill=GREEN2)
+            cd.rectangle((0, H - 12, W, H), fill=PANEL)
+            cd.line((6, BAR, W - 6, BAR), fill=DIM)
+            self._hero_bg = cached
+        return self._hero_bg.copy()
 
     @staticmethod
     def panel_summary(key: str) -> str:
         """Short cached panel summary; never starts a scan or network job."""
+        now = time.monotonic()
+        cached = _SUMMARY_CACHE.get(key)
+        if cached is not None and now - cached[0] < STATUS_INTERVAL:
+            return cached[1]
         if key == "events":
             try:
                 import case
                 import jobs
                 if not case.current():
-                    return "NO CASE / JOBS 0"
-                active = sum(1 for job in jobs.all()
-                             if job.get("status") in ("queued", "running"))
-                return f"CASE ON / JOBS {active}"
+                    value = "NO CASE / JOBS 0"
+                else:
+                    active = sum(1 for job in jobs.all()
+                                 if job.get("status") in ("queued", "running"))
+                    value = f"CASE ON / JOBS {active}"
             except Exception:
-                return "CASE + JOBS"
-        return {
-            "payloads": "RUN/INSTALL/SEARCH",
-            "recon": "SCAN ON DEMAND",
-            "wired": "LINK/NMAP/CAPTURE",
-            "settings": "WIFI/WEB/OTA",
-            "terminal": "REAL KALI PTY",
-            "apps": "INSTALLED STORE APPS",
-            "store": "OFFICIAL APP STORE",
-        }.get(key, "OPEN TOOL")
+                value = "CASE + JOBS"
+        else:
+            value = {
+                "payloads": "RUN/INSTALL/SEARCH",
+                "recon": "SCAN ON DEMAND",
+                "wired": "LINK/NMAP/CAPTURE",
+                "settings": "WIFI/WEB/OTA",
+                "terminal": "REAL KALI PTY",
+                "apps": "INSTALLED STORE APPS",
+                "store": "OFFICIAL APP STORE",
+            }.get(key, "OPEN TOOL")
+        _SUMMARY_CACHE[key] = (now, value)
+        return value
 
-    def dashboard(self, d: ImageDraw.ImageDraw) -> None:
-        # Pager-style category panels. Each one is a doorway into the original
-        # DarkCard apps; the highlight follows D-pad focus, not a tile index.
-        x0, y0 = 102, BAR + 3
-        pw, ph, gap = 105, 31, 3
-        for i, (label, glyph, color, key, hint, _apps) in enumerate(DASHBOARD):
-            col, row = i % PANEL_COLS, i // PANEL_COLS
+    def draw_page_dots(self, d: ImageDraw.ImageDraw) -> None:
+        """Phone-style page indicator between the title bar and the tiles."""
+        span = (PANEL_PAGES - 1) * 8
+        for page in range(PANEL_PAGES):
+            x = W // 2 - span // 2 + page * 8
+            y = BAR + 2
+            if page == self.page:
+                d.rounded_rectangle((x - 4, y, x + 4, y + 4), radius=2,
+                                    fill=GREEN)
+            else:
+                d.ellipse((x - 2, y + 1, x + 2, y + 5), fill=DIM)
+
+    def dashboard(self, img: Image.Image, d: ImageDraw.ImageDraw) -> None:
+        # Phone-style pages: four large icon tiles per page. F/X still move
+        # rows, Z/C still move columns, and OK opens the focused tile.
+        x0, y0 = 6, BAR + 8
+        pw, ph, gap = 148, 60, 6
+        start = self.page * PANEL_PAGE_SIZE
+        page_items = enumerate(DASHBOARD[start:start + PANEL_PAGE_SIZE], start)
+        for i, (label, _glyph, color, key, hint, _apps) in page_items:
+            offset = i - start
+            col, row = offset % PANEL_COLS, offset // PANEL_COLS
             x = x0 + col * (pw + gap)
             y = y0 + row * (ph + gap)
             active = self.mode == "home" and i == self.selected
-            d.rectangle((x, y, x + pw, y + ph), fill=SELECT if active else PANEL2,
-                        outline=GREEN if active else DIM, width=2 if active else 1)
-            d.rectangle((x, y, x + 2, y + ph), fill=color if active else DIM)
-            d.text((x + 6, y + 2), glyph, font=font(9, bold=True), fill=color)
-            d.text((x + 22, y + 2), label, font=font(8, bold=active),
+            d.rounded_rectangle(
+                (x, y, x + pw, y + ph), radius=7,
+                fill=SELECT if active else PANEL2,
+                outline=color if active else DIM,
+                width=2 if active else 1,
+            )
+            icon = icon_for(key, color if active else _dim(color))
+            img.paste(icon, (x + 10, y + 13), icon)
+            d.text((x + 55, y + 10), label, font=font(11, bold=True),
                    fill=GREEN if active else WHITE)
-            if active:
-                d.text((x + pw - 18, y + 2), "OK", font=font(7, bold=True),
-                       fill=GREEN)
-            d.text((x + 6, y + 13), self.panel_summary(key)[:24], font=font(7),
-                   fill=WHITE if active else SOFT)
-            d.text((x + 6, y + 22), hint[:24], font=font(7),
+            d.text((x + 55, y + 27), hint[:23], font=font(8),
                    fill=CYAN if active else SOFT)
+            d.text((x + 55, y + 43), self.panel_summary(key)[:23],
+                   font=font(7), fill=WHITE if active else SOFT)
+            if active:
+                d.rounded_rectangle((x + pw - 25, y + 5, x + pw - 7, y + 17),
+                                    radius=4, fill=color)
+                d.text((x + pw - 22, y + 6), "OK", font=font(7, bold=True),
+                       fill=BG)
 
     def draw_home(self) -> Image.Image:
-        img, d = self.base("DARKCARD")
-        self.hero(d, img)
-        self.dashboard(d)
+        img = self.home_background()
+        d = ImageDraw.Draw(img)
+        d.text((6, 2), "DARKCARD", font=font(12, bold=True), fill=GREEN)
+        self.draw_page_dots(d)
+        self.dashboard(img, d)
         sbox = d.textbbox((0, 0), self.status, font=font(8))
         d.text((W - 6 - (sbox[2] - sbox[0]), 4), self.status,
                font=font(8), fill=CYAN)
         online = self.status not in ("initialising", "") and "no ip" not in self.status
         link = "LINK UP" if online else "LINK DOWN"
-        self.footer(d, f"{link}  FXZC MOVE  OK OPEN  ESC BACK  T TERM  A APPS  S STORE")
+        self.footer(d, f"{link}  FXZC GRID  TAB PAGE  OK OPEN  ESC BACK")
         return img
 
     def draw_panel_menu(self) -> Image.Image:
@@ -1667,7 +1769,7 @@ class Launcher:
         self.launch(index)
 
     def navigate(self, key: str) -> int | None:
-        """D-pad movement: dashboard panels or entries inside an open panel."""
+        """D-pad movement: icon pages or entries inside an open panel."""
         if self.mode == "panel":
             count = len(self.panel_entries())
             if not count:
@@ -1677,12 +1779,18 @@ class Launcher:
             if key in ("down", "j", "m", "x", "right", "l", "c", "pgdn"):
                 return (self.panel_item + 1) % count
             return None
+
         count = len(DASHBOARD)
+        page = self.page
         col = self.selected % PANEL_COLS
-        row = self.selected // PANEL_COLS
-        if key in ("up", "k", "i", "f", "pgup"):
+        row = (self.selected % PANEL_PAGE_SIZE) // PANEL_COLS
+        if key in ("tab", "pgdn"):
+            page = (page + 1) % PANEL_PAGES
+        elif key == "pgup":
+            page = (page - 1) % PANEL_PAGES
+        elif key in ("up", "k", "i", "f"):
             row = (row - 1) % PANEL_ROWS
-        elif key in ("down", "j", "m", "x", "pgdn"):
+        elif key in ("down", "j", "m", "x"):
             row = (row + 1) % PANEL_ROWS
         elif key in ("left", "h", "z"):
             col = (col - 1) % PANEL_COLS
@@ -1690,7 +1798,11 @@ class Launcher:
             col = (col + 1) % PANEL_COLS
         else:
             return None
-        return row * PANEL_COLS + col
+        # Only the visible page is side state; the caller owns ``selected``.
+        self.page = page
+        index = page * PANEL_PAGE_SIZE + row * PANEL_COLS + col
+        # Keep focus on a real tile if a future page is deliberately sparse.
+        return min(index, min((page + 1) * PANEL_PAGE_SIZE, count) - 1)
 
     def launch(self, index: int) -> None:
         _label, _glyph, _color, key, cls = APPS[index]
@@ -1802,6 +1914,7 @@ class Launcher:
                         self.mode = "home"
                         self.panel_item = 0
                         self.selected = self.panel_for_app(APPS[idx][3])
+                        self.page = self.selected // PANEL_PAGE_SIZE
                         self.launch(idx)
                         continue
                     if self.mode == "panel":
@@ -1818,10 +1931,12 @@ class Launcher:
                         panel = self.navigate(k)
                         if panel is not None:
                             self.selected = panel
+                            self.page = panel // PANEL_PAGE_SIZE
                         elif k in ("ok", "enter"):
                             self.open_panel()
                         elif k in ("esc", "bs"):
                             self.selected = 0
+                            self.page = 0
                 self.frame += 1
         finally:
             try:

@@ -22,7 +22,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from ui import BG, GREEN, H, PANEL, PANEL_HI, W, WHITE, debug, font, grunge
+from ui import BG, GREEN, H, PANEL, PANEL_HI, W, WHITE, debug, font
 
 COLS = 52
 ROWS = 13
@@ -221,13 +221,16 @@ class Renderer:
         probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         self.char_w = max(1, int(round(probe.textlength("M", font=self.fnt))))
         self.small = font(8)
+        # Clean chrome is immutable; copying it avoids rebuilding the whole
+        # terminal canvas on every shell refresh.
+        self.bg = Image.new("RGB", (W, H), BG)
+        bd = ImageDraw.Draw(self.bg)
+        bd.rectangle((0, 0, W, STATUS_H), fill=PANEL_HI)
 
     def render(self, screen, buf: TerminalBuffer, status: str,
                cursor: bool, overlay=None) -> None:
-        img = Image.new("RGB", (W, H), BG)
+        img = self.bg.copy()
         d = ImageDraw.Draw(img)
-        d.rectangle((0, 0, W, STATUS_H), fill=PANEL_HI)
-        grunge(d, 4)
         d.text((4, 2), status[:60], font=self.small, fill=GREEN)
 
         all_lines = buf.scrollback + ["".join(line).rstrip()

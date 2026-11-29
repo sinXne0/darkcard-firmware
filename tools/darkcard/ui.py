@@ -37,7 +37,6 @@ BG = (10, 11, 10)
 PANEL = (18, 20, 18)
 PANEL_HI = (27, 31, 27)
 SELECT = (28, 36, 29)
-SCAN = (7, 9, 8)
 GREEN = (142, 170, 126)
 DIM = (55, 66, 54)
 CYAN = (104, 143, 137)
@@ -309,26 +308,9 @@ class Keyboard:
         self.fds = []
 
 
-def grunge(d: ImageDraw.ImageDraw, seed: int = 0) -> None:
-    """Overlay deterministic grain, scanlines and scratches.
-
-    Call this on the background before drawing text so screens stay legible.
-    The sequence is fixed by ``seed``; it must not flicker between frames.
-    """
-    state = (seed * 2654435761 + 1013904223) & 0xFFFFFFFF
-    for y in range(0, H, 3):
-        d.line((0, y, W, y), fill=SCAN)
-    for _ in range(320):
-        state = (1103515245 * state + 12345) & 0x7FFFFFFF
-        x = state % W
-        state = (1103515245 * state + 12345) & 0x7FFFFFFF
-        y = state % H
-        d.point((x, y), fill=(35, 39, 34) if (state >> 8) & 1 else (6, 7, 6))
-    for x, y0, y1 in ((31, BAR + 4, H - 16), (143, BAR + 8, H - 20),
-                      (267, BAR + 12, H - 18)):
-        d.line((x, y0, x, y1), fill=(23, 26, 23))
-
-
+# Earlier builds overlaid deterministic grain/scanlines on every background.
+# On the ST7789's native 320x170 panel that noise reads as blur and costs
+# hundreds of draw calls per frame, so all screens now render clean pixels.
 _BASE_FRAMES: dict[tuple[str, str], Image.Image] = {}
 
 
@@ -340,7 +322,6 @@ def base_frame(title: str, subtitle: str = "") -> tuple[Image.Image, ImageDraw.I
         cd = ImageDraw.Draw(cached)
         cd.rectangle((0, 0, W, BAR), fill=PANEL)
         cd.rectangle((0, BAR - 1, W, BAR - 1), fill=DIM)
-        grunge(cd, 1)
         _BASE_FRAMES[key] = cached
     img = cached.copy()
     d = ImageDraw.Draw(img)

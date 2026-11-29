@@ -74,6 +74,7 @@ def make_launcher(events):
     ui._hero_bg = None
     ui.info_lines = []
     ui.selected = 0
+    ui.page = 0
     ui.mode = "home"
     ui.panel_item = 0
     ui.last_key = ""
@@ -139,14 +140,28 @@ ui = make_launcher([
 check("sym tap -> !", ui.read_char(), "!")
 check("sym one-shot ends", ui.read_char(), "q")
 
-# Original Cardputer Zero F/X/Z/C direction keys drive the dashboard focus.
+# Original Cardputer Zero F/X/Z/C direction keys drive the icon-page focus.
+# The launcher uses four large tiles per page, so rows and columns wrap inside
+# the current page. C only moves right; it never opens a tile.
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 6)
+check("F is up", ui.navigate("f"), 2)
 check("X is down", ui.navigate("x"), 2)
 check("Z is left", ui.navigate("z"), 1)
 check("C is right", ui.navigate("c"), 1)
 check("F not an app shortcut", ui.shortcut("f"), None)
 check("C not an app shortcut", ui.shortcut("c"), None)
+
+# Phone-style pages: Tab/PgDn advance, PgUp goes back. Z/C only move columns
+# inside the current page, so C can never activate a tile.
+ui = make_launcher([])
+check("tab opens page two", ui.navigate("tab"), 4)
+check("tab tracks page", ui.page, 1)
+check("tab wraps to page one", ui.navigate("tab"), 0)
+check("tab wraps page state", ui.page, 0)
+check("pgup goes to last page", ui.navigate("pgup"), 4)
+ui.page = 0
+check("C stays on page one", ui.navigate("c"), 1)
+check("C keeps page state", ui.page, 0)
 
 # OK drills into a panel; Esc backs out. Multi-app panels keep their own focus.
 ui = make_launcher([])
@@ -221,6 +236,13 @@ check("apps shortcut", launcher.SHORTCUTS.get("a"), 8)
 check("store main tile", any(a[3] == "store" for a in launcher.APPS), True)
 check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
 launcher_source = Path(launcher.__file__).read_text()
+ui_source = (ROOT / "tools" / "darkcard" / "ui.py").read_text()
+terminal_source = Path(terminal.__file__).read_text()
+check("grain renderer removed",
+      "def grunge" not in ui_source and "grunge(" not in ui_source, True)
+check("launcher uses clean frames", "grunge" not in launcher_source, True)
+check("terminal uses clean frames", "grunge" not in terminal_source, True)
+check("icon tiles are cached", "_ICON_CACHE" in launcher_source, True)
 check("store refreshes apt indexes",
       "def ensure_apt_lists" in launcher_source and
       "if key == \"store\":" in launcher_source and
