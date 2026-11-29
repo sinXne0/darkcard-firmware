@@ -433,15 +433,29 @@ def wifi_phy(iface: str) -> str:
     return f"phy{match.group(1)}" if match else ""
 
 
+def tune_monitor_channel(iface: str, channel: str) -> str:
+    """Tune a monitor interface to a numeric channel; unknown channels are a no-op.
+
+    An existing monitor adapter can sit on the wrong channel after a scan or a
+    previous capture. Without this, both airodump-ng and aireplay-ng can run on
+    the right interface but never see or reach the selected AP.
+    """
+    if not str(channel).isdigit() or not iface:
+        return ""
+    result = run(["iw", "dev", iface, "set", "channel", str(channel)], timeout=5)
+    return result if command_error(result) else ""
+
+
 def ensure_monitor(iface: str, channel: str = "") -> tuple[str, bool, bool, str]:
-    """Get a monitor interface for capture without requiring an Alfa card.
+    """Get a tuned monitor interface for capture without requiring an Alfa card.
 
     Returns ``(iface, created_vif, changed_mode, error)``. A temporary virtual
     monitor interface leaves the connected wlan0 alone; changing the interface
     itself is only a fallback for drivers that cannot add or tune a VIF.
     """
     if wifi_info(iface)["mode"] == "monitor":
-        return iface, False, False, ""
+        error = tune_monitor_channel(iface, channel)
+        return (iface, False, False, "") if not error else ("", False, False, error)
     phy = wifi_phy(iface)
     if not phy:
         return "", False, False, "NO WI-FI PHY"
@@ -450,15 +464,18 @@ def ensure_monitor(iface: str, channel: str = "") -> tuple[str, bool, bool, str]
                   "type", "monitor"], timeout=8)
     if not command_error(result):
         result = run(["ip", "link", "set", MONITOR_IFACE, "up"], timeout=5)
-        if not command_error(result) and channel.isdigit():
-            result = run(["iw", "dev", MONITOR_IFACE, "set", "channel",
-                          channel], timeout=5)
+        if not command_error(result):
+            result = tune_monitor_channel(MONITOR_IFACE, channel)
         if not command_error(result):
             return MONITOR_IFACE, True, False, ""
         run(["iw", "dev", MONITOR_IFACE, "del"], timeout=5)
     state = set_wifi_mode(iface, True)
     if state.startswith("MODE FAIL"):
         return "", False, False, state
+    error = tune_monitor_channel(iface, channel)
+    if error:
+        set_wifi_mode(iface, False)
+        return "", False, False, error
     return iface, False, True, ""
 
 
@@ -592,12 +609,44 @@ def parse_scan_csv(path: Path) -> list[dict[str, str]]:
     return found[:8]
 
 
+def _eapol_markers(path: Path, limit: int = 2) -> int:
+    """Count EAPOL ethertype markers in a capture without loading it all.
+
+    airodump-ng does not always write a readable ``WPA handshake`` line to its
+    log. The pcap still contains the EAPOL frames, so use them as evidence too.
+    """
+    marker = b"\x88\x8e"
+    count = 0
+    tail = b""
+    try:
+        with path.open("rb") as fh:
+            while count < limit:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                data = tail + chunk
+                count += data.count(marker)
+                tail = data[-1:]
+    except OSError:
+        pass
+    return count
+
+
 def handshake_seen(log: Path) -> bool:
     try:
         text = log.read_text(encoding="utf-8", errors="replace")
     except OSError:
+        text = ""
+    if "WPA handshake" in text or "WPA HALF" in text:
+        return True
+    if not log.suffix:
         return False
-    return "WPA handshake" in text or "WPA HALF" in text
+    prefix = log.with_suffix("")
+    for pcap in (prefix.with_suffix(".cap"), prefix.with_suffix(".pcap"),
+                 Path(str(prefix) + "-01.cap"), Path(str(prefix) + "-01.pcap")):
+        if pcap.is_file() and _eapol_markers(pcap) >= 2:
+            return True
+    return False
 
 
 def deauth_command(bssid: str, iface: str, count: int = 5) -> list[str]:
@@ -628,7 +677,7 @@ class WifiTools(App):
              "CAPTURES", "AUTH NOTE", "RECON SCAN", "WARDRIVE",
              "PMKID CAPTURE", "CHANNEL PLAN", "RETRY UPLOADS"]
     HANDSHAKE_ACTIONS = ["LISTEN", "BURST+LISTEN", "BURST ONLY", "BACK"]
-    CAPTURE_SECONDS = 90
+    SCAN_PAUSE = 2.0
 
     def __init__(self, screen=None, keys=None, sound=None):
         super().__init__(screen, keys, sound)
@@ -648,7 +697,10 @@ class WifiTools(App):
         self.files: list[Path] = []
         self.proc: subprocess.Popen | None = None
         self.scan_thread: threading.Thread | None = None
+        self.scan_stop = threading.Event()
         self.scan_result: tuple[list[dict[str, str]], str, str] | None = None
+        self.scan_error = ""
+        self.scan_updates = 0
         self.capture_iface = ""
         self.capture_created = False
         self.capture_mode_changed = False
@@ -804,8 +856,54 @@ class WifiTools(App):
             self.refresh_status()
 
     def _passive_scan_worker(self) -> None:
-        """Scan the chosen radio; an Alfa may use a short monitor fallback."""
-        self.scan_result = scan_wifi_targets(self.iface, only=True)
+        """Keep refreshing the chosen radio until the operator stops it.
+
+        The scan is passive. An explicitly selected Alfa may use a short,
+        restored monitor fallback, but only when its managed scan is rejected.
+        """
+        while not self.scan_stop.is_set():
+            try:
+                result = scan_wifi_targets(self.iface, only=True)
+            except Exception as exc:
+                result = [], self.iface, f"SCAN FAIL {str(exc)[:24]}"
+            if self.scan_stop.is_set():
+                break
+            self.scan_result = result
+            if self.scan_stop.wait(self.SCAN_PAUSE):
+                break
+
+    def stop_scan(self) -> None:
+        """Ask the background scanner to finish after its current pass."""
+        if self.scan_thread is not None:
+            self.scan_stop.set()
+
+    def _apply_scan_result(self, result) -> None:
+        networks, iface, error = result
+        self.scan_error = error
+        selected = ""
+        if self.networks and 0 <= self.target_sel < len(self.networks):
+            selected = self.networks[self.target_sel].get("bssid", "").lower()
+        self.networks = networks
+        if iface:
+            self.iface = iface
+        if selected:
+            match = next((i for i, row in enumerate(networks)
+                          if row.get("bssid", "").lower() == selected), None)
+            self.target_sel = (match if match is not None
+                               else min(self.target_sel, max(0, len(networks) - 1)))
+        else:
+            self.target_sel = min(self.target_sel, max(0, len(networks) - 1))
+        if self.target:
+            current = self.target.get("bssid", "").lower()
+            self.target = next((row for row in networks
+                                if row.get("bssid", "").lower() == current),
+                               self.target)
+        running = (self.scan_thread is not None and
+                   self.scan_thread.is_alive() and not self.scan_stop.is_set())
+        if self.view == "targets":
+            base = (f"{len(networks)} targets [{iface}]" if networks else
+                    (error or f"no targets [{iface}]"))
+            self.status = base + (" / scanning ..." if running else "")
 
     def start_scan(self) -> None:
         """List targets with a passive scan that works on any Wi-Fi adapter."""
@@ -813,7 +911,7 @@ class WifiTools(App):
             self.status = "BUSY: stop capture"
             return
         if self.scan_thread is not None:
-            self.status = "BUSY: scan running"
+            self.status = "SCAN RUNNING / S STOPS"
             return
         ifaces = [n for n in wifi_interfaces() if not n.endswith("mon")]
         if not ifaces:
@@ -829,6 +927,8 @@ class WifiTools(App):
         self.view = "targets"
         self.status = f"scanning {self.iface} ..."
         self.scan_result = None
+        self.scan_updates = 0
+        self.scan_stop.clear()
         self.sound.play("scan")
         try:
             self.scan_thread = threading.Thread(
@@ -844,13 +944,17 @@ class WifiTools(App):
         if self.proc is not None or self._pmkid_running():
             self.status = "BUSY: stop job first"
             return
+        if self.scan_thread is not None:
+            self.stop_scan()
+            self.status = "SCAN STOPPING / WAIT"
+            return
         if not self.networks:
             self.status = "scan targets first"
             return
         self._release_capture_interface()
         self.target = self.networks[self.target_sel]
-        iface, created, changed, error = ensure_monitor(
-            self.iface, self.target.get("chan", ""))
+        channel = self.target.get("chan", "")
+        iface, created, changed, error = ensure_monitor(self.iface, channel)
         if error:
             self.status = error
             self.message(["CAPTURE NEEDS MONITOR", error[:30],
@@ -859,10 +963,10 @@ class WifiTools(App):
         stamp = time.strftime("%Y%m%dT%H%M%S")
         prefix = WIFI_DIR / f"hs_{stamp}"
         command = ["sudo", "-n", "airodump-ng",
-                   "--bssid", self.target["bssid"],
-                   "--channel", self.target["chan"],
-                   "--write", str(prefix), "--output-format", "pcap",
-                   iface]
+                   "--bssid", self.target["bssid"]]
+        if str(channel).isdigit():
+            command += ["--channel", str(channel)]
+        command += ["--write", str(prefix), "--output-format", "pcap", iface]
         self.capture_iface = iface
         self.capture_created = created
         self.capture_mode_changed = changed
@@ -882,6 +986,10 @@ class WifiTools(App):
         import jobs
         if self.proc is not None or self._pmkid_running():
             self.status = "BUSY: stop capture"
+            return
+        if self.scan_thread is not None:
+            self.stop_scan()
+            self.status = "SCAN STOPPING / WAIT"
             return
         self._release_capture_interface()
         channel = self.networks[self.target_sel].get("chan", "") if self.networks else ""
@@ -934,6 +1042,10 @@ class WifiTools(App):
                 self._pmkid_running():
             self.status = "BUSY: stop capture"
             return
+        if self.scan_thread is not None:
+            self.stop_scan()
+            self.status = "SCAN STOPPING / WAIT"
+            return
         if self.target is None:
             self.status = "scan targets first"
             return
@@ -955,7 +1067,8 @@ class WifiTools(App):
             iface, created, changed = self.capture_iface, False, False
         else:
             self._release_capture_interface()
-            iface, created, changed, error = ensure_monitor(self.iface)
+            iface, created, changed, error = ensure_monitor(
+                self.iface, self.target.get("chan", ""))
             if error:
                 self.status = error
                 self.message(["BURST NEEDS MONITOR", error[:30],
@@ -977,27 +1090,27 @@ class WifiTools(App):
             self.pmkid_job = ""
             self._release_capture_interface()
         if self.scan_thread is not None:
+            result = self.scan_result
+            if result is not None:
+                self.scan_result = None
+                self.scan_updates += 1
+                self._apply_scan_result(result)
+                if self.scan_updates == 1:
+                    self.sound.play("done" if result[0] else "error")
             if self.scan_thread.is_alive():
                 return
-            result = self.scan_result
             self.scan_thread = None
             self.scan_result = None
-            if self.view == "targets" and result is not None:
-                networks, iface, error = result
-                self.networks = networks
-                if iface:
-                    self.iface = iface
-                self.target_sel = 0
-                self.status = (f"{len(networks)} targets [{iface}]"
-                               if networks else
-                               (error or f"no targets [{iface}]"))
-                self.sound.play("done" if networks else "error")
+            if self.view == "targets":
+                self.status = (f"{len(self.networks)} targets [{self.iface}]"
+                               if self.networks else
+                               (self.scan_error or
+                                f"no targets [{self.iface}]"))
             return
         if self.proc is None:
             return
-        elapsed = time.monotonic() - self.started
         exit_code = self.proc.poll()
-        if exit_code is not None or elapsed >= self.CAPTURE_SECONDS:
+        if exit_code is not None:
             self._stop_proc()
             self._release_capture_interface()
             captured = handshake_seen(self.log)
@@ -1035,13 +1148,13 @@ class WifiTools(App):
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
         if self.view == "capture":
-            left = max(0, self.CAPTURE_SECONDS -
-                       int(time.monotonic() - self.started))
+            elapsed = max(0, int(time.monotonic() - self.started))
             bssid = (self.target or {}).get("bssid", "")
-            d.text((8, BAR + 16), f"CAPTURE  {left:>3}s",
+            d.text((8, BAR + 16),
+                   f"LISTEN  {elapsed // 60:02}:{elapsed % 60:02}",
                    font=font(14, bold=True), fill=GREEN)
             d.text((8, BAR + 40), bssid, font=font(10), fill=WHITE)
-            d.text((8, H - 13), "waiting for handshake / ESC stops",
+            d.text((6, H - 13), "ESC STOPS  D BURST",
                    font=font(8), fill=CYAN)
             return img
         if self.view == "targets":
@@ -1055,6 +1168,8 @@ class WifiTools(App):
                 pages = max(1, (len(labels) + 3) // 4)
                 d.text((6, H - 25), f"PAGE {page + 1}/{pages}",
                        font=font(8), fill=DIM)
+            d.text((6, H - 20), "F/X/Z/C MOVE  OK SELECT  S STOP",
+                   font=font(8), fill=DIM)
             d.text((6, H - 12), self.status[:50], font=font(8), fill=CYAN)
             return img
         if self.view == "handshake":
@@ -1063,8 +1178,10 @@ class WifiTools(App):
                    font=font(9, bold=True), fill=GREEN)
             tiles(d, self.HANDSHAKE_ACTIONS, self.flow_sel,
                   start=BAR + 22, size=9)
-            d.text((6, H - 24), "F/X/Z/C MOVE  OK RUN  ESC BACK",
-                   font=font(8), fill=DIM)
+            footer = ("F/X/Z/C MOVE  OK RUN  S STOP"
+                      if self.scan_thread is not None else
+                      "F/X/Z/C MOVE  OK RUN  ESC BACK")
+            d.text((6, H - 24), footer, font=font(8), fill=DIM)
             d.text((6, H - 12), self.status[:50], font=font(8), fill=CYAN)
             return img
         if self.view == "files":
@@ -1106,6 +1223,8 @@ class WifiTools(App):
 
     def on_key(self, key: str) -> bool:
         if key in ("esc", "bs") and self.view != "menu":
+            if self.view == "targets":
+                self.stop_scan()
             if self.view == "capture":
                 self._stop_proc()
                 self._release_capture_interface()
@@ -1160,6 +1279,9 @@ class WifiTools(App):
             idx = grid_index(key, len(self.HANDSHAKE_ACTIONS), self.flow_sel)
             if idx is not None:
                 self.flow_sel = idx
+            elif key.lower() == "s" and self.scan_thread is not None:
+                self.stop_scan()
+                self.status = "SCAN STOPPING ..."
             elif key == "ok":
                 if self.flow_sel == 0:
                     self.start_capture()
@@ -1178,7 +1300,13 @@ class WifiTools(App):
                 self.target_sel = idx
             elif key == "r":
                 self.start_scan()
+            elif key.lower() == "s":
+                if self.scan_thread is not None:
+                    self.stop_scan()
+                else:
+                    self.status = "SCAN STOPPED"
             elif key == "ok" and self.networks:
+                self.stop_scan()
                 self.target = self.networks[self.target_sel]
                 self.selected = 2
                 self.flow_sel = 0

@@ -129,21 +129,26 @@ to reconnect each time.
 without the Alfa/USB adapter. It prefers the Alfa when present;
 **SCAN TARGETS** also works with the built-in `wlan0`: it tries every managed
 radio with passive `iw`, falls back to NetworkManager when a driver reports no
-results, and merges/deduplicates the results by signal. Opening the Wi-Fi
-recon view shows `R: SCAN`; scanning only starts when `R` is pressed.
+results, and keeps refreshing until `S` or `Esc` stops it. Results are merged,
+deduplicated by BSSID and ranked by signal; the list updates while the scan
+continues. Opening the Wi-Fi recon view shows `R: SCAN`; that view scans only
+when `R` is pressed.
 After `SCAN TARGETS`, `OK` on a WPA network opens a four-tile handshake flow:
 `LISTEN`, `BURST+LISTEN`, `BURST ONLY` and `BACK`. `F/X/Z/C` move between tiles,
 `Tab`/`PgUp`/`PgDn` change target pages, and `OK` runs the focused tile. Capture
-uses an existing monitor adapter when available, otherwise it creates a
-temporary `darkcardmon` monitor VIF on the selected radio and removes it when
-the action finishes. A live capture can be followed by a confirmed burst with
-`D`; `BURST+LISTEN` arms that path automatically. Saved `.cap` files are listed
+tunes the monitor adapter to the target channel, uses an existing monitor
+adapter when available, otherwise creates a temporary `darkcardmon` monitor VIF
+on the selected radio, and removes it when the action finishes. `LISTEN` stays
+active until stopped; unknown channels omit the airodump channel flag rather
+than failing. A live capture can be followed by a confirmed burst with `D`;
+`BURST+LISTEN` arms that path automatically. Saved `.cap` files are listed
 under `~/.local/share/darkcard/wifi/`.
 
 Capture alone is passive. The separate 5-frame `aireplay-ng` burst is confirmed
-with `OK`, then `OK` again, and can be sent before or during a capture; it never
-floods and never outlives the capture. There is no WPS attack. Only test
-networks you own or are explicitly authorised to test.
+with `OK`, then `OK` again, and can be sent before or during a capture; it tunes
+its monitor interface to the target channel, never floods, and never outlives
+the capture. There is no WPS attack. Only test networks you own or are
+explicitly authorised to test.
 
 ## Virtual Cardputer Zero (web UI)
 

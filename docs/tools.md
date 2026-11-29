@@ -170,22 +170,26 @@ switches it to monitor mode.
   radio's `iw scan` sees nothing while associated. Results from all radios are
   merged, deduplicated by BSSID and ranked by signal, so a busy Alfa cannot
   hide networks the built-in adapter sees. Both NetworkManager terse formats
-  (`:` and `|`) are accepted. It works with or without the Alfa adapter and
-  shows `scanning ...` while it runs. `R` rescans; `OK` selects. The same
-  scan backs the WIFI recon view: opening it shows `R: SCAN` and never scans
-  until `R` is pressed.
-- **CAPTURE HANDSHAKE** — starts a 90-second passive capture with
-  `airodump-ng --bssid ... --channel ...`. It reuses an existing monitor
-  adapter, otherwise it creates a temporary `darkcardmon` monitor VIF on the
-  selected radio (including built-in `wlan0`) and deletes it when capture ends.
-  The screen counts down and shows `HS CAPTURED` if a WPA handshake appears in
-  the log; a failed launch shows the `airodump-ng` error instead of closing
-  silently. `Esc` stops early.
+  (`:` and `|`) are accepted. It works with or without the Alfa adapter. The
+  worker keeps refreshing until `S` or `Esc` stops it, and each pass updates
+  the list without resetting the focused target. `R` restarts a stopped scan;
+  `OK` selects a target and stops the scanner. The same scan backs the WIFI
+  recon view: opening it shows `R: SCAN` and never scans until `R` is pressed.
+- **CAPTURE HANDSHAKE** — starts a passive `airodump-ng --bssid ...` capture and
+  keeps listening until stopped. It tunes an existing monitor adapter to the
+  target channel, otherwise it creates a temporary `darkcardmon` monitor VIF on
+  the selected radio (including built-in `wlan0`), tunes that VIF, and deletes
+  it when capture ends. A numeric channel is passed as `--channel`; an unknown
+  channel is omitted instead of failing. The screen shows elapsed time and
+  reports `HS CAPTURED` when a handshake appears in either the log or the pcap
+  EAPOL frames; a failed launch shows the `airodump-ng` error instead of closing
+  silently. `Esc` stops the capture.
 - **DEAUTH BURST** — after a WPA target is selected, shows the target BSSID and
   requires `OK`, then `OK` again, before sending a short 5-frame `aireplay-ng`
-  burst to that AP. It uses the same temporary monitor VIF when no monitor
-  adapter is present. It is bounded by an 8-second timeout and never floods.
-  `Esc` cancels without sending anything.
+  burst to that AP. It tunes its monitor interface to the target channel and
+  uses the same temporary monitor VIF when no monitor adapter is present. It is
+  bounded by an 8-second timeout and never floods. `Esc` cancels without
+  sending anything.
 - **CAPTURES** — lists saved `~/.local/share/darkcard/wifi/hs_*.cap` files and
   marks those with a handshake in the matching log.
 - **AUTH NOTE** — on-screen reminder of the authorised-use rule.

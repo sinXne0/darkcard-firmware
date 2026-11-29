@@ -11,6 +11,7 @@ import re
 import struct
 import sys
 import tempfile
+import time
 import types
 import threading
 import wave
@@ -891,6 +892,10 @@ with tempfile.TemporaryDirectory() as td:
     check("handshake missing", apps.handshake_seen(log), False)
     log.write_text("20:00:00  WPA handshake: AA:BB:CC:DD:EE:FF\n")
     check("handshake found", apps.handshake_seen(log), True)
+    pcap = Path(td) / "hs_pcap.cap"
+    pcap.write_bytes(b"\x00" * 8 + b"\x88\x8e" + b"\x00" * 8 + b"\x88\x8e")
+    check("handshake found in pcap",
+          apps.handshake_seen(Path(td) / "hs_pcap.log"), True)
 check("deauth command shape",
       apps.deauth_command("AA:BB:CC:DD:EE:FF", "wlan1"),
       ["aireplay-ng", "--deauth", "5", "-a", "AA:BB:CC:DD:EE:FF", "wlan1"])
@@ -958,8 +963,9 @@ def fake_tools_run(command, timeout=15):
 
 
 def finish_scan(app):
+    app.stop_scan()
     if app.scan_thread is not None:
-        app.scan_thread.join(timeout=2)
+        app.scan_thread.join(timeout=25)
     app.tick()
 
 
@@ -984,6 +990,19 @@ with tempfile.TemporaryDirectory() as td:
               tools.status.startswith("scanning wlan1"), True)
         check("wifi scan does not enter monitor mode",
               [c for c in tool_calls if "monitor" in c], [])
+        # The scan continues until the operator stops it; results are published
+        # on each pass instead of ending the worker after one scan.
+        for _ in range(100):
+            if tools.scan_result is not None:
+                break
+            time.sleep(0.01)
+        tools.tick()
+        check("scan publishes while running",
+              [n["ssid"] for n in tools.networks], ["HomeNet"])
+        check("scan remains active after result",
+              tools.scan_thread is not None and tools.scan_thread.is_alive(), True)
+        tools.on_key("s")
+        check("S stops continuous scan", tools.scan_stop.is_set(), True)
         finish_scan(tools)
         check("wifi tools target found",
               [n["ssid"] for n in tools.networks], ["HomeNet"])
@@ -1015,6 +1034,15 @@ with tempfile.TemporaryDirectory() as td:
         check("existing Alfa monitor reused", cmd[-1], "wlan1")
         check("Alfa capture creates no virtual monitor",
               monitor_vif["added"], 0)
+        check("existing monitor tuned to target",
+              ["iw", "dev", "wlan1", "set", "channel", "6"] in tool_calls, True)
+
+        # Capture listens until the operator stops it; a long wait must not
+        # silently kill airodump-ng before a client reconnects.
+        tools.started = time.monotonic() - 1000
+        tools.tick()
+        check("capture has no forced timeout", tools.proc is not None, True)
+        check("capture stays on listen view", tools.view, "capture")
 
         # A confirmed burst during capture reuses the live monitor interface.
         tool_calls.clear()
@@ -1078,7 +1106,28 @@ with tempfile.TemporaryDirectory() as td:
             "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
             "AA:BB:CC:DD:EE:FF", "wlan1",
         ])
+        check("standalone burst tunes monitor",
+              ["iw", "dev", "wlan1", "set", "channel", "6"] in tool_calls, True)
         check("standalone deauth back", tools.view, "handshake")
+
+        # A NetworkManager scan can report an unknown channel. Omitting the
+        # airodump flag keeps the capture usable instead of failing on "--channel ?".
+        tools.networks = [{
+            "ssid": "NoChan", "bssid": "AA:BB:CC:DD:EE:FF",
+            "sig": "-50", "chan": "?", "sec": "WPA2",
+        }]
+        tools.target_sel = 0
+        tools.view = "handshake"
+        tools.flow_sel = 0
+        tool_calls.clear()
+        tools.on_key("ok")
+        unknown_cmd = tools.proc.command
+        check("unknown channel omits airodump channel",
+              "--channel" in unknown_cmd, False)
+        check("unknown channel still targets bssid",
+              unknown_cmd[unknown_cmd.index("--bssid") + 1],
+              "AA:BB:CC:DD:EE:FF")
+        tools.on_key("esc")
         tools.keys.close()
 
         # The operator can explicitly choose the adapter; SCAN TARGETS then
@@ -1200,6 +1249,9 @@ with tempfile.TemporaryDirectory() as td:
                   "timeout", "8", "aireplay-ng", "--deauth", "5", "-a",
                   "AA:BB:CC:DD:EE:FF", apps.MONITOR_IFACE,
               ]])
+        check("built-in burst tunes temporary monitor",
+              ["iw", "dev", apps.MONITOR_IFACE, "set", "channel", "6"]
+              in tool_calls, True)
         check("built-in standalone deauth removed monitor VIF",
               monitor_vif["deleted"] >= monitor_vif["added"] and
               monitor_vif["deleted"] > 0, True)

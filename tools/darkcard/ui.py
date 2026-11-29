@@ -456,7 +456,10 @@ def run(command: list[str], timeout: int = 15) -> str:
         command = ["sudo", "-n"] + command
     try:
         out = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        return (out.stdout or out.stderr).strip()
+        # Both streams matter: aireplay-ng/iw often print a useful warning on
+        # stderr after a short stdout banner. Returning only one stream hid
+        # real failures and made attack actions look successful.
+        return "\n".join(part for part in (out.stdout, out.stderr) if part).strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"error: {exc}"
 
