@@ -46,6 +46,11 @@ check("set stable channel", ota.set_channel("stable"), "stable")
 check("stable manifest url", ota.manifest_url().endswith("manifest.json"), True)
 check("stable signature url",
       ota.signature_url(ota.manifest_url()).endswith("manifest.sig"), True)
+busted = ota._cache_busted(ota.manifest_url())
+check("cache busted signature path",
+      ota.signature_url(busted).split("?", 1)[0].endswith("manifest.sig"), True)
+check("cache busted signature query",
+      "cb=" in ota.signature_url(busted), True)
 
 key = WORK / "signing.pem"
 pub = WORK / "public.pem"

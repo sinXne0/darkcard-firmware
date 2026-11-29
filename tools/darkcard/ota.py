@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -81,11 +82,19 @@ def manifest_url(channel: str | None = None) -> str:
 
 
 def signature_url(url: str) -> str:
-    if url.endswith("manifest-beta.json"):
-        return url[:-len("manifest-beta.json")] + "manifest-beta.sig"
-    if url.endswith("manifest.json"):
-        return url[:-len("manifest.json")] + "manifest.sig"
-    return url + ".sig"
+    base, sep, query = url.partition("?")
+    suffix = "?" + query if query else ""
+    if base.endswith("manifest-beta.json"):
+        return base[:-len("manifest-beta.json")] + "manifest-beta.sig" + suffix
+    if base.endswith("manifest.json"):
+        return base[:-len("manifest.json")] + "manifest.sig" + suffix
+    return base + ".sig" + suffix
+
+
+def _cache_busted(url: str) -> str:
+    """Force a fresh manifest read; GitHub's raw CDN can serve stale files."""
+    separator = "&" if "?" in url else "?"
+    return f"{url}{separator}cb={time.time_ns()}"
 
 
 def _download(url: str, timeout: int = TIMEOUT) -> bytes | None:
@@ -137,7 +146,7 @@ def verify_signature(data: bytes, signature: bytes) -> bool:
 
 def fetch_manifest(url: str | None = None, verify: bool = True) -> dict:
     """Download, authenticate and parse the OTA manifest."""
-    target = url or manifest_url()
+    target = url or _cache_busted(manifest_url())
     data = _download(target)
     if data is None:
         raise ValueError("manifest not found (check OTA channel and Wi-Fi)")
