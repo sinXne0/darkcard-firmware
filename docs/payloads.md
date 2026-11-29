@@ -101,10 +101,10 @@ how to read `GPS:RX`, `GPS:SAT<n>`, `GPS:2D/<n>`, `GPS:3D/<n>`, `ALFA:OK` and
 
 ## Bundled payload: Wifite2
 
-`payloads/wireless/wifite2/` opens the reviewed Kali terminal with
-`sudo wifite` already typed at the prompt. Press **Enter** to start the audit,
-or edit the command first (for example `sudo wifite -i wlan1`). The command is
-only prefilled, never auto-executed.
+The **WIFITE2** home-screen tile and `payloads/wireless/wifite2/` both open the
+reviewed Kali terminal with `sudo wifite` already typed at the prompt. Press
+**Enter** to start the audit, or edit the command first (for example
+`sudo wifite -i wlan1`). The command is only prefilled, never auto-executed.
 
 The DarkCard deb installs Kali's `wifite` package, which supplies the current
 wifite2 script and pulls its declared dependencies: `aircrack-ng`, `reaver`,

@@ -69,9 +69,10 @@ partitions and asks for typed confirmation. It erases the card.
 - Every original tool stays reachable from the carousel: Wi-Fi, Bluetooth, IR,
   GPIO, field utilities, cam/mic, Terminal, Store, Payloads, Update, Settings,
   Ethernet and Case File.
-- **Payloads → Wifite2** opens a ready-to-run `sudo wifite` shell. Kali's
-  packaged wifite2, aircrack-ng, reaver, tshark and every helper it invokes are
-  installed by the deb, so no extra setup is needed after OTA or a fresh flash.
+- **WIFITE2** is a home-screen tile, also reachable as **Payloads → Wifite2**.
+  It opens a ready-to-run `sudo wifite` shell. Kali's packaged wifite2,
+  aircrack-ng, reaver, tshark and every helper it invokes are installed by the
+  deb, so no extra setup is needed after OTA or a fresh flash.
 - **Store** opens the official cardputer.cc App Store (shortcut `S`). Installed
   Store apps are picked up from `/usr/share/APPLaunch/applications` and added
   to the home carousel with their own icons. Shortcut `A` is gone with the old

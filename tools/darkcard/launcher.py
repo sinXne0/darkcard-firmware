@@ -63,6 +63,7 @@ BUILTIN_APPS = [
     ("SETTINGS", "GE", SOFT, "settings", None),
     ("ETHERNET", "ET", AMBER, "ethernet", EthernetTools),
     ("CASE FILE", "CF", RED, "case", None),
+    ("WIFITE2", "W2", GREEN, "wifite2", None),
 ]
 APPS: list[tuple] = list(BUILTIN_APPS)
 STORE_PREFIX = "store:"
@@ -89,6 +90,7 @@ SHORT_LABELS: dict[int, str] = {}
 MENU_THEMES = (
     (("CASE", "SCOPE", "PLAYBOOK"), "case", RED),
     (("WIFI",), "wifi", GREEN),
+    (("WIFITE",), "wifite2", GREEN),
     (("BLUETOOTH",), "bluetooth", CYAN),
     (("IR",), "ir", RED),
     (("GPIO", "I/O"), "io", AMBER),
@@ -126,6 +128,7 @@ APP_ICONS = {
     "field": "field", "media": "media", "terminal": "terminal",
     "store": "store", "payloads": "payloads", "update": "settings",
     "settings": "settings", "ethernet": "ethernet", "case": "case",
+    "wifite2": "wifite2",
 }
 APP_ICON_PATHS: dict[str, Path | None] = {}
 STORE_APPS: dict[str, dict] = {}
@@ -1238,21 +1241,27 @@ class Launcher:
                     self.run_payload(shown[sel])
 
     # -- Kali terminal ------------------------------------------------------
-    def show_terminal(self) -> None:
-        """Open the real Kali shell on the LCD, like any other launcher app."""
+    def show_terminal(self, name: str | None = None, prefill: str = "") -> None:
+        """Open the real Kali shell on the LCD, like any other launcher app.
+
+        A caller can name the session and prefill one command. The command is
+        only typed at the prompt; the operator still presses Enter to run it.
+        """
         import terminal  # local import keeps startup light
         debug("launch terminal")
-        name = "main"
+        session = name
+        if session is None:
+            session = "main"
+            try:
+                import case
+                current = case.current()
+                if current:
+                    session = re.sub(r"[^a-z0-9_-]+", "_",
+                                     str(current.get("name", "case")).lower())[:16] or "case"
+            except Exception:
+                pass
         try:
-            import case
-            current = case.current()
-            if current:
-                name = re.sub(r"[^a-z0-9_-]+", "_",
-                              str(current.get("name", "case")).lower())[:16] or "case"
-        except Exception:
-            pass
-        try:
-            terminal.run_terminal(self, name=name)
+            terminal.run_terminal(self, name=session, prefill=prefill)
         except Exception as exc:
             debug(f"terminal failed: {exc}")
             self.message(["TERMINAL FAILED", str(exc)[:38]], seconds=5)
@@ -1882,6 +1891,9 @@ class Launcher:
             return
         if key == "terminal":
             self.show_terminal()
+            return
+        if key == "wifite2":
+            self.show_terminal(name="wifite2", prefill="sudo wifite")
             return
         if key == "update":
             self.show_ota()

@@ -175,7 +175,7 @@ check("pgdn cycles to first page", ui.navigate("pgdn"), 0)
 ui.selected = 6
 check("carousel keeps selection on page", ui.selected // 10, 0)
 
-# Three real pages (13 built-ins plus ten Store apps) must all stay reachable.
+# Three real pages (14 built-ins plus ten Store apps) must all stay reachable.
 _saved_apps = launcher.APPS
 try:
     launcher.APPS = _saved_apps + [None] * 10
@@ -282,7 +282,7 @@ from PIL import Image, ImageDraw  # noqa: E402 - Pillow is required by the launc
 
 _icon_keys = ("apps", "bluetooth", "case", "ethernet", "events", "field",
               "io", "ir", "media", "payloads", "recon", "settings",
-              "store", "terminal", "wifi", "wired")
+              "store", "terminal", "wifi", "wifite2", "wired")
 _icon_assets = ROOT / "tools" / "darkcard" / "icons"
 check("real PNG icon assets shipped", all(
       (_icon_assets / f"{key}.png").is_file() for key in _icon_keys), True)
@@ -382,7 +382,16 @@ check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True
 check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
 check("terminal icon glyph", [a[1] for a in launcher.APPS
                               if a[3] == "terminal"], [">_"])
-check("built-in app count", len(launcher.BUILTIN_APPS), 13)
+check("wifite2 main tile", any(a[3] == "wifite2" for a in launcher.APPS), True)
+check("wifite2 tile glyph", [a[1] for a in launcher.APPS
+                             if a[3] == "wifite2"], ["W2"])
+check("home terminal accepts prefill",
+      "def show_terminal(self, name: str | None = None, prefill: str = \"\")" in
+      launcher_source, True)
+check("wifite2 opens terminal",
+      "self.show_terminal(name=\"wifite2\", prefill=\"sudo wifite\")" in
+      launcher_source, True)
+check("built-in app count", len(launcher.BUILTIN_APPS), 14)
 check("ethernet main tile", any(a[3] == "ethernet" for a in launcher.APPS), True)
 check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 11)
 check("ethernet tile glyph", [a[1] for a in launcher.APPS
