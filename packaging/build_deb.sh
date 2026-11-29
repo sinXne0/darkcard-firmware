@@ -100,7 +100,7 @@ StartupNotify=false
 DESK
 done
 
-# DarkCard's own full-screen UI replaces the stock APPLaunch grid at boot.
+# DarkCard owns the LCD at boot with a familiar app carousel.
 install -d -m755 "$PKG/usr/bin" "$PKG/usr/lib/systemd/user"
 cat > "$PKG/usr/bin/darkcard-ui" <<'SH'
 #!/bin/sh

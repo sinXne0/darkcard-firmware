@@ -2,8 +2,8 @@
 
 All DarkCard tools are original Python code in `tools/darkcard/`. They draw
 directly to the Cardputer Zero's 320x170 LCD framebuffer and read the 46-key
-TCA8418 keyboard through evdev. They are launched from DarkCard's own custom
-launcher, which replaces the stock APPLaunch grid visually at boot.
+TCA8418 keyboard through evdev. They are launched from DarkCard's launcher,
+which presents them in a familiar Cardputer Zero-style app carousel at boot.
 
 ## Boot animation
 
@@ -24,24 +24,31 @@ The launcher starts drawing immediately; remembered Wi‑Fi rejoin and IP/batter
 status polls run in a daemon thread every 8 seconds instead of blocking the
 first frame or key handling. Frames are converted to RGB565 with NumPy when
 available, fonts are cached, and static panel chrome is cached per screen title.
-Tile hints show the letter shortcut (for example `KEY T` for Terminal) as well
-as the number key.
+Carousel titles are trimmed to the tile width and the focused app uses a
+larger card with a shipped PNG icon.
 
-## Visual system
+## Familiar shell
 
-All tools share `tools/darkcard/visual.py`. Screen icons are shipped RGBA PNGs
-in `tools/darkcard/icons/` and are tinted from their alpha masks; launcher tiles
-do not use generated glyphs. Scrollable lists are cards
-with a slim accent rail and a position bar. Two-column flows are icon tiles with
-page dots, and capture/detail screens use small progress meters. Menu titles
-pick an icon and accent color from the section name, so the CASE FILE, SETTINGS,
-RECON and WIRED menus match their dashboard panels.
+The launcher draws a shared top bar with the yellow wordmark, Wi-Fi bars, clock
+and battery. Home is a five-slot carousel: the focused DarkCard tool sits in a
+100x100 center card, neighbours use 80x80 cards, and the outer two slots remain
+off-screen. Titles sit below each card and five dots show the current group.
+Left and right arrow hints are drawn at the screen edges. `F/X/Z/C` rotate
+focus, `Tab`/`PgDn` move five apps forward, `PgUp` moves five back, and `OK`
+opens the focused tool. `C` never activates.
 
-The framebuffer stays at its native `320,170`. These helpers improve native
-composition and legibility; they do not request a higher LCD resolution. Every
-frame is an ordinary Pillow image passed to `screen.show()`, so the virtual web
-UI renders the same visuals in `/frame.png` as the physical display, while
-virtual sessions stay silent and never touch ALSA.
+Tool screens use the same top bar and a one-column list style: a grey row, a
+green focus rail, a yellow selected label and a right chevron. Carousel tiles
+and menu icon rails use the shipped RGBA PNGs in `tools/darkcard/icons/`; no
+procedural glyph is pasted onto a launcher tile. Menu titles choose an icon and
+accent from the section name, so CASE FILE, SETTINGS, RECON and WIRED stay
+recognisable.
+
+The framebuffer stays at its native `320,170`. This is native composition only;
+it does not request a higher LCD resolution. Every frame is an ordinary Pillow
+image passed to `screen.show()`, so the virtual web UI renders the same visuals
+in `/frame.png` as the physical display, while virtual sessions stay silent and
+never touch ALSA.
 
 ## Keyboard / navigation
 
@@ -61,14 +68,15 @@ key-up and modifier events are queued, so pressing a modifier and a character
 in the same scan cannot lose the character. The footer shows `S`, `Y` and `F`
 while Shift, Sym and Fn are active, and briefly echoes the last key.
 
-In the custom launcher, `F/X/Z/C` are the original Cardputer Zero direction
-keys (`Up/Down/Left/Right`), matching APPLaunch's `fzxc_to_arrow()` convention.
-`J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted tile
-and `Esc` returns to the first tile. The home screen uses four large icon
-panels per page; `Tab`/`PgDn` advance and `PgUp` goes back. Panels and tiles
+In the launcher, `F/X/Z/C` are the original Cardputer Zero direction keys
+(`Up/Down/Left/Right`), matching the familiar `fzxc_to_arrow()` convention.
+`J/K` and `H/L` work as vi-style alternatives. `OK` opens the highlighted app
+and `Esc` returns focus to the first tile. The home screen is a five-slot
+carousel; `Tab`/`PgDn` move five apps forward and `PgUp` moves five back. Apps
 have direct shortcuts `1`–`9` and `0` for the first ten tiles, plus
-`W/B/R/O/T/S/A/P/U/G` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store, Apps,
-Payloads, Update and Settings (letters that do not collide with F/X/Z/C).
+`W/B/R/O/T/S/A/P/U/G/E/N` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store, Apps,
+Payloads, Update, Settings, Ethernet and Case File (letters that do not
+collide with F/X/Z/C).
 The palette is muted charcoal/phosphor with no grain or scanlines, so the
 native LCD stays sharp while still looking like field hardware.
 
@@ -147,7 +155,7 @@ launcher never writes the physical boot-handoff flag or OTA rollback markers.
 The official **APP STORE** binary and Store apps remain device-only because they
 take over the real LCD. The service listens on `0.0.0.0:8080` with **no
 authentication** by design, so only expose it on a network you control; if you
-set a UI PIN, the browser session asks for it before showing the dashboard.
+set a UI PIN, the browser session asks for it before showing the home carousel.
 
 ## Wi-Fi tools (authorized networks only)
 
@@ -285,14 +293,14 @@ Output goes to `~/Pictures/darkcard/`.
 
 ## First-run setup
 
-A fresh install opens a wizard before the dashboard. It is part of the launcher,
+A fresh install opens a wizard before the home carousel. It is part of the launcher,
 so the wizard's first frame still triggers the boot GIF handoff and no blocking
 script delays the UI. `OK` moves forward, `Esc` steps back, and the wizard asks
 for:
 
 1. **Authorised-use acknowledgement** — `OK` accepts responsibility for work
    under the operator's authorised scope. On a manual rerun, `Esc` cancels and
-   returns to the dashboard; on first boot the acknowledgement is mandatory.
+   returns to the home carousel; on first boot the acknowledgement is mandatory.
 2. **Operator name** — free-form text, stored in the setup record.
 3. **Timezone** — a zoneinfo name such as `Europe/Berlin`; blank means `UTC`.
    It is applied with `sudo -n timedatectl set-timezone`.

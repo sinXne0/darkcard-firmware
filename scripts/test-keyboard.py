@@ -31,7 +31,6 @@ import payloads  # noqa: E402
 import sound  # noqa: E402
 import storeapps  # noqa: E402
 import terminal  # noqa: E402
-import visual  # noqa: E402
 import webdevice  # noqa: E402
 from ui import KEY_NAMES, Keyboard, PRIVILEGED, grid_index  # noqa: E402
 
@@ -78,7 +77,6 @@ def make_launcher(events):
     ui.selected = 0
     ui.page = 0
     ui.mode = "home"
-    ui.panel_item = 0
     ui.last_key = ""
     ui.last_key_at = 0.0
     ui.sound_status = ""
@@ -142,28 +140,23 @@ ui = make_launcher([
 check("sym tap -> !", ui.read_char(), "!")
 check("sym one-shot ends", ui.read_char(), "q")
 
-# Original Cardputer Zero F/X/Z/C direction keys drive the icon-page focus.
-# The launcher uses four large tiles per page, so rows and columns wrap inside
-# the current page. C only moves right; it never opens a tile.
+# Original Cardputer Zero F/X/Z/C direction keys rotate the stock-style
+# carousel. They only move focus; OK is the sole activation key.
 ui = make_launcher([])
-check("F is up", ui.navigate("f"), 2)
-check("X is down", ui.navigate("x"), 2)
-check("Z is left", ui.navigate("z"), 1)
-check("C is right", ui.navigate("c"), 1)
+check("F moves carousel back", ui.navigate("f"), len(launcher.APPS) - 1)
+check("X moves carousel on", ui.navigate("x"), 1)
+check("Z moves carousel back", ui.navigate("z"), len(launcher.APPS) - 1)
+check("C moves carousel on", ui.navigate("c"), 1)
 check("F not an app shortcut", ui.shortcut("f"), None)
 check("C not an app shortcut", ui.shortcut("c"), None)
 
-# Phone-style pages: Tab/PgDn advance, PgUp goes back. Z/C only move columns
-# inside the current page, so C can never activate a tile.
+# Tab/PgDn jump one five-app page forward; PgUp jumps one page back.
 ui = make_launcher([])
-check("tab opens page two", ui.navigate("tab"), 4)
-check("tab tracks page", ui.page, 1)
-check("tab wraps to page one", ui.navigate("tab"), 0)
-check("tab wraps page state", ui.page, 0)
-check("pgup goes to last page", ui.navigate("pgup"), 4)
-ui.page = 0
-check("C stays on page one", ui.navigate("c"), 1)
-check("C keeps page state", ui.page, 0)
+check("tab jumps a page", ui.navigate("tab"), 5)
+check("pgdn jumps a page", ui.navigate("pgdn"), 5)
+check("pgup wraps a page", ui.navigate("pgup"), len(launcher.APPS) - 5)
+ui.selected = 6
+check("carousel keeps selection on page", ui.selected // 5, 1)
 
 # The same 2x2 movement is shared by capture/target grids. Only OK activates;
 # C remains movement even when it lands back on the first tile.
@@ -175,21 +168,14 @@ check("grid C never activates", grid_index("c", 4, 1), 0)
 check("grid Tab next page", grid_index("tab", 8, 0), 4)
 check("grid PgUp wraps", grid_index("pgup", 8, 0), 4)
 
-# OK drills into a panel; Esc backs out. Multi-app panels keep their own focus.
+# OK launches the focused app directly; no drill-down panel mode exists.
 ui = make_launcher([])
 launched: list[int] = []
 ui.launch = lambda idx: launched.append(idx)
-ui.open_panel()
-check("one-app panel opens app", launched, [13])
 ui.selected = 4
-ui.open_panel()
-check("settings panel opens menu", ui.mode, "panel")
-check("settings panel items", ui.panel_entries(), [11, 10])
-check("panel F moves item", ui.navigate("f"), 1)
-ui.panel_item = 1
-ui.open_item()
-check("panel OK launches item", launched[-1], 10)
-check("panel returns home", ui.mode, "home")
+ui.launch(ui.selected)
+check("OK launches focused app", launched, [4])
+check("no panel mode", ui.mode, "home")
 
 ui = make_launcher([("up", 1, 103), ("up", 0, 103)])
 check("fn key name reaches caller", ui.read_key(0), "up")
@@ -272,40 +258,42 @@ def _png_asset(key: str):
 check("PNG icons decode at full size", all(
       _png_asset(key) == ("PNG", (128, 128), "RGBA") for key in _icon_keys), True)
 
-# The general UI layer adds original DarkCard icons, scrollable cards and
-# meters. Every icon is a shipped PNG; none is generated at runtime.
-_tool_icons = ("wifi", "bluetooth", "ir", "io", "field", "media",
-               "ethernet", "case")
-check("tool PNG icons shipped", all(
-      (_icon_assets / f"{key}.png").is_file() for key in _tool_icons), True)
-check("tool PNG icons decode", all(
-      _png_asset(key) == ("PNG", (128, 128), "RGBA") for key in _tool_icons),
-      True)
-check("PNG icon becomes mask", (
-      visual.icon_mask("wifi", 14) is not None and
-      visual.icon_mask("wifi", 14).size == (14, 14)), True)
-_probe = Image.new("RGB", (320, 170), (10, 11, 10))
-_probe_draw = ImageDraw.Draw(_probe)
-check("PNG icon draws tinted", visual.draw_icon(
-      _probe_draw, "wifi", 2, 2, 14, launcher.GREEN), True)
-check("missing icon has no mask", visual.icon_mask("not-shipped", 14), None)
-check("missing icon draw fails", visual.draw_icon(
-      _probe_draw, "not-shipped", 2, 2, 8), False)
-_long_items = [f"item {number}" for number in range(30)]
-check("list scroll window", visual.list_rows(
-      _probe_draw, _long_items, 12, icon="wifi"), (2, 11))
-check("grid page dots", visual.grid_cards(
-      _probe_draw, [f"tile {number}" for number in range(11)], 8,
-      icon="ethernet"), (2, 3))
-check("meter paints progress", visual.meter(
-      _probe_draw, 8, 140, 100, 5, 0.5) is None, True)
+# The superseded custom visual layer is gone; familiar screens use shipped
+# PNG icons directly from the launcher.
+check("shared visual layer removed",
+      "visual" not in launcher_source and
+      "visual" not in Path(apps.__file__).read_text(), True)
 
-_apps_source = Path(apps.__file__).read_text()
-check("apps use shared icon rows", "visual.list_rows(" in _apps_source, True)
-check("apps use shared icon tiles", "visual.grid_cards(" in _apps_source, True)
-check("apps draw progress meters", "visual.meter(" in _apps_source, True)
-check("launcher menus use shared frames",
-      "visual.menu_frame(" in launcher_source, True)
+# The familiar home is a five-slot carousel around the focused app. Every
+# visible tile uses a shipped PNG; no procedural glyph is pasted onto it.
+check("five carousel slots", len(launcher.CAROUSEL_SLOTS), 5)
+check("center card size", launcher.CAROUSEL_SLOTS[2][2:4], (100, 100))
+check("side card sizes", (launcher.CAROUSEL_SLOTS[1][2:4],
+                          launcher.CAROUSEL_SLOTS[3][2:4]),
+      ((80, 80), (80, 80)))
+check("far slots hidden", (launcher.CAROUSEL_SLOTS[0][4],
+                           launcher.CAROUSEL_SLOTS[4][4]), (True, True))
+check("carousels every app", set(launcher.APP_ICONS),
+      {app[3] for app in launcher.APPS})
+check("every carousel icon ships", all(
+      (_icon_assets / f"{icon}.png").is_file()
+      for icon in launcher.APP_ICONS.values()), True)
+check("carousel draws PNG icons",
+      "icon_for(icon_key, color, icon_size)" in launcher_source and
+      "img.paste(icon," in launcher_source, True)
+
+_home_screen = webdevice.WebScreen()
+_home_ui = launcher.Launcher(screen=_home_screen, keys=webdevice.WebKeys())
+_home_ui.status = "12:34 192.168.1.9/24 BAT 75%"
+_home_frame = _home_ui.draw_home()
+check("home renders at native size", _home_frame.size, (320, 170))
+check("status parses", _home_ui.status_parts(_home_ui.status),
+      ("12:34", "192.168.1.9/24", "75%"))
+_home_screen.show(_home_frame)
+_home_png, _home_seq = _home_screen.png()
+check("home frame mirrors to web", (_home_png[:4], _home_seq),
+      (b"\x89PNG", 1))
+
 check("case menu uses shipped icon", launcher.menu_theme("CASE FILE"),
       ("case", launcher.RED))
 check("wired menu is not caught by IR", launcher.menu_theme("WIRED"),
@@ -348,32 +336,25 @@ check("ethernet tile uses app",
       dict((a[3], a[4]) for a in launcher.APPS)["ethernet"] is apps.EthernetTools,
       True)
 
-# Tile-grid homescreen: a small set of dashboard panels that reach every
-# original app. Navigation stays on F/X/Z/C with OK open and Esc back.
-check("dashboard panels", len(launcher.DASHBOARD), 8)
-reachable = {launcher.APP_INDEX[k] for panel in launcher.DASHBOARD
-             for k in panel[5]}
-check("dashboard reaches every app", reachable, set(range(len(launcher.APPS))))
-check("apps main panel",
-      [panel[3] for panel in launcher.DASHBOARD].count("apps"), 1)
-check("apps panel launches installed apps",
-      launcher.DASHBOARD[6][5], ("apps",))
-check("store main panel",
-      [panel[3] for panel in launcher.DASHBOARD].count("store"), 1)
-check("apps panel shortcut", launcher.SHORTCUTS.get("a"), 8)
-check("store panel shortcut", launcher.SHORTCUTS.get("s"), 7)
-check("dashboard opens with OK", "self.open_panel()" in launcher_source, True)
-check("dashboard backs out with ESC",
-      re.search(r"k in \(\"esc\", \"bs\"\):\s+self\.mode = \"home\"",
+# Every original tool is reachable directly from the carousel, while the
+# documented letter shortcuts still jump straight to their app.
+check("carousel reaches every app",
+      {app[3] for app in launcher.APPS}, set(launcher.APP_ICONS))
+check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
+check("update shortcut", launcher.SHORTCUTS.get("u"), 10)
+check("settings shortcut", launcher.SHORTCUTS.get("g"), 11)
+check("wifi shortcut", launcher.SHORTCUTS.get("w"), 0)
+check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
+check("case shortcut", launcher.SHORTCUTS.get("n"), 13)
+check("apps shortcut", launcher.SHORTCUTS.get("a"), 8)
+check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
+check("OK launches carousel", "self.launch(self.selected)" in launcher_source, True)
+check("Esc resets carousel",
+      re.search(r"k in \(\"esc\", \"bs\"\):\s+self\.selected = 0",
                 launcher_source) is not None, True)
-check("dashboard no auto scan",
-      launcher.Launcher.panel_summary("recon"), "SCAN ON DEMAND")
-panel_geom = re.search(r"pw, ph, gap = (\d+), (\d+), (\d+)", launcher_source)
-check("panel geometry found", panel_geom is not None, True)
-if panel_geom:
-    _pw, _ph, _gap = (int(n) for n in panel_geom.groups())
-    last_bottom = 18 + 3 + (launcher.PANEL_ROWS - 1) * (_ph + _gap) + _ph
-    check("dashboard grid fits", last_bottom < 159, True)
+check("no hidden panel mode",
+      "panel_entries" not in launcher_source and
+      'self.mode = "panel"' not in launcher_source, True)
 
 # Virtual Cardputer Zero: a second launcher with injected screen and keys.
 check("virtual web settings item",
@@ -402,7 +383,7 @@ check("virtual app injection",
 web_keys.push("ok", 1)
 check("web app key read", web_app.keys.read(0), "ok")
 
-# Panel apps must reuse the launcher's live framebuffer and keyboard on the
+# Tool apps must reuse the launcher's live framebuffer and keyboard on the
 # physical card too. Closing and reopening /dev/fb_lcd plus the grabbed TCA8418
 # for every tile made RECON apps look dead when the second open failed.
 class _CaptureApp:
@@ -475,9 +456,9 @@ class _NullSound:
         return False
 
 
-_recon_panel = next(p for p in launcher.DASHBOARD if p[3] == "recon")
+_recon_keys = ("wifi", "bluetooth", "ir", "io", "field", "media")
 _recon_classes = [launcher.APPS[launcher.APP_INDEX[k]][4]
-                  for k in _recon_panel[5]]
+                  for k in _recon_keys]
 _real_apps_run = apps.run
 try:
     apps.run = lambda command, timeout=15: ""

@@ -1,8 +1,8 @@
 # DarkCard
 
 Original Kali firmware for the **M5Stack Cardputer Zero** (320x170 LCD, 46-key
-keyboard). It boots the DarkCard animated GIF splash → autologin → a custom dark
-launcher. No stock APPLaunch grid or login prompt. The official cardputer.cc
+keyboard). It boots the DarkCard animated GIF splash → autologin → a launcher
+with a familiar Cardputer Zero-style app carousel. The official cardputer.cc
 Store stays installed and is reachable from a tile.
 
 All DarkCard UI, tools and branding are written from scratch.
@@ -42,27 +42,28 @@ partitions and asks for typed confirmation. It erases the card.
 ### 4. First boot
 
 - On a fresh install the launcher opens a short first-run wizard before the
-  dashboard. `OK` acknowledges authorised use, then it asks for an operator name,
+  home carousel. `OK` acknowledges authorised use, then it asks for an operator name,
   a timezone (blank means UTC), an optional 4–8 digit UI PIN, whether to connect
   to Wi-Fi now or use saved networks, and the OTA channel (stable or beta). The
   last screen summarises the choices; `OK` finishes and `Esc` steps back. The
   marker is written to `~/.local/share/darkcard/setup.json` (override with
   `DARKCARD_DATA`), so it only runs once.
 - If a PIN was chosen, every launcher session — including the virtual web UI —
-  shows a masked PIN prompt before the dashboard. The PIN is stored as a salted
+  shows a masked PIN prompt before the home carousel. The PIN is stored as a salted
   PBKDF2 digest, never as plaintext.
 - **Settings → RUN SETUP** replays the wizard when you want to change those
   choices. `Esc` at the welcome screen cancels a manual rerun; the home screen
   returns as soon as setup finishes.
-- The home screen is a dark icon dashboard with **Events**, **Payloads**,
-  **Recon**, **Wired**, **Settings**, **Terminal**, **Apps** and **Store** panels.
-  Four large panels fit on each page, with shipped PNG icons, accent rails and
-  live summaries.
-- Navigate panels with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows).
-  `OK` opens the focused panel, `Esc` goes back; letter shortcuts still jump
-  straight to an app.
-- Every original tool stays reachable: Recon holds Wi-Fi, Bluetooth, IR, GPIO,
-  field utilities and cam/mic; Settings holds Update.
+- The home screen is a five-slot app carousel: a large center tile with smaller
+  neighbours, titles, five position dots and arrow hints. Every tile uses a
+  shipped PNG icon and opens one DarkCard tool directly.
+- Navigate with original `F/X/Z/C` keys (or `J/K/H/L` / `Fn` arrows). `Tab` and
+  `PgDn` jump five apps forward, `PgUp` jumps five back, `OK` opens the focused
+  app and `Esc` returns focus to the first tile. `C` only moves right; it never
+  activates. Letter shortcuts still jump straight to an app.
+- Every original tool stays reachable from the carousel: Wi-Fi, Bluetooth, IR,
+  GPIO, field utilities, cam/mic, Terminal, Store, Apps, Payloads, Update,
+  Settings, Ethernet and Case File.
 - **Apps** is the main-menu section for apps downloaded from the Store;
   **Store** opens the official cardputer.cc App Store. Shortcuts are `A` and `S`.
 - **Terminal** is a first-class panel and shortcut `T`.
@@ -94,13 +95,12 @@ rejoin and status polling run in a background thread. Framebuffer conversion
 uses NumPy when available, and static menu chrome is cached instead of being
 redrawn every frame.
 
-The visual layer is shared by every screen. Lists are scrollable cards with a
-position rail, grids are icon tiles with page dots, and capture screens show
-progress meters. Tool menus use the same shipped PNG icons and accent colors as
-the dashboard. The screen stays at the panel's native 320x170; "crisper" means
-cleaner native composition, not a higher framebuffer resolution. Frames are
-built as ordinary Pillow images, so the LCD and the browser UI show the same
-layout.
+The familiar shell is shared by every screen. The top bar shows the wordmark,
+signal, clock and battery; the home is a five-slot carousel and tool menus are
+single-column lists with a shipped PNG icon rail and a green focus marker. The
+screen stays at the panel's native 320x170; "crisper" means cleaner native
+composition, not a higher framebuffer resolution. Frames are built as ordinary
+Pillow images, so the LCD and the browser UI show the same layout.
 
 ## Update over the air (OTA)
 

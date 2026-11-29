@@ -7,6 +7,7 @@ dependency on any other project's tool code.
 
 from __future__ import annotations
 
+import datetime
 import glob
 import os
 import select
@@ -44,6 +45,19 @@ WHITE = (194, 196, 182)
 RED = (176, 91, 76)
 AMBER = (176, 141, 84)
 PURPLE = (135, 117, 151)
+
+# Familiar shell palette: charcoal cards, green selection, yellow wordmark and
+# a cool blue accent on the focused card.
+STOCK_BG = (0, 0, 0)
+STOCK_BAR = (34, 34, 34)
+STOCK_CARD = (34, 34, 34)
+STOCK_BORDER = (68, 68, 68)
+STOCK_SIDE_BORDER = (34, 34, 34)
+STOCK_GREEN = (51, 204, 51)
+STOCK_BLUE = (0, 143, 254)
+STOCK_YELLOW = (255, 204, 0)
+STOCK_TEXT = (221, 221, 221)
+STOCK_MUTED = (128, 128, 128)
 
 MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 MONO_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
@@ -314,21 +328,47 @@ class Keyboard:
 _BASE_FRAMES: dict[tuple[str, str], Image.Image] = {}
 
 
+def _battery_label() -> str:
+    for path in glob.glob("/sys/class/power_supply/*/capacity"):
+        try:
+            return Path(path).read_text().strip() + "%"
+        except OSError:
+            continue
+    return "--"
+
+
 def base_frame(title: str, subtitle: str = "") -> tuple[Image.Image, ImageDraw.ImageDraw]:
     key = (title, subtitle)
     cached = _BASE_FRAMES.get(key)
     if cached is None:
-        cached = Image.new("RGB", (W, H), BG)
+        cached = Image.new("RGB", (W, H), STOCK_BG)
         cd = ImageDraw.Draw(cached)
-        cd.rectangle((0, 0, W, BAR), fill=PANEL)
-        cd.rectangle((0, BAR - 1, W, BAR - 1), fill=DIM)
+        cd.rectangle((0, 0, W, BAR), fill=STOCK_BAR)
+        cd.rectangle((0, BAR - 1, W, BAR - 1), fill=STOCK_GREEN)
+        cd.rectangle((0, H - 13, W, H), fill=STOCK_BAR)
+        cd.rectangle((0, H - 13, W, H - 12), fill=STOCK_BORDER)
         _BASE_FRAMES[key] = cached
     img = cached.copy()
     d = ImageDraw.Draw(img)
-    d.text((6, 3), title, font=font(11, bold=True), fill=GREEN)
+    d.text((6, 3), "ZERO", font=font(10, bold=True), fill=STOCK_YELLOW)
+    d.text((52, 3), str(title)[:24], font=font(10, bold=True),
+           fill=STOCK_GREEN)
+    d.text((86, 3), datetime.datetime.now().strftime("%H:%M"),
+           font=font(10), fill=STOCK_TEXT)
     if subtitle:
         box = d.textbbox((0, 0), subtitle, font=font(8))
-        d.text((W - 6 - (box[2] - box[0]), 5), subtitle, font=font(8), fill=CYAN)
+        d.text((150, 5), str(subtitle)[:20], font=font(8), fill=CYAN)
+    battery = _battery_label()
+    d.rectangle((W - 39, 4, W - 15, 14), outline=STOCK_TEXT)
+    d.rectangle((W - 38, 5, W - 16, 13), fill=STOCK_BORDER)
+    if battery.rstrip("%").isdigit():
+        level = max(0, min(100, int(battery.rstrip("%")))) * 22 // 100
+        if level:
+            d.rectangle((W - 38, 5, W - 38 + level, 13), fill=STOCK_GREEN)
+    d.rectangle((W - 13, 7, W - 11, 11), fill=STOCK_TEXT)
+    bbox = d.textbbox((0, 0), battery, font=font(8))
+    d.text((W - 43 - (bbox[2] - bbox[0]), 5), battery,
+           font=font(8), fill=STOCK_TEXT)
     return img, d
 
 
