@@ -316,7 +316,8 @@ Controls:
 
 - **F / X / Z / C** — D-pad up / down / left / right
 - **OK / Enter** — A
-- **Shift** — B
+- **Shift** — B, which is jump in Donkey Kong Country
+- **OK / Enter** also triggers B, so the main key jumps in platformers
 - **Esc** — Start
 - **Tab** — Select
 - **Hold Esc + OK** — exit to the launcher

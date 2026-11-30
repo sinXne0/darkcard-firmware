@@ -29,13 +29,13 @@
 #include <unistd.h>
 
 #define FB_PATH_DEFAULT "/dev/fb_lcd"
-#define KEYBOARD_NAME "tca8418c"
 #define AUDIO_RATE_DEFAULT 32000u
 #define EXIT_HOLD_NS 650000000LL
 
 static int fb_fd = -1;
 static struct fb_var_screeninfo fb_var;
 static uint8_t *fb_mem;
+static uint8_t *back_mem;
 static size_t fb_size;
 static volatile sig_atomic_t want_quit;
 
@@ -47,8 +47,16 @@ static int audio_fd = -1;
 static pid_t audio_pid = -1;
 static unsigned audio_rate = AUDIO_RATE_DEFAULT;
 
-static unsigned frame_width = 256;
-static unsigned frame_height = 224;
+/* Scaling tables and the last geometry, so per-frame work is only pixel copies. */
+static unsigned src_x[512];
+static unsigned src_y[512];
+static unsigned map_width;
+static unsigned map_height;
+static unsigned map_x0;
+static unsigned map_y0;
+static unsigned map_target_w;
+static unsigned map_target_h;
+
 static const char *system_dir = "/tmp";
 static const char *save_dir = "/tmp";
 static const char *core_path = "/usr/lib/aarch64-linux-gnu/libretro/snes9x_libretro.so";
@@ -98,6 +106,14 @@ static int fb_open(const char *path)
         fb_mem = NULL;
         return -1;
     }
+    back_mem = malloc(fb_size);
+    if (!back_mem) {
+        fail("cannot allocate back buffer: %s", strerror(errno));
+        munmap(fb_mem, fb_size);
+        fb_mem = NULL;
+        return -1;
+    }
+    memset(back_mem, 0, fb_size);
     memset(fb_mem, 0, fb_size);
     return 0;
 }
@@ -109,56 +125,61 @@ static void fb_close(void)
         munmap(fb_mem, fb_size);
         fb_mem = NULL;
     }
+    free(back_mem);
+    back_mem = NULL;
     if (fb_fd >= 0) {
         close(fb_fd);
         fb_fd = -1;
     }
 }
 
-static void fb_clear(void)
-{
-    if (fb_mem)
-        memset(fb_mem, 0, fb_size);
-}
-
 static void video_refresh(const void *data, unsigned width, unsigned height,
                           size_t pitch)
 {
     const uint16_t *src = data;
-    unsigned target_w, target_h, x0, y0, x, y;
+    unsigned x, y;
     size_t stride;
 
-    if (!data || !fb_mem || width == 0 || height == 0)
+    if (!data || !back_mem || !fb_mem || width == 0 || height == 0)
         return;
     if (width > 512 || height > 512)
         return;
 
-    frame_width = width;
-    frame_height = height;
+    /* Build the scale tables once. Per frame we only copy pixels, which keeps
+       the SPI panel from catching a half-drawn image. */
+    if (width != map_width || height != map_height) {
+        unsigned target_w, target_h;
 
-    /* SNES pixels are 8:7 SAR. Fit that into the 320x170 panel and centre it. */
-    target_h = fb_var.yres;
-    target_w = (unsigned)(((uint64_t)target_h * width * 8u) /
-                          ((uint64_t)height * 7u));
-    if (target_w == 0)
-        target_w = 1;
-    if (target_w > fb_var.xres)
-        target_w = fb_var.xres;
-    x0 = (fb_var.xres - target_w) / 2u;
-    y0 = (fb_var.yres - target_h) / 2u;
-
-    fb_clear();
-    stride = pitch ? pitch / 2u : width;
-    for (y = 0; y < target_h; ++y) {
-        unsigned sy = (unsigned)(((uint64_t)y * height) / target_h);
-        uint16_t *dst = (uint16_t *)(void *)(fb_mem +
-            ((y0 + y) * fb_var.xres_virtual + x0) * 2u);
-        const uint16_t *line = src + (size_t)sy * stride;
-        for (x = 0; x < target_w; ++x) {
-            unsigned sx = (unsigned)(((uint64_t)x * width) / target_w);
-            dst[x] = line[sx];
-        }
+        /* SNES pixels are 8:7 SAR. Fit that into the panel and centre it. */
+        target_h = fb_var.yres;
+        target_w = (unsigned)(((uint64_t)target_h * width * 8u) /
+                              ((uint64_t)height * 7u));
+        if (target_w == 0)
+            target_w = 1;
+        if (target_w > fb_var.xres)
+            target_w = fb_var.xres;
+        map_x0 = (fb_var.xres - target_w) / 2u;
+        map_y0 = (fb_var.yres - target_h) / 2u;
+        map_target_w = target_w;
+        map_target_h = target_h;
+        for (x = 0; x < target_w; ++x)
+            src_x[x] = (unsigned)(((uint64_t)x * width) / target_w);
+        for (y = 0; y < target_h; ++y)
+            src_y[y] = (unsigned)(((uint64_t)y * height) / target_h);
+        map_width = width;
+        map_height = height;
     }
+
+    memset(back_mem, 0, fb_size);
+    stride = pitch ? pitch / 2u : width;
+    for (y = 0; y < map_target_h; ++y) {
+        const uint16_t *line = src + (size_t)src_y[y] * stride;
+        uint16_t *dst = (uint16_t *)(void *)(back_mem +
+            ((map_y0 + y) * fb_var.xres_virtual + map_x0) * 2u);
+        for (x = 0; x < map_target_w; ++x)
+            dst[x] = line[src_x[x]];
+    }
+    memcpy(fb_mem, back_mem, fb_size);
 }
 
 /* ── TCA8418 evdev input ─────────────────────────────────────────────────── */
@@ -221,7 +242,11 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index,
         case RETRO_DEVICE_ID_JOYPAD_LEFT:  return key_down[KEY_Z];
         case RETRO_DEVICE_ID_JOYPAD_RIGHT: return key_down[KEY_C];
         case RETRO_DEVICE_ID_JOYPAD_A:     return key_down[KEY_ENTER];
-        case RETRO_DEVICE_ID_JOYPAD_B:     return key_down[KEY_LEFTSHIFT];
+        /* DKC jumps with B. OK doubles as jump so the main action key works
+           for platformers too; Shift remains the canonical B button. */
+        case RETRO_DEVICE_ID_JOYPAD_B:     return key_down[KEY_LEFTSHIFT] ||
+                                          key_down[KEY_RIGHTSHIFT] ||
+                                          key_down[KEY_ENTER];
         case RETRO_DEVICE_ID_JOYPAD_X:     return key_down[KEY_LEFTCTRL];
         case RETRO_DEVICE_ID_JOYPAD_Y:     return key_down[KEY_LEFTALT];
         case RETRO_DEVICE_ID_JOYPAD_START: return key_down[KEY_ESC];

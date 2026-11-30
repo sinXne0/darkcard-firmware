@@ -418,6 +418,9 @@ build_source = (ROOT / "packaging" / "build_deb.sh").read_text()
 check("SNES uses native framebuffer",
       '"/dev/fb_lcd"' in frontend_source and
       "FBIOGET_VSCREENINFO" in frontend_source, True)
+check("SNES renders via back buffer",
+      "memcpy(fb_mem, back_mem, fb_size)" in frontend_source and
+      "src_x[x]" in frontend_source, True)
 check("SNES D-pad and button map", all(fragment in frontend_source for fragment in (
       "RETRO_DEVICE_ID_JOYPAD_UP:    return key_down[KEY_F]",
       "RETRO_DEVICE_ID_JOYPAD_DOWN:  return key_down[KEY_X]",
@@ -429,6 +432,12 @@ check("SNES D-pad and button map", all(fragment in frontend_source for fragment 
 )), True)
 check("SNES exit chord", "EXIT_HOLD_NS" in frontend_source and
       "key_down[KEY_ESC] && key_down[KEY_ENTER]" in frontend_source, True)
+check("SNES jump on Shift or OK",
+      "key_down[KEY_RIGHTSHIFT]" in frontend_source and
+      "case RETRO_DEVICE_ID_JOYPAD_B:" in frontend_source, True)
+check("SNES relaunch clears stale unit",
+      "reset-failed darkcard-snes-session" in
+      (snes_dir / "darkcard-snes").read_text(), True)
 check("SNES ZIP auto-extract", "/usr/bin/unzip -Z1" in runner_source and
       "/usr/bin/unzip -o -q" in runner_source, True)
 check("SNES frontend and helpers packaged", all(

@@ -2,5 +2,11 @@
 # Called by the launcher while darkcard-ui still owns the framebuffer.
 # A separate user unit survives darkcard-ui stopping and restores it on exit.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
+
+# systemd keeps a collected transient unit loaded briefly. Clear any previous
+# invocation so a second launch never fails with "unit already loaded".
+/usr/bin/systemctl --user reset-failed darkcard-snes-session.service >/dev/null 2>&1 || true
+/usr/bin/systemctl --user stop darkcard-snes-session.service >/dev/null 2>&1 || true
+
 exec /usr/bin/systemd-run --user --unit=darkcard-snes-session --collect \
     /usr/lib/darkcard/snes-run "$@"

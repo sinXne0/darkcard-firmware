@@ -2571,7 +2571,7 @@ class SnesEmulator(App):
         rows(d, items, self.selected, start=BAR + 8, end=H - 34)
         d.text((6, H - 25), self.status[:48], font=font(8), fill=CYAN)
         d.text((6, H - 13),
-               "F/X SELECT  OK LAUNCH (ZIP AUTO)  ESC+OK EXIT",
+               "F/X SEL  OK RUN  SHIFT/OK JUMP  ESC+OK EXIT",
                font=font(7), fill=DIM)
         return img
 
