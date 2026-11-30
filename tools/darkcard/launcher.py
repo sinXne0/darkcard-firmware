@@ -32,7 +32,7 @@ from ui import (  # noqa: E402
 
 from apps import (  # noqa: E402
     BluetoothRecon, CameraMic, EthernetTools, FieldUtilities, GPIOTools,
-    IRToolkit, SnesEmulator, WifiRecon, WifiTools,
+    IRToolkit, PacketRain, SnesEmulator, WifiRecon, WifiTools,
 )
 import onboarding  # noqa: E402
 import ota  # noqa: E402
@@ -65,6 +65,7 @@ BUILTIN_APPS = [
     ("ETHERNET", "ET", AMBER, "ethernet", EthernetTools),
     ("CASE FILE", "CF", RED, "case", None),
     ("WIFITE2", "W2", GREEN, "wifite2", None),
+    ("PACKET RAIN", "PR", CYAN, "packet", PacketRain),
 ]
 APPS: list[tuple] = list(BUILTIN_APPS)
 STORE_PREFIX = "store:"
@@ -84,7 +85,7 @@ SETTINGS_ITEMS = [
 LETTER_SHORTCUT_KEYS = {
     "w": "wifi", "b": "bluetooth", "r": "ir", "o": "io",
     "t": "terminal", "s": "store", "p": "payloads", "u": "update",
-    "g": "settings", "e": "ethernet", "n": "case",
+    "g": "settings", "e": "ethernet", "n": "case", "d": "packet",
 }
 SHORTCUTS: dict[str, int] = {}
 SHORT_LABELS: dict[int, str] = {}
@@ -92,6 +93,7 @@ MENU_THEMES = (
     (("CASE", "SCOPE", "PLAYBOOK"), "case", RED),
     (("WIFI",), "wifi", GREEN),
     (("WIFITE",), "wifite2", GREEN),
+    (("PACKET", "RAIN"), "packet", CYAN),
     (("BLUETOOTH",), "bluetooth", CYAN),
     (("IR",), "ir", RED),
     (("GPIO", "I/O"), "io", AMBER),
@@ -130,7 +132,7 @@ APP_ICONS = {
     "terminal": "terminal", "store": "store", "payloads": "payloads",
     "update": "settings",
     "settings": "settings", "ethernet": "ethernet", "case": "case",
-    "wifite2": "wifite2",
+    "wifite2": "wifite2", "packet": "packet",
 }
 APP_ICON_PATHS: dict[str, Path | None] = {}
 STORE_APPS: dict[str, dict] = {}

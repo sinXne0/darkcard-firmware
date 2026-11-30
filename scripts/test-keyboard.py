@@ -5,6 +5,7 @@ Run with: python3 scripts/test-keyboard.py
 """
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -281,7 +282,7 @@ check("icon tiles are cached", "_ICON_CACHE" in launcher_source, True)
 from PIL import Image, ImageDraw  # noqa: E402 - Pillow is required by the launcher
 
 _icon_keys = ("apps", "bluetooth", "case", "ethernet", "events", "field",
-              "io", "ir", "media", "payloads", "recon", "settings",
+              "io", "ir", "media", "packet", "payloads", "recon", "settings",
               "snes", "store", "terminal", "wifi", "wifite2", "wired")
 _icon_assets = ROOT / "tools" / "darkcard" / "icons"
 check("real PNG icon assets shipped", all(
@@ -391,7 +392,7 @@ check("home terminal accepts prefill",
 check("wifite2 opens terminal",
       "self.show_terminal(name=\"wifite2\", prefill=\"sudo wifite\")" in
       launcher_source, True)
-check("built-in app count", len(launcher.BUILTIN_APPS), 15)
+check("built-in app count", len(launcher.BUILTIN_APPS), 16)
 check("SNES main tile", any(a[3] == "snes" for a in launcher.APPS), True)
 check("SNES tile glyph", [a[1] for a in launcher.APPS
                           if a[3] == "snes"], ["SN"])
@@ -400,6 +401,18 @@ check("SNES tile uses emulator",
       True)
 check("SNES icon decodes as original RGBA", _png_asset("snes"),
       ("PNG", (128, 128), "RGBA"))
+check("Packet Rain main tile", any(a[3] == "packet" for a in launcher.APPS),
+      True)
+check("Packet Rain tile glyph", [a[1] for a in launcher.APPS
+                                if a[3] == "packet"], ["PR"])
+check("Packet Rain tile uses app",
+      dict((a[3], a[4]) for a in launcher.APPS)["packet"] is apps.PacketRain,
+      True)
+check("Packet Rain shortcut", launcher.SHORTCUTS.get("d"), 15)
+check("Packet Rain icon decodes as original RGBA", _png_asset("packet"),
+      ("PNG", (128, 128), "RGBA"))
+check("Packet Rain menu theme", launcher.menu_theme("PACKET RAIN"),
+      ("packet", launcher.CYAN))
 check("ethernet main tile", any(a[3] == "ethernet" for a in launcher.APPS), True)
 check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
 check("ethernet tile glyph", [a[1] for a in launcher.APPS
@@ -448,6 +461,172 @@ check("no ROM images in repository", not any(
       p.suffix.lower() in (".smc", ".sfc") or
       "donkey kong" in p.name.lower()
       for p in ROOT.rglob("*") if ".git" not in p.parts), True)
+
+# Packet Rain turns passive tcpdump summaries into coloured drops. The parser
+# must ignore banner lines, and start/stop must reuse ensure_monitor exactly.
+for line, expected in (
+    ("12:00:00 802.11 Beacon (Cafe)", "BEACON"),
+    ("12:00:00 802.11 Probe Request (Cafe)", "PROBE"),
+    ("12:00:00 802.11 Acknowledgement", "ACK"),
+    ("12:00:00 802.11 DeAuthentication", "DEAUTH"),
+    ("12:00:00 EAPOL-Key (1 of 4)", "EAPOL"),
+    ("12:00:00 802.11 Action", "ACTION"),
+    ("12:00:00 802.11 Data", "DATA"),
+    ("12:00:00 ARP, Request who-has 10.0.0.1", "ARP"),
+    ("12:00:00 IP 10.0.0.1.53 > 10.0.0.2.53: UDP", "IP"),
+):
+    check(f"packet parser {expected.lower()}", apps.packet_kind(line), expected)
+check("packet parser ignores banner",
+      apps.packet_kind("tcpdump: listening on darkcardmon"), None)
+check("packet parser ignores listener line",
+      apps.packet_kind("listening on darkcardmon, link-type RADIOTAP"), None)
+check("packet capture command", apps.PacketRain.capture_command("darkcardmon"),
+      ["sudo", "-n", "tcpdump", "-I", "-i", "darkcardmon",
+       "-n", "-l", "-s", "256"])
+check("Packet Rain adds no privileged service",
+      "darkcard-packet" not in build_source and
+      "sudoers.d/*packet" not in build_source, True)
+
+
+class FakePacketProc:
+    def __init__(self, command, **kwargs):
+        self.command = command
+        self.pid = 999999999
+        self.stdout = io.StringIO(
+            "tcpdump: listening on darkcardmon, link-type RADIOTAP\n"
+            "12:00:00 802.11 Beacon (Cafe)\n"
+            "12:00:00 802.11 Probe Request (Cafe)\n"
+            "12:00:00 802.11 Acknowledgement\n"
+            "12:00:00 802.11 DeAuthentication\n"
+            "12:00:00 802.11 Data\n")
+        self.terminated = False
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class QuietSound:
+    def play(self, cue):
+        return False
+
+
+class OneShotKeys:
+    def __init__(self, key):
+        self.next = key
+
+    def read(self, timeout=0.1):
+        key, self.next = self.next, None
+        return key
+
+    def close(self):
+        pass
+
+
+packet_calls: list[tuple] = []
+monitor_calls: list[tuple] = []
+real_packet_popen = apps.subprocess.Popen
+real_ensure_monitor = apps.ensure_monitor
+real_release_monitor = apps.release_monitor
+real_apps_run_packet = apps.run
+packet_selected_adapter = apps.SELECTED_WIFI_ADAPTER
+
+
+def fake_ensure_monitor(iface, channel="", allow_mode_switch=True):
+    monitor_calls.append(("ensure", iface, channel))
+    return "darkcardmon", True, False, ""
+
+
+def fake_release_monitor(iface, created, changed):
+    monitor_calls.append(("release", iface, created, changed))
+
+
+def fake_packet_popen(command, **kwargs):
+    packet_calls.append((command, kwargs))
+    return FakePacketProc(command, **kwargs)
+
+
+try:
+    apps.ensure_monitor = fake_ensure_monitor
+    apps.release_monitor = fake_release_monitor
+    apps.subprocess.Popen = fake_packet_popen
+    apps.run = lambda command, timeout=15: (
+        "Interface wlan1\nInterface wlan0\n"
+        if command == ["iw", "dev"] else "")
+
+    rain = apps.PacketRain(screen=webdevice.WebScreen(),
+                           keys=webdevice.WebKeys(), sound=QuietSound())
+    check("packet rain starts idle", rain.status, "OK START")
+    rain.start_capture()
+    check("packet monitor handoff", monitor_calls[0],
+          ("ensure", rain.iface, "6"))
+    check("packet capture is passive and line-buffered", packet_calls[0][0],
+          ["sudo", "-n", "tcpdump", "-I", "-i", "darkcardmon",
+           "-n", "-l", "-s", "256"])
+    check("packet capture reads a pipe",
+          packet_calls[0][1]["stdout"] is apps.subprocess.PIPE, True)
+    check("packet capture is live", rain.capturing, True)
+    rain.thread.join(timeout=2)
+    check("packet rain counts frames", rain.total, 5)
+    check("packet rain counts kinds",
+          (rain.counts["BEACON"], rain.counts["PROBE"], rain.counts["ACK"],
+           rain.counts["DEAUTH"], rain.counts["DATA"]), (1, 1, 1, 1, 1))
+    check("packet rain queues drops", len(rain.drops), 5)
+    check("packet rain renders native frame", rain.draw().size, (320, 170))
+    check("packet rain esc exits", rain.on_key("esc"), False)
+    check("packet rain releases monitor", monitor_calls[-1],
+          ("release", "darkcardmon", True, False))
+    check("packet rain stops capture", (rain.capturing, rain.proc),
+          (False, None))
+
+    rain_run = apps.PacketRain(screen=webdevice.WebScreen(),
+                               keys=OneShotKeys("esc"), sound=QuietSound())
+    rain_run.start_capture()
+    rain_run.run()
+    check("packet rain run cleans up",
+          (rain_run.capturing, rain_run.proc, monitor_calls[-1]),
+          (False, None, ("release", "darkcardmon", True, False)))
+
+    rain_keys = apps.PacketRain(screen=webdevice.WebScreen(),
+                                keys=webdevice.WebKeys(), sound=QuietSound())
+    rain_keys.on_key("x")
+    check("packet rain X cycles channel", rain_keys.channel, "1")
+    rain_keys.on_key("f")
+    check("packet rain F cycles channel", rain_keys.channel, "6")
+    check("packet rain C never starts capture",
+          (rain_keys.on_key("c"), rain_keys.capturing), (True, False))
+finally:
+    apps.ensure_monitor = real_ensure_monitor
+    apps.release_monitor = real_release_monitor
+    apps.subprocess.Popen = real_packet_popen
+    apps.run = real_apps_run_packet
+    apps.SELECTED_WIFI_ADAPTER = packet_selected_adapter
+
+# Packet Rain asks ensure_monitor to never flip the connected adapter. When a
+# temporary monitor VIF cannot be created, it must fail cleanly instead of
+# dropping the built-in wlan0.
+def no_switch_run(command, timeout=15):
+    if command == ["iw", "dev", "wlan0", "info"]:
+        return "type managed\n\twiphy 0\n"
+    if command[:2] == ["iw", "phy"] and "interface" in command and \
+            command[-1] == "monitor":
+        return "command failed: Operation not supported (-95)\n"
+    return ""
+
+
+real_run_no_switch = apps.run
+try:
+    apps.run = no_switch_run
+    check("packet monitor never flips wlan0",
+          apps.ensure_monitor("wlan0", "6", allow_mode_switch=False),
+          ("", False, False, "NO MONITOR ADAPTER"))
+finally:
+    apps.run = real_run_no_switch
 
 # Every original tool is reachable directly from the carousel, while the
 # documented letter shortcuts still jump straight to their app.

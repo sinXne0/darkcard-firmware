@@ -16,10 +16,10 @@ from pathlib import Path
 from PIL import Image
 
 from ui import (
-    BAR, CYAN, DIM, GREEN, H, PANEL, PANEL_HI, RED, STOCK_BLUE,
-    STOCK_BORDER, STOCK_CARD, STOCK_GREEN, STOCK_MUTED, STOCK_TEXT,
-    STOCK_YELLOW, WHITE, W, App, base_frame, default_fb, font, grid_index,
-    menu_index, run, text_block,
+    AMBER, BAR, CYAN, DIM, GREEN, H, PANEL, PANEL_HI, PURPLE, RED,
+    STOCK_BLUE, STOCK_BORDER, STOCK_CARD, STOCK_GREEN, STOCK_MUTED,
+    STOCK_TEXT, STOCK_YELLOW, WHITE, W, PRIVILEGED, App, base_frame,
+    default_fb, font, grid_index, menu_index, run, text_block,
 )
 
 HOME = Path(os.environ.get("HOME", "/home/kali"))
@@ -466,12 +466,15 @@ def tune_monitor_channel(iface: str, channel: str) -> str:
     return f"CHANNEL FAIL {str(result)[:20]}" if command_error(result) else ""
 
 
-def ensure_monitor(iface: str, channel: str = "") -> tuple[str, bool, bool, str]:
+def ensure_monitor(iface: str, channel: str = "",
+                   allow_mode_switch: bool = True) -> tuple[str, bool, bool, str]:
     """Get a tuned monitor interface for capture without requiring an Alfa card.
 
     Returns ``(iface, created_vif, changed_mode, error)``. A temporary virtual
     monitor interface leaves the connected wlan0 alone; changing the interface
-    itself is only a fallback for drivers that cannot add or tune a VIF.
+    itself is only a fallback for drivers that cannot add or tune a VIF. Pass
+    ``allow_mode_switch=False`` to forbid that fallback, so a passive display
+    like Packet Rain can never drop the connected radio.
     """
     if wifi_info(iface)["mode"] == "monitor":
         error = tune_monitor_channel(iface, channel)
@@ -490,6 +493,8 @@ def ensure_monitor(iface: str, channel: str = "") -> tuple[str, bool, bool, str]
         if not error:
             return MONITOR_IFACE, True, False, ""
         run(["iw", "dev", MONITOR_IFACE, "del"], timeout=5)
+    if not allow_mode_switch:
+        return "", False, False, "NO MONITOR ADAPTER"
     state = set_wifi_mode(iface, True)
     if state.startswith("MODE FAIL"):
         return "", False, False, state
@@ -2539,6 +2544,360 @@ class CameraMic(App):
         return True
 
 
+# ── Packet Rain ────────────────────────────────────────────────────────────────
+# Categories are original display labels, not protocol decodes: tcpdump already
+# prints a readable frame summary and we only need a colour and a falling glyph.
+PACKET_CHANNELS = ("6", "1", "11", "36", "149", "AUTO")
+PACKET_KINDS = {
+    "BEACON": (STOCK_GREEN, "B"),
+    "PROBE": (CYAN, "P"),
+    "DATA": (STOCK_BLUE, "D"),
+    "ACK": (AMBER, "A"),
+    "DEAUTH": (RED, "X"),
+    "EAPOL": (PURPLE, "E"),
+    "ACTION": (WHITE, "M"),
+    "IP": (GREEN, "I"),
+    "ARP": (STOCK_YELLOW, "R"),
+    "OTHER": (STOCK_MUTED, "."),
+}
+PACKET_LEGEND = ("BEACON", "PROBE", "DATA", "ACK", "DEAUTH", "EAPOL")
+
+
+def packet_kind(line: str) -> str | None:
+    """Classify one ``tcpdump`` summary line for Packet Rain.
+
+    Banner and error lines return ``None`` so a failed capture cannot paint
+    fake traffic. Everything else is matched from the most specific frame type
+    to the broadest one; a bare ``802.11`` line becomes ``OTHER``.
+    """
+    text = str(line).strip()
+    if not text:
+        return None
+    low = text.lower()
+    if (low.startswith("tcpdump:") or "listening on" in low or
+            "dropped privs" in low or low.startswith("reading from")):
+        return None
+    if "beacon" in low:
+        return "BEACON"
+    if "probe request" in low or "probe response" in low or "probe req" in low:
+        return "PROBE"
+    if ("deauthentication" in low or "deauth" in low or
+            "disassociation" in low or "disassoc" in low):
+        return "DEAUTH"
+    if "eapol" in low:
+        return "EAPOL"
+    if "acknowledgement" in low or re.search(r"\back\b", low):
+        return "ACK"
+    if "action" in low:
+        return "ACTION"
+    if "802.11 data" in low or low.startswith("data ") or " data " in low:
+        return "DATA"
+    if "arp" in low:
+        return "ARP"
+    if re.search(r"\b(ip|ipv6|icmp|udp|tcp|dhcp|dns)\b", low):
+        return "IP"
+    if low.startswith("802.11") or low.startswith("radiotap"):
+        return "OTHER"
+    return None
+
+
+class PacketRain(App):
+    """Passive Wi-Fi traffic rendered as falling protocol glyphs.
+
+    Capture uses ``tcpdump -I`` on the same monitor interface helpers as Wi-Fi
+    tools. There is no injection, no pcap writer and no new privileged service:
+    ``sudo -n`` is applied because ``tcpdump`` is already in ``PRIVILEGED``.
+    """
+
+    title = "DARKCARD // PACKET"
+    subtitle = "monitor"
+    channels = PACKET_CHANNELS
+    columns = 38
+    max_drops = 220
+
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
+        self.adapters = wifi_adapters()
+        chosen = initial_wifi_adapter()
+        self.adapter_index = (self.adapters.index(chosen)
+                              if chosen in self.adapters else 0)
+        self.iface = self.adapters[self.adapter_index]
+        self.channel_index = 0
+        self.status = "OK START"
+        # App.running owns the UI loop; this flag only describes the capture.
+        self.capturing = False
+        self.capture_iface = ""
+        self.created = False
+        self.changed = False
+        self.proc: subprocess.Popen[str] | None = None
+        self.thread: threading.Thread | None = None
+        self.drops: list[dict[str, object]] = []
+        self.counts = {kind: 0 for kind in PACKET_KINDS}
+        self.total = 0
+        self.rate = 0.0
+        self._next_col = 0
+        self._lock = threading.Lock()
+        self._ended = False
+        now = time.monotonic()
+        self._last_tick = now
+        self._stats_t = now
+        self._last_total = 0
+
+    @staticmethod
+    def capture_command(iface: str) -> list[str]:
+        """Build the line-buffered passive capture command."""
+        command = ["tcpdump", "-I", "-i", iface, "-n", "-l", "-s", "256"]
+        return (["sudo", "-n"] + command
+                if "tcpdump" in PRIVILEGED else command)
+
+    @property
+    def channel(self) -> str:
+        return self.channels[self.channel_index]
+
+    def start_capture(self) -> None:
+        if self.capturing or self.proc is not None:
+            self.status = "ALREADY LISTENING"
+            return
+        tune = "" if self.channel == "AUTO" else self.channel
+        iface, created, changed, error = ensure_monitor(
+            self.iface, tune, allow_mode_switch=False)
+        if error or not iface:
+            self.status = error or "NO MONITOR"
+            self.sound.play("error")
+            return
+        try:
+            proc = subprocess.Popen(
+                self.capture_command(iface),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1, start_new_session=True)
+        except OSError as exc:
+            release_monitor(iface, created, changed)
+            self.status = f"tcpdump FAIL {str(exc)[:18]}"
+            self.sound.play("error")
+            return
+        self.capture_iface = iface
+        self.created = created
+        self.changed = changed
+        self.proc = proc
+        self.capturing = True
+        self._ended = False
+        self.status = f"LIVE {iface} CH {self.channel}"
+        self.thread = threading.Thread(target=self._capture_worker,
+                                       name="darkcard-packet-rain",
+                                       daemon=True)
+        self.thread.start()
+        self.sound.play("scan")
+
+    def _spawn(self, kind: str) -> None:
+        """Queue one drop; the caller must hold ``self._lock``."""
+        if len(self.drops) >= self.max_drops:
+            self.drops.pop(0)
+        column = self._next_col % self.columns
+        self._next_col += 1
+        self.drops.append({
+            "kind": kind, "column": column, "y": float(BAR + 2),
+            "speed": 32 + (self._next_col % 5) * 7,
+        })
+
+    def _capture_worker(self) -> None:
+        proc = self.proc
+        if proc is None or proc.stdout is None:
+            with self._lock:
+                self._ended = True
+            return
+        try:
+            for line in proc.stdout:
+                kind = packet_kind(line)
+                if kind is None:
+                    continue
+                with self._lock:
+                    self.total += 1
+                    self.counts[kind] += 1
+                    self._spawn(kind)
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self._lock:
+                self._ended = True
+
+    def stop_capture(self) -> None:
+        """Terminate tcpdump and undo the monitor handoff exactly once."""
+        proc, self.proc = self.proc, None
+        thread, self.thread = self.thread, None
+        self.capturing = False
+        if proc is not None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except (OSError, AttributeError):
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except (OSError, AttributeError):
+                    pass
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+            stdout = getattr(proc, "stdout", None)
+            if stdout is not None:
+                try:
+                    stdout.close()
+                except OSError:
+                    pass
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=0.5)
+        if self.capture_iface:
+            release_monitor(self.capture_iface, self.created, self.changed)
+        self.capture_iface = ""
+        self.created = False
+        self.changed = False
+        with self._lock:
+            self._ended = False
+
+    def toggle(self) -> None:
+        if self.capturing or self.proc is not None:
+            self.stop_capture()
+            self.status = "STOPPED"
+            self.sound.play("back")
+        else:
+            self.start_capture()
+
+    def cycle_channel(self, delta: int) -> None:
+        if self.capturing and self.capture_iface and self.channel != "AUTO":
+            error = tune_monitor_channel(self.capture_iface, self.channel)
+            self.status = error or f"CH {self.channel}"
+        else:
+            self.status = f"CH {self.channel}"
+        self.sound.play("nav")
+
+    def cycle_adapter(self, delta: int) -> None:
+        if self.capturing:
+            self.status = "STOP FIRST"
+            return
+        self.adapters = wifi_adapters()
+        if not self.adapters:
+            self.adapters = ["wlan1"]
+        self.adapter_index = (self.adapter_index + delta) % len(self.adapters)
+        self.iface = self.adapters[self.adapter_index]
+        remember_wifi_adapter(self.iface)
+        self.status = f"ADAPTER {self.iface}"
+
+    def reset_rain(self) -> None:
+        with self._lock:
+            self.drops = []
+            self.counts = {kind: 0 for kind in PACKET_KINDS}
+            self.total = 0
+            self._last_total = 0
+        self.rate = 0.0
+        self.status = "RAIN RESET"
+
+    def tick(self) -> None:
+        now = time.monotonic()
+        dt = min(0.25, max(0.0, now - self._last_tick))
+        self._last_tick = now
+        with self._lock:
+            for drop in self.drops:
+                drop["y"] = float(drop["y"]) + float(drop["speed"]) * dt
+            self.drops = [drop for drop in self.drops
+                          if float(drop["y"]) < H - 30]
+        if now - self._stats_t >= 1.0:
+            with self._lock:
+                total = self.total
+            self.rate = max(0, total - self._last_total) / (now - self._stats_t)
+            self._last_total = total
+            self._stats_t = now
+        with self._lock:
+            ended = self._ended
+        if ended and self.proc is not None:
+            self.stop_capture()
+            self.status = "CAPTURE ENDED"
+
+    def draw(self):
+        img, d = base_frame(self.title, self.subtitle)
+        # Quiet column guides keep the screen legible without adding grain.
+        for x in range(6, W - 5, 16):
+            d.line((x, BAR + 3, x, H - 31), fill=(17, 22, 18))
+        d.line((4, H - 31, W - 4, H - 31), fill=DIM)
+        with self._lock:
+            drops = [dict(drop) for drop in self.drops]
+            total = self.total
+            counts = dict(self.counts)
+        step = (W - 12) // self.columns
+        for drop in drops:
+            kind = str(drop["kind"])
+            color, glyph = PACKET_KINDS[kind]
+            x = 6 + int(drop["column"]) * step
+            y = int(drop["y"])
+            if not BAR + 2 <= y < H - 31:
+                continue
+            trail = tuple(channel * 2 // 5 for channel in color)
+            d.text((x, max(BAR + 1, y - 8)), glyph, font=font(7), fill=trail)
+            d.text((x, y), glyph, font=font(9, bold=kind in ("DEAUTH", "EAPOL")),
+                   fill=color)
+        live = self.capturing and self.proc is not None
+        if not live and not drops:
+            label = "OK START MONITOR"
+            box = d.textbbox((0, 0), label, font=font(11, bold=True))
+            x = (W - (box[2] - box[0])) // 2
+            d.text((x, BAR + 29), label, font=font(11, bold=True),
+                   fill=STOCK_YELLOW)
+            d.text((x - 12, BAR + 45), "PASSIVE 802.11 RAIN", font=font(8),
+                   fill=DIM)
+        status = (f"{'LIVE' if live else 'IDLE'} "
+                  f"{self.capture_iface or self.iface} CH {self.channel}  "
+                  f"{total} pkt {self.rate:.0f}/s")
+        d.text((6, H - 27), status[:50], font=font(8),
+               fill=STOCK_GREEN if live else CYAN)
+        for offset, kind in enumerate(PACKET_LEGEND):
+            color, glyph = PACKET_KINDS[kind]
+            x = 6 + offset * 52
+            d.text((x, H - 21), glyph, font=font(8, bold=True), fill=color)
+            d.text((x + 9, H - 21),
+                   f"{kind[:3]} {counts.get(kind, 0):>3}",
+                   font=font(7), fill=STOCK_TEXT)
+        d.text((6, H - 11),
+               "OK START/STOP  F/X CHANNEL  Z/C ADAPTER  R RESET  ESC EXIT",
+               font=font(7), fill=STOCK_MUTED)
+        return img
+
+    def on_key(self, key):
+        if key in ("esc", "bs"):
+            self.stop_capture()
+            return False
+        if key in ("ok", "enter"):
+            self.toggle()
+            return True
+        if key in ("f", "up", "k", "i"):
+            self.channel_index = (self.channel_index - 1) % len(self.channels)
+            self.cycle_channel(-1)
+            return True
+        if key in ("x", "down", "j", "m"):
+            self.channel_index = (self.channel_index + 1) % len(self.channels)
+            self.cycle_channel(1)
+            return True
+        if key in ("z", "left", "h"):
+            self.cycle_adapter(-1)
+            return True
+        if key in ("c", "right", "l"):
+            self.cycle_adapter(1)
+            return True
+        if key == "r":
+            self.reset_rain()
+        return True
+
+    def run(self, fps: float = 14.0) -> None:
+        try:
+            super().run(fps)
+        finally:
+            self.stop_capture()
+
+
 class SnesEmulator(App):
     """Pick a user-supplied SNES ROM and hand it to the framebuffer frontend."""
 
@@ -2611,4 +2970,5 @@ TOOLS = {
     "field": FieldUtilities,
     "media": CameraMic,
     "snes": SnesEmulator,
+    "packet": PacketRain,
 }

@@ -49,6 +49,14 @@ printf '%s\n' "$control" | grep -q 'libretro-snes9x' || \
     fail "control does not depend on libretro-snes9x"
 printf '%s\n' "$control" | grep -q 'unzip' || \
     fail "control does not depend on unzip"
+printf '%s\n' "$control" | grep -q 'tcpdump' || \
+    fail "control does not depend on tcpdump for Packet Rain"
+# Packet Rain only reuses the existing sudo -n wrapper; it must not introduce a
+# root daemon, a new user unit or a sudoers drop-in.
+if find "$TMP/root" \( -name '*packet*.service' -o \
+    -path '*/sudoers.d/*packet*' \) -print -quit | grep -q .; then
+    fail "Packet Rain adds a privileged service or sudoers rule"
+fi
 if find "$TMP/root" -type f \( -iname '*.smc' -o -iname '*.sfc' \) | grep -q .; then
     fail "package contains a ROM image"
 fi

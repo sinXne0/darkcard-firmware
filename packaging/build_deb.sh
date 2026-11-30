@@ -250,14 +250,15 @@ Package: $NAME
 Version: $VERSION
 Architecture: all
 Maintainer: DarkCard Project <darkcard@localhost>
-Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils, openssh-server, wifite, aircrack-ng, reaver, tshark, ieee-data, net-tools, python3-chardet, bully, cowpatty, hashcat, hcxdumptool, hcxtools, macchanger, libretro-snes9x, unzip
+Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils, openssh-server, wifite, aircrack-ng, reaver, tshark, tcpdump, ieee-data, net-tools, python3-chardet, bully, cowpatty, hashcat, hcxdumptool, hcxtools, macchanger, libretro-snes9x, unzip
 XB-DarkCard-Target-Architecture: arm64
 Section: misc
 Priority: optional
 Description: Original DarkCard field tools for Cardputer Zero
  Keyboard-driven dark 320x170 UI, animated boot splash, browser-accessible
  virtual device, Wi-Fi and Bluetooth recon, IR tools, bus inspection, field
- utilities, media capture, SNES emulation, Kali terminal, payloads and OTA.
+ utilities, media capture, SNES emulation, Packet Rain traffic visuals,
+ Kali terminal, payloads and OTA.
 CTRL
 
 cat > "$PKG/DEBIAN/postinst" <<'SH'

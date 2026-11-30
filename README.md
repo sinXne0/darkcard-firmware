@@ -67,8 +67,8 @@ partitions and asks for typed confirmation. It erases the card.
   moves right; it never activates. Letter shortcuts still jump straight to an
   app.
 - Every original tool stays reachable from the carousel: Wi-Fi, Bluetooth, IR,
-  GPIO, field utilities, cam/mic, Terminal, Store, Payloads, Update, Settings,
-  Ethernet and Case File.
+  GPIO, field utilities, cam/mic, SNES, Terminal, Store, Payloads, Update,
+  Settings, Ethernet, Case File and Packet Rain.
 - **WIFITE2** is a home-screen tile, also reachable as **Payloads → Wifite2**.
   It opens a ready-to-run `sudo wifite` shell. Kali's packaged wifite2,
   aircrack-ng, reaver, tshark and every helper it invokes are installed by the

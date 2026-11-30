@@ -77,9 +77,9 @@ and `Esc` returns focus to the first tile. The home screen has two rows of five
 tiles; `Tab`/`PgDn` move ten tiles forward and `PgUp` moves ten back, stopping
 at the last or first page instead of wrapping. Apps have direct shortcuts
 `1`–`9` and `0` for the first ten tiles, plus
-`W/B/R/O/T/S/P/U/G/E/N` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store,
-Payloads, Update, Settings, Ethernet and Case File. The old `A` shortcut and
-Apps section are gone.
+`W/B/R/O/T/S/P/U/G/E/N/D` for Wi‑Fi, Bluetooth, IR, I/O, Terminal, Store,
+Payloads, Update, Settings, Ethernet, Case File and Packet Rain. The old `A`
+shortcut and Apps section are gone.
 The palette is muted charcoal/phosphor with no grain or scanlines, so the
 native LCD stays sharp while still looking like field hardware.
 
@@ -204,6 +204,26 @@ scan. There is no injection or WPS attack. `airodump-ng`, `aireplay-ng`, `iw`
 and `ip` are added to the privileged-command list so the launcher can run them
 through `sudo -n` without prompting. Use these tools only on networks you own
 or are explicitly authorised to test.
+
+## Packet Rain
+
+**PACKET RAIN** (home-screen tile, shortcut `D`) turns live monitor-mode frames
+into falling glyphs on the native LCD. It is passive: `OK` starts a line-buffered
+`tcpdump -I` listener on the same temporary `darkcardmon` monitor VIF used by
+handshake capture, and `OK` again (or `Esc`) terminates it and removes the VIF.
+It never flips the connected adapter into monitor mode, so the built-in `wlan0`
+stays online; a monitor-capable USB/Alfa adapter shows live frames. No packets
+are sent, no pcap is written, and no root service or new sudoers rule is added;
+`tcpdump` is run through the existing `sudo -n` wrapper.
+
+Each captured frame becomes one coloured drop. Beacons, probe requests, data,
+ACKs, deauthentication, EAPOL and IP/ARP traffic get distinct colours and
+letters, with a live packet total and per-second rate in the status line. The
+screen stays readable at 320x170: `F/X` cycles the tuned channel (including
+5 GHz channels and `AUTO`), `Z/C` changes adapter, `R` clears the rain, and the
+bottom row shows the key map. A failed or ended capture restores the interface
+before returning to the launcher. Use it only on networks you own or are
+explicitly authorised to observe.
 
 ## Remembered Wi‑Fi
 
