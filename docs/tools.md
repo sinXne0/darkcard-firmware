@@ -209,12 +209,12 @@ or are explicitly authorised to test.
 
 **PACKET RAIN** (home-screen tile, shortcut `D`) turns live monitor-mode frames
 into falling glyphs on the native LCD. It is passive: `OK` starts a line-buffered
-`tcpdump -I` listener on the same temporary `darkcardmon` monitor VIF used by
-handshake capture, and `OK` again (or `Esc`) terminates it and removes the VIF.
-It never flips the connected adapter into monitor mode, so the built-in `wlan0`
-stays online; a monitor-capable USB/Alfa adapter shows live frames. No packets
-are sent, no pcap is written, and no root service or new sudoers rule is added;
-`tcpdump` is run through the existing `sudo -n` wrapper.
+`tcpdump` listener on the monitor interface prepared by the same `darkcardmon`
+handshake-capture helper, and `OK` again (or `Esc`) terminates it and restores
+the radio. A USB/Alfa adapter is switched into monitor mode and back; the
+built-in `wlan0` has no monitor firmware and is never touched, so the card stays
+online. No packets are sent, no pcap is written, and no root service or new
+sudoers rule is added; `tcpdump` is run through the existing `sudo -n` wrapper.
 
 Each captured frame becomes one coloured drop. Beacons, probe requests, data,
 ACKs, deauthentication, EAPOL and IP/ARP traffic get distinct colours and

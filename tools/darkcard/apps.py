@@ -2547,7 +2547,7 @@ class CameraMic(App):
 # ── Packet Rain ────────────────────────────────────────────────────────────────
 # Categories are original display labels, not protocol decodes: tcpdump already
 # prints a readable frame summary and we only need a colour and a falling glyph.
-PACKET_CHANNELS = ("6", "1", "11", "36", "149", "AUTO")
+PACKET_CHANNELS = ("AUTO", "1", "6", "11", "36", "149")
 PACKET_KINDS = {
     "BEACON": (STOCK_GREEN, "B"),
     "PROBE": (CYAN, "P"),
@@ -2558,6 +2558,8 @@ PACKET_KINDS = {
     "ACTION": (WHITE, "M"),
     "IP": (GREEN, "I"),
     "ARP": (STOCK_YELLOW, "R"),
+    "RTS": (STOCK_TEXT, "S"),
+    "CTS": (STOCK_TEXT, "C"),
     "OTHER": (STOCK_MUTED, "."),
 }
 PACKET_LEGEND = ("BEACON", "PROBE", "DATA", "ACK", "DEAUTH", "EAPOL")
@@ -2566,16 +2568,19 @@ PACKET_LEGEND = ("BEACON", "PROBE", "DATA", "ACK", "DEAUTH", "EAPOL")
 def packet_kind(line: str) -> str | None:
     """Classify one ``tcpdump`` summary line for Packet Rain.
 
-    Banner and error lines return ``None`` so a failed capture cannot paint
-    fake traffic. Everything else is matched from the most specific frame type
-    to the broadest one; a bare ``802.11`` line becomes ``OTHER``.
+    Banner, error and summary lines return ``None`` so a dead or finishing
+    capture cannot paint fake traffic. Everything else is matched from the most
+    specific frame type to the broadest one, and any remaining non-empty line
+    still falls back to ``OTHER`` so radiotap control frames rain too.
     """
     text = str(line).strip()
     if not text:
         return None
     low = text.lower()
     if (low.startswith("tcpdump:") or "listening on" in low or
-            "dropped privs" in low or low.startswith("reading from")):
+            "dropped privs" in low or low.startswith("reading from") or
+            "packets captured" in low or "packets received by filter" in low or
+            "packets dropped by kernel" in low):
         return None
     if "beacon" in low:
         return "BEACON"
@@ -2586,25 +2591,29 @@ def packet_kind(line: str) -> str | None:
         return "DEAUTH"
     if "eapol" in low:
         return "EAPOL"
-    if "acknowledgement" in low or re.search(r"\back\b", low):
+    if ("acknowledgement" in low or "block ack" in low or
+            re.search(r"\b(ack|ba)\b", low)):
         return "ACK"
     if "action" in low:
         return "ACTION"
-    if "802.11 data" in low or low.startswith("data ") or " data " in low:
+    if "request-to-send" in low or "request to send" in low:
+        return "RTS"
+    if "clear-to-send" in low or "clear to send" in low:
+        return "CTS"
+    if ("802.11 data" in low or "qos data" in low or
+            low.startswith("data ") or " data " in low):
         return "DATA"
     if "arp" in low:
         return "ARP"
     if re.search(r"\b(ip|ipv6|icmp|udp|tcp|dhcp|dns)\b", low):
         return "IP"
-    if low.startswith("802.11") or low.startswith("radiotap"):
-        return "OTHER"
-    return None
+    return "OTHER"
 
 
 class PacketRain(App):
     """Passive Wi-Fi traffic rendered as falling protocol glyphs.
 
-    Capture uses ``tcpdump -I`` on the same monitor interface helpers as Wi-Fi
+    Capture uses ``tcpdump`` on the same monitor interface helpers as Wi-Fi
     tools. There is no injection, no pcap writer and no new privileged service:
     ``sudo -n`` is applied because ``tcpdump`` is already in ``PRIVILEGED``.
     """
@@ -2622,6 +2631,8 @@ class PacketRain(App):
         self.adapter_index = (self.adapters.index(chosen)
                               if chosen in self.adapters else 0)
         self.iface = self.adapters[self.adapter_index]
+        # AUTO keeps the radio on its current channel: the connected adapter is
+        # already parked where the operator's traffic lives.
         self.channel_index = 0
         self.status = "OK START"
         # App.running owns the UI loop; this flag only describes the capture.
@@ -2645,8 +2656,13 @@ class PacketRain(App):
 
     @staticmethod
     def capture_command(iface: str) -> list[str]:
-        """Build the line-buffered passive capture command."""
-        command = ["tcpdump", "-I", "-i", iface, "-n", "-l", "-s", "256"]
+        """Build the line-buffered passive capture command.
+
+        ``-I`` is deliberately omitted: the interface is already in monitor
+        mode via ``ensure_monitor``, and libpcap's rfmon path fails on the
+        Realtek adapter even though ``iw`` switches it fine.
+        """
+        command = ["tcpdump", "-i", iface, "-n", "-l", "-s", "256"]
         return (["sudo", "-n"] + command
                 if "tcpdump" in PRIVILEGED else command)
 
@@ -2659,8 +2675,11 @@ class PacketRain(App):
             self.status = "ALREADY LISTENING"
             return
         tune = "" if self.channel == "AUTO" else self.channel
+        # A USB/Alfa radio cannot add a monitor VIF, so allow the full mode
+        # switch there. The built-in wlan0 has no monitor firmware at all and
+        # must never be flipped off its connection.
         iface, created, changed, error = ensure_monitor(
-            self.iface, tune, allow_mode_switch=False)
+            self.iface, tune, allow_mode_switch=is_alfa_adapter(self.iface))
         if error or not iface:
             self.status = error or "NO MONITOR"
             self.sound.play("error")

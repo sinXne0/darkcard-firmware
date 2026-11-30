@@ -474,15 +474,31 @@ for line, expected in (
     ("12:00:00 802.11 Data", "DATA"),
     ("12:00:00 ARP, Request who-has 10.0.0.1", "ARP"),
     ("12:00:00 IP 10.0.0.1.53 > 10.0.0.2.53: UDP", "IP"),
+    # Real radiotap lines the onboard/Realtek tcpdump actually prints.
+    ("24.0 Mb/s 5745 MHz 11a -57dBm signal 81 sq BA RA:6c:4b:b4:fb:cf:3c",
+     "ACK"),
+    ("6.0 Mb/s 5745 MHz 11a -53dBm signal Clear-To-Send RA:6c:4b:b4:fb:cf:3c",
+     "CTS"),
+    ("24.0 Mb/s 5745 MHz 11a -62dBm signal Request-To-Send TA:6c:4b:b4:fb:cf:3c",
+     "RTS"),
+    ("24.0 Mb/s 5745 MHz 11a -62dBm signal antenna 0 unknown 802.11 ctrl frame",
+     "OTHER"),
+    ("24.0 Mb/s 5745 MHz 11a Probe Response (WentzATTNetwork) [6.0* 9.0]",
+     "PROBE"),
 ):
     check(f"packet parser {expected.lower()}", apps.packet_kind(line), expected)
 check("packet parser ignores banner",
       apps.packet_kind("tcpdump: listening on darkcardmon"), None)
 check("packet parser ignores listener line",
       apps.packet_kind("listening on darkcardmon, link-type RADIOTAP"), None)
+check("packet parser ignores capture summary",
+      apps.packet_kind("15 packets captured"), None)
+check("packet parser ignores receive summary",
+      apps.packet_kind("135 packets received by filter"), None)
+check("packet parser ignores drop summary",
+      apps.packet_kind("0 packets dropped by kernel"), None)
 check("packet capture command", apps.PacketRain.capture_command("darkcardmon"),
-      ["sudo", "-n", "tcpdump", "-I", "-i", "darkcardmon",
-       "-n", "-l", "-s", "256"])
+      ["sudo", "-n", "tcpdump", "-i", "darkcardmon", "-n", "-l", "-s", "256"])
 check("Packet Rain adds no privileged service",
       "darkcard-packet" not in build_source and
       "sudoers.d/*packet" not in build_source, True)
@@ -538,7 +554,7 @@ packet_selected_adapter = apps.SELECTED_WIFI_ADAPTER
 
 
 def fake_ensure_monitor(iface, channel="", allow_mode_switch=True):
-    monitor_calls.append(("ensure", iface, channel))
+    monitor_calls.append(("ensure", iface, channel, allow_mode_switch))
     return "darkcardmon", True, False, ""
 
 
@@ -562,11 +578,12 @@ try:
     rain = apps.PacketRain(screen=webdevice.WebScreen(),
                            keys=webdevice.WebKeys(), sound=QuietSound())
     check("packet rain starts idle", rain.status, "OK START")
+    check("packet rain defaults to AUTO channel", rain.channel, "AUTO")
     rain.start_capture()
     check("packet monitor handoff", monitor_calls[0],
-          ("ensure", rain.iface, "6"))
+          ("ensure", rain.iface, "", True))
     check("packet capture is passive and line-buffered", packet_calls[0][0],
-          ["sudo", "-n", "tcpdump", "-I", "-i", "darkcardmon",
+          ["sudo", "-n", "tcpdump", "-i", "darkcardmon",
            "-n", "-l", "-s", "256"])
     check("packet capture reads a pipe",
           packet_calls[0][1]["stdout"] is apps.subprocess.PIPE, True)
@@ -597,7 +614,7 @@ try:
     rain_keys.on_key("x")
     check("packet rain X cycles channel", rain_keys.channel, "1")
     rain_keys.on_key("f")
-    check("packet rain F cycles channel", rain_keys.channel, "6")
+    check("packet rain F cycles channel", rain_keys.channel, "AUTO")
     check("packet rain C never starts capture",
           (rain_keys.on_key("c"), rain_keys.capturing), (True, False))
 finally:
