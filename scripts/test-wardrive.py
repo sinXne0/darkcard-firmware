@@ -236,6 +236,18 @@ wd.os.popen = saved_popen
 check("airodump writes CSV every second",
       "--write-interval 1" in PAYLOAD.read_text(), True)
 
+# Both slow scans run in the background so the dashboard never freezes. The
+# managed fallback uses the same single-flight job slot as BLE.
+wd._SCAN_JOB.update({"thread": None, "result": None, "running": False})
+wd.os.popen = fake_popen
+check("background managed scan starts",
+      wd.start_managed_scan("wlan0", {"band": "abg", "channels": "", "dwell": 5}),
+      True)
+wd._SCAN_JOB["thread"].join(timeout=2)
+check("background managed rows drained",
+      len(wd.drain_managed_scan() or []), 1)
+wd.os.popen = saved_popen
+
 # BLE rows follow WiGLE 1.6's BLE convention.
 ble_text = """[NEW] Device AA:BB:CC:DD:EE:11 Pixel 8
 Manufacturer: Apple, Inc. (0x004c)
@@ -658,6 +670,7 @@ saved_ble_scan = wd.ble_scan_once
 saved_collect = wd.collect
 saved_write = wd.write_wigle
 saved_toggle = wd.ble_toggle
+saved_start_ble = wd.start_ble_scan
 wd.refresh_hardware = lambda: warm_fix
 wd.GPS_LAST.update({"mode": 3, "seen": time.monotonic(), "daemon": 1})
 wd.ble_scan_once = lambda _seconds=8: [{
@@ -667,15 +680,38 @@ points: list = []
 wd.collect = lambda point, rows=None: points.append(point) or 0
 wd.write_wigle = lambda: None
 wd.ble_toggle = lambda _api: wd.LIVE.update({"ble": True})
+
+# The background scan slot runs one job at a time and drains exactly once.
+wd._BLE_JOB.update({"thread": None, "result": None, "running": False})
+check("background BLE scan starts", wd.start_ble_scan(), True)
+wd._BLE_JOB["thread"].join(timeout=2)
+wd._BLE_JOB["running"] = True
+check("background BLE scan not re-entrant", wd.start_ble_scan(), False)
+wd._BLE_JOB["running"] = False
+check("background BLE rows drained", len(wd.drain_ble_scan() or []), 1)
+check("background BLE drained once", wd.drain_ble_scan(), None)
+
+# The run loop drains the finished scan and applies (or drops) the GPS fix.
+# Patch start_ble_scan to hand back a result synchronously so the loop's
+# collect path is exercised deterministically without thread timing.
+def instant_ble_scan():
+    wd._BLE_JOB["result"] = wd.ble_scan_once()
+    return True
+
+
+wd.start_ble_scan = instant_ble_scan
 wd.gps_fresh = lambda: False
 wd.gps_usable = lambda: False
+wd._BLE_JOB["result"] = None
 wd.run(FakeAPI(["3", "esc"]))
 check("stale BLE fix ignored", points, [None])
 points.clear()
 wd.gps_fresh = lambda: True
 wd.gps_usable = lambda: True
+wd._BLE_JOB["result"] = None
 wd.run(FakeAPI(["3", "esc"]))
 check("fresh BLE fix used", points, [warm_fix])
+wd.start_ble_scan = saved_start_ble
 wd.ble_toggle = saved_toggle
 wd.gps_fresh = saved_fresh
 wd.gps_usable = saved_usable

@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -93,6 +94,11 @@ SEEN: dict[str, dict] = {}
 STATIONS: dict[str, dict] = {}
 BLE_SEEN: dict[str, dict] = {}
 BLE_LAST: dict[str, float] = {"devices": 0, "seen": 0.0, "scan": 0.0}
+# Background scan jobs so a slow `bluetoothctl` or `iw` scan never freezes the
+# dashboard. Each slot holds a daemon thread plus the result it produced; the
+# main loop starts a job and drains its finished result on a later tick.
+_BLE_JOB: dict[str, object] = {"thread": None, "result": None, "running": False}
+_SCAN_JOB: dict[str, object] = {"thread": None, "result": None, "running": False}
 GPS_LAST: dict[str, float] = {
     "lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
     "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1,
@@ -632,6 +638,52 @@ def ble_scan_once(seconds: int = 8) -> list[dict]:
         })
     HEALTH["ble_scans"] += 1
     return rows
+
+
+def _start_job(job: dict, target) -> bool:
+    """Launch `target` on a daemon thread if no job is already running."""
+    if job["running"]:
+        return False
+    job["result"] = None
+    job["running"] = True
+
+    def worker() -> None:
+        try:
+            job["result"] = target()
+        finally:
+            job["running"] = False
+
+    job["thread"] = threading.Thread(
+        target=worker, name="darkcard-wardrive-scan", daemon=True)
+    job["thread"].start()
+    return True
+
+
+def _drain_job(job: dict):
+    """Return a finished job's result once, or None while still running."""
+    result = job["result"]
+    if result is not None:
+        job["result"] = None
+        return result
+    return None
+
+
+def start_ble_scan() -> bool:
+    """Begin a background LE scan; the dashboard stays responsive."""
+    return _start_job(_BLE_JOB, ble_scan_once)
+
+
+def drain_ble_scan() -> list[dict] | None:
+    return _drain_job(_BLE_JOB)
+
+
+def start_managed_scan(iface: str, cfg: dict) -> bool:
+    """Begin a background passive scan for radios without monitor mode."""
+    return _start_job(_SCAN_JOB, lambda: managed_scan_once(iface, cfg))
+
+
+def drain_managed_scan() -> list[dict] | None:
+    return _drain_job(_SCAN_JOB)
 
 
 def ble_probe() -> str:
@@ -1571,14 +1623,15 @@ def scan_tick(fix: dict | None = None) -> None:
     if LIVE.get("source") == "managed":
         cfg = capture_config()
         now = time.monotonic()
-        if now - float(LIVE.get("last_scan") or 0) >= int(cfg["dwell"]):
-            LIVE["last_scan"] = now
-            rows = managed_scan_once(str(LIVE.get("iface") or ""), cfg)
+        rows = drain_managed_scan()
+        if rows:
             collect(fix, rows)
-            if rows:
-                LIVE["note"] = ""
+            LIVE["note"] = ""
             write_wigle()
             save_state()
+        if now - float(LIVE.get("last_scan") or 0) >= int(cfg["dwell"]):
+            if start_managed_scan(str(LIVE.get("iface") or ""), cfg):
+                LIVE["last_scan"] = now
         return
     pid = as_int(LIVE.get("pid"))
     prefix = str(LIVE.get("prefix") or "")
@@ -2591,16 +2644,17 @@ def run(api) -> None:
                     api.message([LIVE["note"]], seconds=3)
             last_poll = now
         if LIVE.get("ble") and now - last_ble >= BLE_MIN_INTERVAL:
-            rows = ble_scan_once()
-            if rows:
-                # Never reuse a fix that has gone stale since the last GPS
-                # poll; that would tag new BLE devices with an old position.
-                point = fix if fix and gps_usable() else None
-                collect(point, rows)
-                write_wigle()
-                BLE_LAST["devices"] = len(rows)
-                BLE_LAST["seen"] = time.monotonic()
-            last_ble = now
+            if start_ble_scan():
+                last_ble = now
+        ble_rows = drain_ble_scan()
+        if ble_rows:
+            # Never reuse a fix that has gone stale since the last GPS
+            # poll; that would tag new BLE devices with an old position.
+            point = fix if fix and gps_usable() else None
+            collect(point, ble_rows)
+            write_wigle()
+            BLE_LAST["devices"] = len(ble_rows)
+            BLE_LAST["seen"] = time.monotonic()
         if now - last_status >= 3:
             write_status()
             last_status = now
