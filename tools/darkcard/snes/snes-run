@@ -1,0 +1,65 @@
+#!/bin/sh
+# Stop the custom launcher, run the framebuffer libretro frontend, then bring
+# the launcher back regardless of how the emulator exits.
+set -u
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
+LOG=/tmp/darkcard-snes.log
+
+restart_ui() {
+    /usr/bin/systemctl --user start darkcard-ui.service
+}
+
+# The Snes9x core loads raw SFC/SMC images but not ZIP containers. Expand a
+# user-supplied ZIP in place (never into the firmware or package) so the same
+# ROM can be launched directly from the carousel. Only a SNES image is pulled
+# out of the archive; unrelated files are left untouched.
+prepare_rom() {
+    case "$1" in
+        *.zip|*.ZIP) ;;
+        *) printf '%s\n' "$1"; return 0 ;;
+    esac
+
+    dir=${1%/*}
+    [ "$dir" = "$1" ] && dir=.
+    entry=""
+    while IFS= read -r candidate; do
+        case "$candidate" in
+            *.[Ss][Ff][Cc]|*.[Ss][Mm][Cc]|*.[Bb][Ii][Nn])
+                entry=$candidate
+                break
+                ;;
+        esac
+    done <<EOF
+$(/usr/bin/unzip -Z1 "$1" 2>/dev/null || true)
+EOF
+    if [ -z "$entry" ]; then
+        printf '%s\n' "$1"
+        return 0
+    fi
+    # Info-ZIP reads [] in member names as wildcard syntax, so passing the
+    # entry as a pattern would miss names like "... [!].smc". Extract the
+    # archive in place and launch the image we picked from its listing.
+    /usr/bin/unzip -o -q "$1" -d "$dir" >>"$LOG" 2>&1 || true
+    if [ -f "$dir/$entry" ]; then
+        printf '%s\n' "$dir/$entry"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+rom=$(prepare_rom "${1:-}")
+
+if [ -z "$rom" ] || [ ! -f "$rom" ]; then
+    printf 'usage: snes-run <rom>\n' >"$LOG"
+    restart_ui
+    exit 2
+fi
+
+/usr/bin/systemctl --user stop darkcard-ui.service
+trap restart_ui EXIT HUP INT TERM
+
+/usr/lib/darkcard/libretro-fb "$rom" >"$LOG" 2>&1
+status=$?
+restart_ui
+trap - EXIT HUP INT TERM
+exit "$status"

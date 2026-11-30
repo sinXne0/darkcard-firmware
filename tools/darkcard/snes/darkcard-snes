@@ -1,0 +1,6 @@
+#!/bin/sh
+# Called by the launcher while darkcard-ui still owns the framebuffer.
+# A separate user unit survives darkcard-ui stopping and restores it on exit.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1000}"
+exec /usr/bin/systemd-run --user --unit=darkcard-snes-session --collect \
+    /usr/lib/darkcard/snes-run "$@"

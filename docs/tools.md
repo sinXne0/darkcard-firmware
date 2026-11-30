@@ -298,6 +298,32 @@ Four tabs (`H`/`L` to switch):
 
 Output goes to `~/Pictures/darkcard/`.
 
+## SNES emulator
+
+The **SNES** tile runs a minimal libretro frontend with the Snes9x core. It
+writes RGB565 frames straight to `/dev/fb_lcd`, so no X server or browser is
+involved. Put your own legally obtained ROM images in:
+
+```
+/home/kali/.local/share/darkcard/roms/
+```
+
+`.sfc`, `.smc`, `.bin` and `.zip` files are listed in the app. ZIP archives are
+expanded on the device before launch; the Snes9x core cannot read a ZIP
+directly. The firmware and `.deb` never contain a game image.
+
+Controls:
+
+- **F / X / Z / C** — D-pad up / down / left / right
+- **OK / Enter** — A
+- **Shift** — B
+- **Esc** — Start
+- **Tab** — Select
+- **Hold Esc + OK** — exit to the launcher
+
+Launching stops `darkcard-ui.service` in a separate user unit; the launcher is
+started again when the emulator exits.
+
 ## First-run setup
 
 A fresh install opens a wizard before the home carousel. It is part of the launcher,

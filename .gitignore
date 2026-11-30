@@ -6,6 +6,7 @@ secrets/
 *.img
 *.img.xz
 *.deb
+tools/darkcard/snes/libretro-fb
 __pycache__/
 *.pyc
 .DS_Store

@@ -103,6 +103,27 @@ done
 
 # DarkCard owns the LCD at boot with a familiar app carousel.
 install -d -m755 "$PKG/usr/bin" "$PKG/usr/lib/systemd/user"
+
+# The SNES frontend is a tiny C program, so build the target binary here and
+# ship it alongside the Python launcher. No ROM is ever bundled: ROMs stay in
+# /home/kali/.local/share/darkcard/roms on the device.
+if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+    SNES_CC=aarch64-linux-gnu-gcc
+elif [ "$(uname -m)" = "aarch64" ]; then
+    SNES_CC=cc
+else
+    echo "an aarch64 compiler is required to build libretro-fb" >&2
+    exit 1
+fi
+make -C "$ROOT/tools/darkcard/snes" clean all CC="$SNES_CC" >/dev/null
+install -d -m755 "$PKG/usr/lib/darkcard"
+install -m755 "$ROOT/tools/darkcard/snes/libretro-fb" \
+    "$PKG/usr/lib/darkcard/libretro-fb"
+install -m755 "$ROOT/tools/darkcard/snes/snes-run" \
+    "$PKG/usr/lib/darkcard/snes-run"
+install -m755 "$ROOT/tools/darkcard/snes/darkcard-snes" \
+    "$PKG/usr/bin/darkcard-snes"
+
 cat > "$PKG/usr/bin/darkcard-ui" <<'SH'
 #!/bin/sh
 cd /usr/share/APPLaunch/share/darkcard
@@ -229,13 +250,14 @@ Package: $NAME
 Version: $VERSION
 Architecture: all
 Maintainer: DarkCard Project <darkcard@localhost>
-Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils, openssh-server, wifite, aircrack-ng, reaver, tshark, ieee-data, net-tools, python3-chardet, bully, cowpatty, hashcat, hcxdumptool, hcxtools, macchanger
+Depends: python3, python3-pil, python3-numpy, i2c-tools, gpiod, lirc, wireless-tools, iw, bluez, iproute2, alsa-utils, openssh-server, wifite, aircrack-ng, reaver, tshark, ieee-data, net-tools, python3-chardet, bully, cowpatty, hashcat, hcxdumptool, hcxtools, macchanger, libretro-snes9x, unzip
+XB-DarkCard-Target-Architecture: arm64
 Section: misc
 Priority: optional
 Description: Original DarkCard field tools for Cardputer Zero
  Keyboard-driven dark 320x170 UI, animated boot splash, browser-accessible
  virtual device, Wi-Fi and Bluetooth recon, IR tools, bus inspection, field
- utilities, media capture, Kali terminal, payloads and OTA.
+ utilities, media capture, SNES emulation, Kali terminal, payloads and OTA.
 CTRL
 
 cat > "$PKG/DEBIAN/postinst" <<'SH'
@@ -265,6 +287,10 @@ if [ "$1" = "configure" ]; then
             /home/kali/.config/systemd/user/default.target.wants/darkcard-ui.service \
             /home/kali/.config/systemd/user/default.target.wants/darkcard-web.service || true
         install -d -o kali -g kali -m 755 /home/kali/Pictures/darkcard || true
+        # User-supplied ROMs live here. Create the directory only; the package
+        # must never contain a game image.
+        install -d -o kali -g kali -m 755 \
+            /home/kali/.local/share/darkcard/roms || true
         touch /home/kali/.Xauthority || true
         chown kali:kali /home/kali/.Xauthority || true
         chmod 600 /home/kali/.Xauthority || true

@@ -255,7 +255,7 @@ check("OTA equal", ota.is_newer("1.0.1", "1.0.1"), False)
 check("OTA older", ota.is_newer("1.0.0", "1.0.1"), False)
 check("OTA settings item", "OTA UPDATE" in launcher.SETTINGS_ITEMS, True)
 check("OTA main tile", any(a[3] == "update" for a in launcher.APPS), True)
-check("update shortcut", launcher.SHORTCUTS.get("u"), 9)
+check("update shortcut", launcher.SHORTCUTS.get("u"), 10)
 ota_source = Path(ota.__file__).read_text()
 check("OTA pulls from GitHub HTTPS",
       "raw.githubusercontent.com" in ota_source, True)
@@ -264,12 +264,12 @@ check("OTA needs no SD card", "/dev/sd" not in ota_source, True)
 # Main-menu tiles: payloads, store and installed store apps are all reachable.
 check("payloads not in settings", "PAYLOADS" in launcher.SETTINGS_ITEMS, False)
 check("payloads main tile", any(a[3] == "payloads" for a in launcher.APPS), True)
-check("payloads shortcut", launcher.SHORTCUTS.get("p"), 8)
+check("payloads shortcut", launcher.SHORTCUTS.get("p"), 9)
 check("apps section removed", any(a[3] == "apps" for a in launcher.APPS),
       False)
 check("apps shortcut removed", launcher.SHORTCUTS.get("a"), None)
 check("store main tile", any(a[3] == "store" for a in launcher.APPS), True)
-check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
+check("store shortcut", launcher.SHORTCUTS.get("s"), 8)
 launcher_source = Path(launcher.__file__).read_text()
 ui_source = (ROOT / "tools" / "darkcard" / "ui.py").read_text()
 terminal_source = Path(terminal.__file__).read_text()
@@ -282,7 +282,7 @@ from PIL import Image, ImageDraw  # noqa: E402 - Pillow is required by the launc
 
 _icon_keys = ("apps", "bluetooth", "case", "ethernet", "events", "field",
               "io", "ir", "media", "payloads", "recon", "settings",
-              "store", "terminal", "wifi", "wifite2", "wired")
+              "snes", "store", "terminal", "wifi", "wifite2", "wired")
 _icon_assets = ROOT / "tools" / "darkcard" / "icons"
 check("real PNG icon assets shipped", all(
       (_icon_assets / f"{key}.png").is_file() for key in _icon_keys), True)
@@ -379,7 +379,7 @@ check("apt update skips Contents indexes",
 check("apt update is non-interactive",
       "\"sudo\", \"-n\", \"/usr/bin/apt-get\"" in launcher_source, True)
 check("terminal main tile", any(a[3] == "terminal" for a in launcher.APPS), True)
-check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
+check("terminal shortcut", launcher.SHORTCUTS.get("t"), 7)
 check("terminal icon glyph", [a[1] for a in launcher.APPS
                               if a[3] == "terminal"], [">_"])
 check("wifite2 main tile", any(a[3] == "wifite2" for a in launcher.APPS), True)
@@ -391,27 +391,67 @@ check("home terminal accepts prefill",
 check("wifite2 opens terminal",
       "self.show_terminal(name=\"wifite2\", prefill=\"sudo wifite\")" in
       launcher_source, True)
-check("built-in app count", len(launcher.BUILTIN_APPS), 14)
+check("built-in app count", len(launcher.BUILTIN_APPS), 15)
+check("SNES main tile", any(a[3] == "snes" for a in launcher.APPS), True)
+check("SNES tile glyph", [a[1] for a in launcher.APPS
+                          if a[3] == "snes"], ["SN"])
+check("SNES tile uses emulator",
+      dict((a[3], a[4]) for a in launcher.APPS)["snes"] is apps.SnesEmulator,
+      True)
+check("SNES icon decodes as original RGBA", _png_asset("snes"),
+      ("PNG", (128, 128), "RGBA"))
 check("ethernet main tile", any(a[3] == "ethernet" for a in launcher.APPS), True)
-check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 11)
+check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
 check("ethernet tile glyph", [a[1] for a in launcher.APPS
                               if a[3] == "ethernet"], ["ET"])
 check("ethernet tile uses app",
       dict((a[3], a[4]) for a in launcher.APPS)["ethernet"] is apps.EthernetTools,
       True)
 
+# The SNES emulator writes RGB565 to the native LCD and reads the TCA8418
+# directly; it needs no X server. Verify the documented key map, ZIP handoff
+# and that the firmware/package never carries a game image.
+snes_dir = ROOT / "tools" / "darkcard" / "snes"
+frontend_source = (snes_dir / "libretro_fb.c").read_text()
+runner_source = (snes_dir / "snes-run").read_text()
+build_source = (ROOT / "packaging" / "build_deb.sh").read_text()
+check("SNES uses native framebuffer",
+      '"/dev/fb_lcd"' in frontend_source and
+      "FBIOGET_VSCREENINFO" in frontend_source, True)
+check("SNES D-pad and button map", all(fragment in frontend_source for fragment in (
+      "RETRO_DEVICE_ID_JOYPAD_UP:    return key_down[KEY_F]",
+      "RETRO_DEVICE_ID_JOYPAD_DOWN:  return key_down[KEY_X]",
+      "RETRO_DEVICE_ID_JOYPAD_LEFT:  return key_down[KEY_Z]",
+      "RETRO_DEVICE_ID_JOYPAD_RIGHT: return key_down[KEY_C]",
+      "RETRO_DEVICE_ID_JOYPAD_A:     return key_down[KEY_ENTER]",
+      "RETRO_DEVICE_ID_JOYPAD_B:     return key_down[KEY_LEFTSHIFT]",
+      "RETRO_DEVICE_ID_JOYPAD_START: return key_down[KEY_ESC]",
+)), True)
+check("SNES exit chord", "EXIT_HOLD_NS" in frontend_source and
+      "key_down[KEY_ESC] && key_down[KEY_ENTER]" in frontend_source, True)
+check("SNES ZIP auto-extract", "/usr/bin/unzip -Z1" in runner_source and
+      "/usr/bin/unzip -o -q" in runner_source, True)
+check("SNES frontend and helpers packaged", all(
+      fragment in build_source for fragment in (
+          "libretro-fb", "/usr/lib/darkcard/snes-run",
+          "/usr/bin/darkcard-snes", "libretro-snes9x", "unzip")), True)
+check("no ROM images in repository", not any(
+      p.suffix.lower() in (".smc", ".sfc") or
+      "donkey kong" in p.name.lower()
+      for p in ROOT.rglob("*") if ".git" not in p.parts), True)
+
 # Every original tool is reachable directly from the carousel, while the
 # documented letter shortcuts still jump straight to their app.
 check("carousel reaches every built-in app",
       {app[3] for app in launcher.BUILTIN_APPS}, set(launcher.APP_ICONS))
-check("terminal shortcut", launcher.SHORTCUTS.get("t"), 6)
-check("update shortcut", launcher.SHORTCUTS.get("u"), 9)
-check("settings shortcut", launcher.SHORTCUTS.get("g"), 10)
+check("terminal shortcut", launcher.SHORTCUTS.get("t"), 7)
+check("update shortcut", launcher.SHORTCUTS.get("u"), 10)
+check("settings shortcut", launcher.SHORTCUTS.get("g"), 11)
 check("wifi shortcut", launcher.SHORTCUTS.get("w"), 0)
-check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 11)
-check("case shortcut", launcher.SHORTCUTS.get("n"), 12)
+check("ethernet shortcut", launcher.SHORTCUTS.get("e"), 12)
+check("case shortcut", launcher.SHORTCUTS.get("n"), 13)
 check("apps shortcut removed", launcher.SHORTCUTS.get("a"), None)
-check("store shortcut", launcher.SHORTCUTS.get("s"), 7)
+check("store shortcut", launcher.SHORTCUTS.get("s"), 8)
 check("OK launches carousel", "self.launch(self.selected)" in launcher_source, True)
 check("Esc resets carousel",
       re.search(r"k in \(\"esc\", \"bs\"\):\s+self\.selected = 0",

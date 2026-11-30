@@ -38,4 +38,19 @@ printf '%s\n' "$control" | grep -q 'chown -h kali:kali' || \
 printf '%s\n' "$control" | grep -q 'darkcard-services-restart' || \
     fail "postinst does not restart DarkCard user services after OTA"
 
-echo "ok  deb enables, cleans up and restarts darkcard user units"
+# The SNES launcher needs the compiled frontend and its handoff scripts. A
+# user-supplied ROM must never be part of the package.
+for file in usr/lib/darkcard/libretro-fb usr/lib/darkcard/snes-run \
+            usr/bin/darkcard-snes; do
+    [ -f "$TMP/root/$file" ] || fail "$file not shipped"
+done
+control=$(dpkg-deb -I "$DEB" control) || fail "cannot read control"
+printf '%s\n' "$control" | grep -q 'libretro-snes9x' || \
+    fail "control does not depend on libretro-snes9x"
+printf '%s\n' "$control" | grep -q 'unzip' || \
+    fail "control does not depend on unzip"
+if find "$TMP/root" -type f \( -iname '*.smc' -o -iname '*.sfc' \) | grep -q .; then
+    fail "package contains a ROM image"
+fi
+
+echo "ok  deb enables, cleans up, restarts user units and ships SNES frontend"

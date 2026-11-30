@@ -32,7 +32,7 @@ from ui import (  # noqa: E402
 
 from apps import (  # noqa: E402
     BluetoothRecon, CameraMic, EthernetTools, FieldUtilities, GPIOTools,
-    IRToolkit, WifiRecon, WifiTools,
+    IRToolkit, SnesEmulator, WifiRecon, WifiTools,
 )
 import onboarding  # noqa: E402
 import ota  # noqa: E402
@@ -56,6 +56,7 @@ BUILTIN_APPS = [
     ("GPIO / CAP", "IO", AMBER, "io", GPIOTools),
     ("FIELD UTILS", "FL", PURPLE, "field", FieldUtilities),
     ("CAM / MIC", "CM", WHITE, "media", CameraMic),
+    ("SNES", "SN", AMBER, "snes", SnesEmulator),
     ("TERMINAL", ">_", GREEN, "terminal", None),
     ("APP STORE", "ST", GREEN, "store", None),
     ("PAYLOADS", "PL", PURPLE, "payloads", None),
@@ -125,8 +126,9 @@ def menu_theme(title: str) -> tuple[str, tuple[int, int, int]]:
 APP_INDEX: dict[str, int] = {}
 APP_ICONS = {
     "wifi": "wifi", "bluetooth": "bluetooth", "ir": "ir", "io": "io",
-    "field": "field", "media": "media", "terminal": "terminal",
-    "store": "store", "payloads": "payloads", "update": "settings",
+    "field": "field", "media": "media", "snes": "snes",
+    "terminal": "terminal", "store": "store", "payloads": "payloads",
+    "update": "settings",
     "settings": "settings", "ethernet": "ethernet", "case": "case",
     "wifite2": "wifite2",
 }

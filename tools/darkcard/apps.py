@@ -49,6 +49,8 @@ def _ensure_dir(path: Path, fallback: Path) -> Path:
 
 DATA = _ensure_dir(HOME / ".local/share/darkcard",
                    Path("/tmp/darkcard-data"))
+ROM_DIR = _ensure_dir(DATA / "roms", Path("/tmp/darkcard-roms"))
+SNES_EXTENSIONS = (".sfc", ".smc", ".zip", ".bin")
 PICS = _ensure_dir(HOME / "Pictures/darkcard",
                    Path("/tmp/darkcard-media"))
 WIFI_DIR = _ensure_dir(DATA / "wifi", Path("/tmp/darkcard-wifi"))
@@ -2537,6 +2539,70 @@ class CameraMic(App):
         return True
 
 
+class SnesEmulator(App):
+    """Pick a user-supplied SNES ROM and hand it to the framebuffer frontend."""
+
+    title = "DARKCARD // SNES"
+    subtitle = "libretro"
+
+    def __init__(self, screen=None, keys=None, sound=None):
+        super().__init__(screen, keys, sound)
+        self.selected = 0
+        self.status = "ready"
+        self.refresh()
+
+    def refresh(self) -> None:
+        try:
+            self.roms = sorted(
+                (p for p in ROM_DIR.iterdir()
+                 if p.is_file() and p.suffix.lower() in SNES_EXTENSIONS),
+                key=lambda p: p.name.lower())
+        except OSError:
+            self.roms = []
+        self.selected = min(self.selected, max(0, len(self.roms) - 1))
+        self.status = f"{len(self.roms)} ROM(s)" if self.roms else "no ROMs"
+
+    def draw(self):
+        img, d = base_frame(self.title, self.subtitle)
+        items = [p.name for p in self.roms]
+        if not items:
+            items = ["NO ROMS IN ~/.local/share/darkcard/roms",
+                     "COPY SFC / SMC / ZIP VIA USB OR SCP"]
+        rows(d, items, self.selected, start=BAR + 8, end=H - 34)
+        d.text((6, H - 25), self.status[:48], font=font(8), fill=CYAN)
+        d.text((6, H - 13),
+               "F/X SELECT  OK LAUNCH (ZIP AUTO)  ESC+OK EXIT",
+               font=font(7), fill=DIM)
+        return img
+
+    def launch(self) -> None:
+        rom = self.roms[self.selected]
+        try:
+            subprocess.Popen(
+                ["/usr/bin/darkcard-snes", str(rom)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+            self.status = f"launching {rom.name[:22]}"
+        except OSError as exc:
+            self.status = f"launch FAIL {str(exc)[:30]}"
+
+    def on_key(self, key):
+        if key in ("esc", "bs"):
+            return False
+        if key == "tab":
+            self.refresh()
+            return True
+        if not self.roms:
+            return True
+        idx = menu_index(key, len(self.roms), self.selected)
+        if idx is not None:
+            self.selected = idx
+        if key == "ok":
+            self.launch()
+            return False
+        return True
+
+
 TOOLS = {
     "wifi": WifiRecon,
     "bluetooth": BluetoothRecon,
@@ -2544,4 +2610,5 @@ TOOLS = {
     "io": GPIOTools,
     "field": FieldUtilities,
     "media": CameraMic,
+    "snes": SnesEmulator,
 }

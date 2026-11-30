@@ -13,7 +13,10 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install host test dependencies
-        run: pip install pillow
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          pip install pillow
       - name: Validate keyboard and OTA logic
         run: python3 scripts/test-keyboard.py
       - name: Validate contributed payloads
