@@ -231,6 +231,11 @@ try:
     check("file links use textContent", "a.textContent=x.name" in page, True)
     check("wardrive panel present", 'id="wardrive-panel"' in page, True)
     check("wardrive panel polls API", "/api/wardrive" in page, True)
+    check("device shell wraps the live LCD",
+          'class="device-shell"' in page and 'id="device-keys"' in page, True)
+    status, shell_png = request("/device-shell.png")
+    check("device shell route", status, 200)
+    check("device shell is png", shell_png[:4], b"\x89PNG")
 
     check("wardrive API absent", get_json("/api/wardrive")["available"], False)
     status_file = CONFIG.parent / "status.json"

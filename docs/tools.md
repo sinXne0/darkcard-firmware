@@ -48,7 +48,9 @@ The framebuffer stays at its native `320,170`. This is native composition only;
 it does not request a higher LCD resolution. Every frame is an ordinary Pillow
 image passed to `screen.show()`, so the virtual web UI renders the same visuals
 in `/frame.png` as the physical display, while virtual sessions stay silent and
-never touch ALSA.
+never touch ALSA. The browser presents that feed inside a Cardputer Zero shell
+with clickable key hotspots, matching the desktop simulator's device view;
+`/frame.png` itself remains the raw 320x170 frame.
 
 ## Keyboard / navigation
 

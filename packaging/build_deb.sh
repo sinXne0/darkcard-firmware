@@ -19,6 +19,7 @@ mkdir -p "$PKG/DEBIAN" "$PKG$SHARE" \
 cp "$ROOT/tools/darkcard/"*.py "$PKG$SHARE/"
 install -d -m755 "$PKG$SHARE/icons"
 install -m644 "$ROOT/tools/darkcard/icons/"*.png "$PKG$SHARE/icons/"
+install -m644 "$ROOT/tools/darkcard/cp0-dark.png" "$PKG$SHARE/cp0-dark.png"
 install -m644 "$ROOT/tools/darkcard/ota_public.pem" "$PKG$SHARE/ota_public.pem"
 install -m644 "$ROOT/assets/boot.gif" "$PKG$SHARE/boot.gif"
 chmod 644 "$PKG$SHARE/boot_animation.py"

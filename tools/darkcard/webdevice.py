@@ -29,6 +29,7 @@ from pathlib import Path
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
+DEVICE_SHELL = HERE / "cp0-dark.png"
 sys.path.insert(0, str(HERE))
 
 import launcher  # noqa: E402
@@ -68,17 +69,34 @@ h1{margin:0;font-size:15px;letter-spacing:2px;color:var(--green)}
 #observer{margin-left:auto}
 #api-keys{color:var(--cyan);border-color:var(--cyan)}
 #token-panel{scroll-margin-top:12px}
-main{display:grid;grid-template-columns:minmax(320px,960px) 360px;
+main{display:grid;grid-template-columns:minmax(320px,1260px) 360px;
      gap:14px;padding:14px;align-items:start}
 .side{display:grid;gap:14px;align-content:start}
-@media(max-width:1100px){main{grid-template-columns:1fr}}
+@media(max-width:1400px){main{grid-template-columns:minmax(320px,960px) 360px}}
+@media(max-width:1180px){main{grid-template-columns:1fr}}
 @media(max-width:640px){main{padding:8px;gap:8px}
  header{padding:8px}h1{font-size:13px}button{min-height:34px}
  .row{grid-template-columns:repeat(6,1fr)}
  #lcd{image-rendering:auto}}
 .panel{border:1px solid var(--line);background:var(--panel);padding:10px}
-#lcd{display:block;width:100%;height:auto;image-rendering:pixelated;
-     border:1px solid var(--line);background:#000}
+.device{position:relative;width:100%;max-width:1260px;margin:0 auto;
+        line-height:0}
+.device-shell{display:block;width:100%;height:auto;user-select:none;
+              -webkit-user-drag:none}
+.device-layer{position:absolute;inset:0;line-height:normal}
+#lcd{position:absolute;left:24.6032%;top:5.1852%;width:50.7937%;
+     height:41.9753%;image-rendering:pixelated;border:0;background:#000;
+     box-shadow:0 0 0 2px #050705,0 0 14px rgba(0,0,0,.85);border-radius:2px}
+#device-keys button{position:absolute;padding:0;margin:0;min-height:0;
+     background:transparent;border:1px solid transparent;border-radius:4px;
+     color:transparent;font-size:0;cursor:pointer}
+#device-keys button:hover,#device-keys button:focus-visible{
+     border-color:rgba(142,170,126,.85);background:rgba(142,170,126,.14);
+     outline:none}
+#device-keys button.active{border-color:rgba(104,143,137,.95);
+     background:rgba(104,143,137,.22)}
+#device-keys button.ok:hover,#device-keys button.ok:focus-visible{
+     border-color:rgba(194,196,182,.9);background:rgba(194,196,182,.12)}
 .help{margin:8px 0 0;color:var(--dim);font-size:11px}
 .keys{display:grid;gap:4px}
 .row{display:grid;grid-template-columns:repeat(12,1fr);gap:4px}
@@ -123,12 +141,19 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
   <button id="api-keys" type="button">API KEYS</button>
   <button id="observer" type="button">OBSERVER: OFF</button></header>
 <main>
-  <section class="panel">
-    <img id="lcd" src="/frame.png" alt="Virtual Cardputer Zero LCD" width="960" height="510">
+  <section class="device" id="device" aria-label="Virtual Cardputer Zero">
+    <img class="device-shell" src="/device-shell.png" alt="Cardputer Zero shell">
+    <div class="device-layer">
+      <img id="lcd" src="/frame.png" alt="Virtual Cardputer Zero LCD">
+      <div id="device-keys" aria-label="Cardputer Zero keypad"></div>
+    </div>
+  </section>
+  <section class="panel" id="virtual-controls">
     <button id="term" class="term" type="button">OPEN KALI TERMINAL (T) // runs on the card</button>
     <p class="help">Same launcher, payloads and Kali terminal as the device.
-       The button (or `T`) opens a real Kali shell on the card, not in the browser.
-       Physical keyboard also works; F/X/Z/C are the original arrows.</p>
+       Click the printed keys on the shell, or use your keyboard. The button
+       (or `T`) opens a real Kali shell on the card, not in the browser.
+       F/X/Z/C are the original arrows; OK activates and ESC backs out.</p>
   </section>
   <section class="side">
   <section class="panel" id="token-panel">
@@ -216,6 +241,54 @@ const SYM_ROWS = [
 ];
 const keypad = document.getElementById('keys');
 const latched = new Set();
+const DEVICE_KEYS = [
+  ["1","1",8,195,50,47],["2","2",65,195,50,47],
+  ["3","3",122,195,50,47],["4","4",179,195,50,47],
+  ["5","5",236,195,50,47],["6","6",293,195,50,47],
+  ["7","7",350,195,50,47],["8","8",407,195,50,47],
+  ["9","9",464,195,50,47],["0","0",521,195,50,47],
+  ["BS","bs",578,195,50,47],
+
+  ["SYM","sym",8,244,50,47,"mod"],["Q","q",65,244,50,47],
+  ["W","w",122,244,50,47],["E","e",179,244,50,47],
+  ["R","r",236,244,50,47],["T","t",293,244,50,47],
+  ["Y","y",350,244,50,47],["U","u",407,244,50,47],
+  ["I","i",464,244,50,47],["O","o",521,244,50,47],
+  ["P","p",578,244,50,47],
+
+  ["SHIFT","shift",8,293,50,47,"mod"],["A","a",65,293,50,47],
+  ["S","s",122,293,50,47],["D","d",179,293,50,47],
+  ["F","f",236,293,50,47],["G","g",293,293,50,47],
+  ["H","h",350,293,50,47],["J","j",407,293,50,47],
+  ["K","k",464,293,50,47],["L","l",521,293,50,47],
+  ["OK","ok",578,293,50,47,"ok"],
+
+  ["FN","fn",8,342,50,47,"mod"],["CTRL","ctrl",65,342,50,47,"mod"],
+  ["ALT","alt",122,342,50,47,"mod"],["Z","z",179,342,50,47],
+  ["X","x",236,342,50,47],["C","c",293,342,50,47],
+  ["V","v",350,342,50,47],["B","b",407,342,50,47],
+  ["N","n",464,342,50,47],["M","m",521,342,50,47],
+  ["SPACE","space",578,342,50,47],
+
+  ["ESC","esc",8,142,67,52],["TAB","tab",575,142,48,52]
+];
+const deviceKeypad = document.getElementById('device-keys');
+function renderDeviceKeys(){
+  deviceKeypad.replaceChildren();
+  for(const [label,key,x,y,w,h,kind] of DEVICE_KEYS){
+    const b=document.createElement('button'); b.type='button';
+    b.dataset.key=key; if(kind) b.dataset.kind=kind;
+    b.style.left=(x/630*100).toFixed(4)+'%';
+    b.style.top=(y/405*100).toFixed(4)+'%';
+    b.style.width=(w/630*100).toFixed(4)+'%';
+    b.style.height=(h/405*100).toFixed(4)+'%';
+    b.setAttribute('aria-label',label); b.title=label;
+    if(kind==='mod' && latched.has(key)) b.classList.add('active');
+    if(kind==='ok') b.classList.add('ok');
+    b.onclick=()=>pressButton(key,kind);
+    deviceKeypad.appendChild(b);
+  }
+}
 const NAMED = {Enter:'ok',Escape:'esc',Backspace:'bs',Tab:'tab',' ':'space',
   ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',
   Delete:'del',Insert:'insert',Home:'home',End:'end',PageUp:'pgup',PageDown:'pgdn'};
@@ -242,13 +315,13 @@ function sendKey(key,mods){
   if(observer) return;
   fetch('/api/key',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({key:key,mods:mods})}).catch(()=>{});
-  latched.clear(); renderKeys();
+  latched.clear(); renderKeys(); renderDeviceKeys();
 }
 
 function pressButton(key,kind){
   if(kind==='mod'){
     if(latched.has(key)) latched.delete(key); else latched.add(key);
-    renderKeys(); return;
+    renderKeys(); renderDeviceKeys(); return;
   }
   sendKey(key,[...latched]);
 }
@@ -384,7 +457,7 @@ async function saveTokens(){
   loadConfig();
 }
 document.getElementById('save-tokens').onclick=saveTokens;
-renderKeys(); poll(); loadConfig();
+renderKeys(); renderDeviceKeys(); poll(); loadConfig();
 </script>
 </body>
 </html>
@@ -765,6 +838,12 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
             if path == "/frame.png":
                 data, seq = screen.png()
                 return 200, data, "image/png", {"X-Screen-Seq": str(seq)}
+            if path == "/device-shell.png":
+                try:
+                    data = DEVICE_SHELL.read_bytes()
+                except OSError:
+                    return 404, b"not found", "text/plain", {}
+                return 200, data, "image/png", {}
             if path == "/api/status":
                 body = json.dumps({
                     "ok": True,

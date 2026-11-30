@@ -641,11 +641,17 @@ check("web symbol layer", "const SYM_ROWS" in web_source and
       '["!","!"]' in web_source, True)
 check("web app read shim", "def read(self, timeout" in web_source, True)
 check("web frame endpoint", 'path == "/frame.png"' in web_source, True)
+check("web device shell endpoint",
+      'path == "/device-shell.png"' in web_source, True)
+check("web device shell asset",
+      (ROOT / "tools/darkcard/cp0-dark.png").is_file(), True)
 check("web key endpoint", 'path != "/api/key"' in web_source, True)
 check("web terminal button",
       'OPEN KALI TERMINAL' in web_source and
       "sendKey('t', [])" in web_source, True)
 build_source = (ROOT / "packaging/build_deb.sh").read_text()
+check("web device shell packaged",
+      'install -m644 "$ROOT/tools/darkcard/cp0-dark.png"' in build_source, True)
 check("web launcher packaged", "$PKG/usr/bin/darkcard-web" in build_source,
       True)
 check("web service packaged",
