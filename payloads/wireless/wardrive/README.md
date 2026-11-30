@@ -1,15 +1,18 @@
 # Wardrive payload
 
 GPS-tagged Wi-Fi, Bluetooth LE and auxiliary wardriving for the M5Stack Cardputer
-Zero. Version 1.7.0 works with or without an Alfa adapter.
+Zero. Version 1.8.0 works with or without an Alfa adapter.
 
 ## What it does
 
 - **Wi-Fi:** puts a selected adapter (the Alfa AWUS036ACS is normally `wlan1`)
-  into monitor mode and captures beacons and probe requests with `airodump-ng`.
-  Radios that cannot do monitor mode — the built-in `wlan0` is one — fall back
-  to bounded passive `iw` scans with a NetworkManager `nmcli` fallback, so a
-  drive still collects real networks instead of reporting "no networks found".
+  into monitor mode and captures beacons and probe requests with `airodump-ng`
+  (`--write-interval 1` so new APs reach the dashboard within a second or two
+  instead of waiting for airodump's default 5 s flush). Radios that cannot do
+  monitor mode — the built-in `wlan0` is one — fall back to a single bounded
+  passive `iw` scan that returns every channel at once, with a NetworkManager
+  `nmcli` fallback, so a drive still collects real networks instead of
+  reporting "no networks found".
 - **BLE:** `bluetoothctl scan le` adds LE advertisements as WiGLE `BLE` rows with
   channel `0`, frequency `7936`, `[LE]` auth mode and the company identifier
   from advertising data when present. Unnamed advertisements are kept as well

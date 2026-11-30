@@ -252,13 +252,14 @@ Uses `bluetoothctl scan le` to enumerate LE devices, with an info view on
 
 ## Wardrive payload
 
-The **Wardrive** payload (v1.7.0) works with or without an Alfa AWUS036ACS:
+The **Wardrive** payload (v1.8.0) works with or without an Alfa AWUS036ACS:
 
 - With a monitor-capable adapter it captures beacons and probe requests with
-  `airodump-ng`. With the built-in `wlan0` or any other radio that cannot do
-  monitor mode it falls back to bounded passive `iw` scans, then NetworkManager
-  when `iw` sees nothing while associated. Nothing is reported as an empty
-  drive just because the Alfa is absent.
+  `airodump-ng` (CSV flushed every second so new APs appear promptly). With the
+  built-in `wlan0` or any other radio that cannot do monitor mode it falls back
+  to a single full passive `iw` scan, then NetworkManager when `iw` sees
+  nothing while associated. Nothing is reported as an empty drive just because
+  the Alfa is absent.
 - **BLE SCAN** adds `bluetoothctl scan le` advertisements as WiGLE `BLE` rows,
   including unnamed devices, RSSI and company identifiers from the advertising
   data when available.

@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 # A process may be restarted quickly during one drive. A counter keeps capture
 # and CSV paths unique even when two actions land in the same second.
@@ -1009,26 +1009,16 @@ def managed_scan_once(iface: str, cfg: dict | None = None) -> list[dict]:
     """Passive scan for radios that cannot enter monitor mode.
 
     Runs against the associated adapter without taking it off NetworkManager.
-    `iw` is preferred; NetworkManager is the fallback because it still scans
-    when a brcmfmac radio is associated.
+    One full `iw` scan returns every channel at once, so the driver's scan
+    cycle is paid once instead of once per channel. (The old per-channel
+    `iw scan freq` loop broke after the first channel that had results, hiding
+    every other channel; and brcmfmac ignores the freq hint anyway, so each
+    pass was a full scan repeated once per channel.) NetworkManager is the
+    fallback because it still scans when a brcmfmac radio is associated.
     """
-    cfg = cfg or CAPTURE_CFG
     name = quote(iface)
-    channels = str(cfg.get("channels") or "")
-    band = str(cfg.get("band") or "abg")
-    output = ""
-    if channels:
-        for channel in channels.split(",")[:16]:
-            mhz = frequency(channel, band)
-            if not mhz:
-                continue
-            output += os.popen(
-                f"timeout 6 sudo -n iw dev {name} scan freq {mhz} 2>&1").read()
-            if parse_iw_scan(output):
-                break
-    else:
-        output = os.popen(
-            f"timeout 8 sudo -n iw dev {name} scan 2>&1").read()
+    output = os.popen(
+        f"timeout 8 sudo -n iw dev {name} scan 2>&1").read()
     rows = parse_iw_scan(output)
     if not rows:
         fallback = os.popen(
@@ -1540,7 +1530,7 @@ def start_scan(iface: str, restarts: int = 0) -> str:
             selection = "--band abg"
         command = (
             f"sudo -n airodump-ng --write {quote(prefix)} --output-format csv "
-            f"{selection} {quote(iface)} > {quote(LOG)} 2>&1 "
+            f"--write-interval 1 {selection} {quote(iface)} > {quote(LOG)} 2>&1 "
             f"& echo $! > {quote(PID)}"
         )
         os.system(command)

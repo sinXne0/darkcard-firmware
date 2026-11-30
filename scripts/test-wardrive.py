@@ -37,7 +37,7 @@ spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.7.0")
+check("version bumped", wd.VERSION, "1.8.0")
 check("twelve menu actions", len(wd.MENU), 12)
 
 data = work / "wardrive"
@@ -220,6 +220,21 @@ check("managed scan falls back correctly", managed[0]["bssid"],
 check("managed scan uses iw first",
       any("iw dev" in c and "scan" in c for c in seen_commands), True)
 wd.os.popen = saved_popen
+
+# A single full scan returns every channel; the old per-channel loop stopped
+# after the first channel that had results and hid every other channel.
+seen_commands.clear()
+wd.os.popen = fake_popen
+full = wd.managed_scan_once("wlan0", {"band": "abg", "channels": "1,6,11",
+                                      "dwell": 5})
+check("managed channels scan returns full band", len(full), 1)
+check("managed scan never loops per channel",
+      any("freq" in c for c in seen_commands), False)
+wd.os.popen = saved_popen
+
+# Faster monitor capture: airodump flushes its CSV every second.
+check("airodump writes CSV every second",
+      "--write-interval 1" in PAYLOAD.read_text(), True)
 
 # BLE rows follow WiGLE 1.6's BLE convention.
 ble_text = """[NEW] Device AA:BB:CC:DD:EE:11 Pixel 8
@@ -857,7 +872,7 @@ csv_evidence, geo_evidence, probe_evidence = entries
 check("case CSV metadata", {
     key: csv_evidence["metadata"][key] for key in
     ("tool", "version", "observations", "geolocated", "records", "format")
-}, {"tool": "Wardrive", "version": "1.7.0", "observations": 2,
+}, {"tool": "Wardrive", "version": "1.8.0", "observations": 2,
     "geolocated": 1, "records": 2, "format": "csv"})
 check("case GeoJSON metadata", {
     key: geo_evidence["metadata"][key] for key in
@@ -879,7 +894,7 @@ check("staging files removed",
       list(data.glob("case-*-probes.csv")), [])
 case.stop()
 
-# v1.7.0 data quality: cached parsing, cloaked SSIDs, confidence and snapshots.
+# v1.8.0 data quality: cached parsing, cloaked SSIDs, confidence and snapshots.
 for path in files.glob("wd-*"):
     path.unlink()
 wd.SEEN.clear()
