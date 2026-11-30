@@ -211,10 +211,12 @@ or are explicitly authorised to test.
 into falling glyphs on the native LCD. It is passive: `OK` starts a line-buffered
 `tcpdump` listener on the monitor interface prepared by the same `darkcardmon`
 handshake-capture helper, and `OK` again (or `Esc`) terminates it and restores
-the radio. A USB/Alfa adapter is switched into monitor mode and back; the
-built-in `wlan0` has no monitor firmware and is never touched, so the card stays
-online. No packets are sent, no pcap is written, and no root service or new
-sudoers rule is added; `tcpdump` is run through the existing `sudo -n` wrapper.
+the radio. The monitor-capable USB/Alfa adapter is detected by its bus (USB),
+not its interface name, so it is found even when the USB radio and the built-in
+SDIO radio swap `wlan0`/`wlan1` after a reboot. The built-in radio has no
+monitor firmware and is never touched, so the card stays online. No packets are
+sent, no pcap is written, and no root service or new sudoers rule is added;
+`tcpdump` is run through the existing `sudo -n` wrapper.
 
 Each captured frame becomes one coloured drop. Beacons, probe requests, data,
 ACKs, deauthentication, EAPOL and IP/ARP traffic get distinct colours and

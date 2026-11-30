@@ -11,12 +11,13 @@ import struct
 import subprocess
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from ui import (
-    AMBER, BAR, CYAN, DIM, GREEN, H, PANEL, PANEL_HI, PURPLE, RED,
+    BAR, CYAN, DIM, GREEN, H, PANEL, PANEL_HI, RED,
     STOCK_BLUE, STOCK_BORDER, STOCK_CARD, STOCK_GREEN, STOCK_MUTED,
     STOCK_TEXT, STOCK_YELLOW, WHITE, W, PRIVILEGED, App, base_frame,
     default_fb, font, grid_index, menu_index, run, text_block,
@@ -222,11 +223,25 @@ def wifi_adapters() -> list[str]:
     return names or ["wlan1"]
 
 
+def wifi_device_bus(iface: str) -> str:
+    """Return the bus name ('usb', 'sdio', ...) behind an interface.
+
+    Interface names are not stable across reboots: the USB monitor adapter and
+    the built-in SDIO radio swap ``wlan0``/``wlan1`` depending on probe order.
+    Only the bus is reliable, so monitor-capability is decided here.
+    """
+    subsystem = Path("/sys/class/net") / iface / "device" / "subsystem"
+    try:
+        return subsystem.resolve(strict=True).name
+    except OSError:
+        return ""
+
+
 def preferred_wifi_adapter() -> str:
-    """Prefer the Alfa/USB adapter; never take over the connected wlan0."""
+    """Prefer a USB/Alfa adapter; never take over the built-in radio."""
     names = wifi_adapters()
     for name in names:
-        if name.startswith("wlan") and name != "wlan0":
+        if is_alfa_adapter(name):
             return name
     return names[0]
 
@@ -251,7 +266,15 @@ def initial_wifi_adapter() -> str:
 
 
 def is_alfa_adapter(iface: str) -> bool:
-    """Treat any non-built-in radio as the selectable USB/Alfa adapter."""
+    """True for a USB-backed monitor adapter, False for the built-in SDIO radio.
+
+    The historical ``!= "wlan0"`` heuristic breaks when the USB adapter and the
+    built-in swap names after a reboot, so the bus is authoritative. When sysfs
+    is unavailable (host tests, minimal images) it falls back to that heuristic.
+    """
+    bus = wifi_device_bus(iface)
+    if bus:
+        return bus == "usb"
     return bool(iface) and iface != "wlan0"
 
 
@@ -2548,21 +2571,50 @@ class CameraMic(App):
 # Categories are original display labels, not protocol decodes: tcpdump already
 # prints a readable frame summary and we only need a colour and a falling glyph.
 PACKET_CHANNELS = ("AUTO", "1", "6", "11", "36", "149")
+# Neon phosphor on near-black: bright enough to read as falling rain, dark
+# enough to stay inside the firmware's locked dark theme.
 PACKET_KINDS = {
-    "BEACON": (STOCK_GREEN, "B"),
-    "PROBE": (CYAN, "P"),
-    "DATA": (STOCK_BLUE, "D"),
-    "ACK": (AMBER, "A"),
-    "DEAUTH": (RED, "X"),
-    "EAPOL": (PURPLE, "E"),
-    "ACTION": (WHITE, "M"),
-    "IP": (GREEN, "I"),
-    "ARP": (STOCK_YELLOW, "R"),
-    "RTS": (STOCK_TEXT, "S"),
-    "CTS": (STOCK_TEXT, "C"),
-    "OTHER": (STOCK_MUTED, "."),
+    "BEACON": ((80, 255, 140), "B"),
+    "PROBE": ((0, 200, 255), "P"),
+    "DATA": ((70, 140, 255), "D"),
+    "ACK": ((255, 200, 70), "A"),
+    "DEAUTH": ((255, 70, 70), "X"),
+    "EAPOL": ((200, 90, 255), "E"),
+    "ACTION": ((235, 235, 255), "M"),
+    "IP": ((120, 230, 140), "I"),
+    "ARP": ((255, 225, 90), "R"),
+    "RTS": ((150, 200, 255), "S"),
+    "CTS": ((255, 150, 80), "C"),
+    "OTHER": ((120, 132, 126), "."),
 }
 PACKET_LEGEND = ("BEACON", "PROBE", "DATA", "ACK", "DEAUTH", "EAPOL")
+
+# Pre-rendered drop streaks: one bright head glyph with two fading trail glyphs
+# baked into a single sprite. Pasting one cached RGBA per drop is far faster
+# than re-rasterising text (or three pastes) for every drop every frame, which
+# is what keeps the rain smooth on the little LCD.
+_GLYPH_SPRITES: dict[str, Image.Image] = {}
+_PACKET_GLYPH = 11
+
+
+def _packet_sprite(kind: str, size: int = _PACKET_GLYPH) -> Image.Image:
+    cached = _GLYPH_SPRITES.get(kind)
+    if cached is not None:
+        return cached
+    color, glyph = PACKET_KINDS[kind]
+    gap = size
+    width = size + 2
+    height = gap * 3
+    sprite = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    d = ImageDraw.Draw(sprite)
+    d.text((1, 1), glyph, font=font(size, bold=False),
+           fill=tuple(int(channel * 0.28) for channel in color) + (255,))
+    d.text((1, 1 + gap), glyph, font=font(size, bold=False),
+           fill=tuple(int(channel * 0.55) for channel in color) + (255,))
+    d.text((1, 1 + 2 * gap), glyph, font=font(size, bold=True),
+           fill=color + (255,))
+    _GLYPH_SPRITES[kind] = sprite
+    return sprite
 
 
 def packet_kind(line: str) -> str | None:
@@ -2642,7 +2694,9 @@ class PacketRain(App):
         self.changed = False
         self.proc: subprocess.Popen[str] | None = None
         self.thread: threading.Thread | None = None
-        self.drops: list[dict[str, object]] = []
+        # Each drop is a mutable [kind, column, y, speed] list. A deque evicts
+        # the oldest (bottom) drop automatically once the screen is full.
+        self.drops: deque[list[object]] = deque(maxlen=self.max_drops)
         self.counts = {kind: 0 for kind in PACKET_KINDS}
         self.total = 0
         self.rate = 0.0
@@ -2653,6 +2707,11 @@ class PacketRain(App):
         self._last_tick = now
         self._stats_t = now
         self._last_total = 0
+        # Rain geometry and the cached depth/grid backdrop for the fall area.
+        self.rain_top = BAR + 2
+        self.rain_bottom = H - 32
+        self.column_step = max(6, (W - 12) // self.columns)
+        self._backdrop = self._build_backdrop()
 
     @staticmethod
     def capture_command(iface: str) -> list[str]:
@@ -2709,14 +2768,10 @@ class PacketRain(App):
 
     def _spawn(self, kind: str) -> None:
         """Queue one drop; the caller must hold ``self._lock``."""
-        if len(self.drops) >= self.max_drops:
-            self.drops.pop(0)
         column = self._next_col % self.columns
         self._next_col += 1
-        self.drops.append({
-            "kind": kind, "column": column, "y": float(BAR + 2),
-            "speed": 32 + (self._next_col % 5) * 7,
-        })
+        self.drops.append([kind, column, float(self.rain_top),
+                           32 + (self._next_col % 5) * 7])
 
     def _capture_worker(self) -> None:
         proc = self.proc
@@ -2809,7 +2864,7 @@ class PacketRain(App):
 
     def reset_rain(self) -> None:
         with self._lock:
-            self.drops = []
+            self.drops.clear()
             self.counts = {kind: 0 for kind in PACKET_KINDS}
             self.total = 0
             self._last_total = 0
@@ -2822,9 +2877,7 @@ class PacketRain(App):
         self._last_tick = now
         with self._lock:
             for drop in self.drops:
-                drop["y"] = float(drop["y"]) + float(drop["speed"]) * dt
-            self.drops = [drop for drop in self.drops
-                          if float(drop["y"]) < H - 30]
+                drop[2] = float(drop[2]) + float(drop[3]) * dt
         if now - self._stats_t >= 1.0:
             with self._lock:
                 total = self.total
@@ -2837,37 +2890,51 @@ class PacketRain(App):
             self.stop_capture()
             self.status = "CAPTURE ENDED"
 
+    def _build_backdrop(self) -> Image.Image:
+        """Pre-render the fall area: a green-to-black depth gradient plus a
+        faint column grid. Built once so the per-frame cost is a single paste."""
+        height = max(1, self.rain_bottom - self.rain_top)
+        bg = Image.new("RGB", (W, height))
+        d = ImageDraw.Draw(bg)
+        for row in range(height):
+            t = row / height
+            d.line((0, row, W, row),
+                   fill=(int(10 * t), int(20 * t), int(14 * t)))
+        for col in range(self.columns):
+            x = 6 + col * self.column_step
+            d.line((x, 0, x, height), fill=(14, 22, 17))
+        return bg
+
     def draw(self):
         img, d = base_frame(self.title, self.subtitle)
-        # Quiet column guides keep the screen legible without adding grain.
-        for x in range(6, W - 5, 16):
-            d.line((x, BAR + 3, x, H - 31), fill=(17, 22, 18))
-        d.line((4, H - 31, W - 4, H - 31), fill=DIM)
+        img.paste(self._backdrop, (0, self.rain_top))
         with self._lock:
-            drops = [dict(drop) for drop in self.drops]
+            snapshot = [(drop[0], drop[1], drop[2]) for drop in self.drops]
             total = self.total
             counts = dict(self.counts)
-        step = (W - 12) // self.columns
-        for drop in drops:
-            kind = str(drop["kind"])
-            color, glyph = PACKET_KINDS[kind]
-            x = 6 + int(drop["column"]) * step
-            y = int(drop["y"])
-            if not BAR + 2 <= y < H - 31:
+        head_offset = 1 + 2 * _PACKET_GLYPH  # head glyph top in the streak sprite
+        for kind, column, y in snapshot:
+            kind = str(kind)
+            yf = float(y)
+            if not self.rain_top <= yf < self.rain_bottom:
                 continue
-            trail = tuple(channel * 2 // 5 for channel in color)
-            d.text((x, max(BAR + 1, y - 8)), glyph, font=font(7), fill=trail)
-            d.text((x, y), glyph, font=font(9, bold=kind in ("DEAUTH", "EAPOL")),
-                   fill=color)
+            sprite = _packet_sprite(kind)
+            x = 6 + int(column) * self.column_step
+            img.paste(sprite, (x, int(yf) - head_offset), sprite)
+        # The baseline glows in step with the live packet rate.
+        glow = min(255, 48 + int(self.rate) * 2)
+        d.line((0, self.rain_bottom, W, self.rain_bottom),
+               fill=(0, glow, int(glow * 0.6)))
         live = self.capturing and self.proc is not None
-        if not live and not drops:
+        if not live and not snapshot:
             label = "OK START MONITOR"
-            box = d.textbbox((0, 0), label, font=font(11, bold=True))
-            x = (W - (box[2] - box[0])) // 2
-            d.text((x, BAR + 29), label, font=font(11, bold=True),
-                   fill=STOCK_YELLOW)
-            d.text((x - 12, BAR + 45), "PASSIVE 802.11 RAIN", font=font(8),
-                   fill=DIM)
+            box = d.textbbox((0, 0), label, font=font(12, bold=True))
+            d.text(((W - (box[2] - box[0])) // 2, self.rain_top + 34), label,
+                   font=font(12, bold=True), fill=STOCK_YELLOW)
+            hint = "PASSIVE 802.11 RAIN"
+            box = d.textbbox((0, 0), hint, font=font(8))
+            d.text(((W - (box[2] - box[0])) // 2, self.rain_top + 52), hint,
+                   font=font(8), fill=DIM)
         status = (f"{'LIVE' if live else 'IDLE'} "
                   f"{self.capture_iface or self.iface} CH {self.channel}  "
                   f"{total} pkt {self.rate:.0f}/s")
@@ -2910,11 +2977,45 @@ class PacketRain(App):
             self.reset_rain()
         return True
 
-    def run(self, fps: float = 14.0) -> None:
+    def run(self, fps: float = 24.0) -> None:
+        """Run with smooth 24 fps physics and a non-blocking key poll.
+
+        The stock ``App.run`` blocks on the keypad for 100 ms, which caps every
+        animation at 10 fps. Here keys are drained without blocking, drops
+        advance in ``tick()`` every frame, and a short sleep only caps the rate
+        when the draw itself is faster than the target frame budget.
+        """
+        frame = 1.0 / fps
         try:
-            super().run(fps)
+            while self.running:
+                start = time.monotonic()
+                # Drain any pending keypresses first so the UI never stalls.
+                while self.running:
+                    key = self.keys.read(0.0)
+                    if key is None:
+                        break
+                    if key in ("esc", "bs"):
+                        self.sound.play("back")
+                    elif key in ("ok", "enter"):
+                        self.sound.play("select")
+                    else:
+                        self.sound.play("nav")
+                    if not self.on_key(key):
+                        self.running = False
+                        break
+                if not self.running:
+                    break
+                self.tick()
+                self.screen.show(self.draw())
+                elapsed = time.monotonic() - start
+                if elapsed < frame:
+                    time.sleep(frame - elapsed)
         finally:
             self.stop_capture()
+            if self.owns_resources:
+                self.keys.close()
+                self.screen.clear()
+                self.screen.close()
 
 
 class SnesEmulator(App):

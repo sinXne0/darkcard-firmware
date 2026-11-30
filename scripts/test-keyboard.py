@@ -1036,6 +1036,23 @@ try:
 finally:
     apps.run = apps_run
 
+# Interface names swap across reboots (the USB adapter and built-in SDIO radio
+# take turns as wlan0), so monitor capability must come from the bus, not the
+# name. On the device the USB Realtek is monitor-capable and the SDIO brcmfmac
+# is not, whichever one is currently called wlan0.
+real_bus = apps.wifi_device_bus
+try:
+    apps.wifi_device_bus = lambda iface: {
+        "wlan0": "usb", "wlan1": "sdio"}.get(iface, "")
+    check("alfa detection uses bus not name",
+          (apps.is_alfa_adapter("wlan0"), apps.is_alfa_adapter("wlan1")),
+          (True, False))
+    check("bus detection is stable across name swap",
+          (apps.wifi_device_bus("wlan0"), apps.wifi_device_bus("wlan1")),
+          ("usb", "sdio"))
+finally:
+    apps.wifi_device_bus = real_bus
+
 IW_SCAN_OUTPUT = (
     "BSS AA:BB:CC:DD:EE:FF(on wlan1)\n"
     "    freq: 2437\n"
