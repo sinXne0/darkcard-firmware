@@ -29,6 +29,14 @@ from pathlib import Path
 
 from PIL import Image
 
+try:
+    from evdev import UInput, ecodes
+    _EVDEV_OK = True
+except Exception:
+    UInput = None  # type: ignore[assignment]
+    ecodes = None  # type: ignore[assignment]
+    _EVDEV_OK = False
+
 HERE = Path(__file__).resolve().parent
 DEVICE_SHELL = HERE / "cp0-dark.png"
 sys.path.insert(0, str(HERE))
@@ -86,6 +94,54 @@ def capture_real_frame() -> tuple[bytes, int] | None:
         return buf.getvalue(), time.monotonic_ns()
     except (OSError, ValueError, struct.error):
         return None
+
+
+_PHYSICAL_KEY_LOCK = threading.Lock()
+_PHYSICAL_KEY_DEV = None
+_PHYSICAL_KEY_FAILED = False
+
+
+def _physical_key_device():
+    """Lazily create a uinput device the physical launcher can hot-plug.
+
+    The device name contains "darkcard-web" so ui.keyboard_candidates() picks
+    it up and the on-device Keyboard rescan opens it within a few seconds.
+    """
+    global _PHYSICAL_KEY_DEV, _PHYSICAL_KEY_FAILED
+    if _PHYSICAL_KEY_DEV is not None or _PHYSICAL_KEY_FAILED:
+        return _PHYSICAL_KEY_DEV
+    if not _EVDEV_OK:
+        _PHYSICAL_KEY_FAILED = True
+        return None
+    with _PHYSICAL_KEY_LOCK:
+        if _PHYSICAL_KEY_DEV is not None or _PHYSICAL_KEY_FAILED:
+            return _PHYSICAL_KEY_DEV
+        try:
+            caps = {ecodes.EV_KEY: sorted(set(KEY_CODES.values()))}
+            _PHYSICAL_KEY_DEV = UInput(
+                caps, name="darkcard-web-keypad", bustype=ecodes.BUS_USB)
+        except Exception:
+            _PHYSICAL_KEY_FAILED = True
+            return None
+        return _PHYSICAL_KEY_DEV
+
+
+def inject_physical_key(name: str, value: int = 1) -> bool:
+    """Inject a key press/release into the physical Cardputer input stack."""
+    if name not in ALLOWED_KEYS and name not in MODIFIERS:
+        return False
+    dev = _physical_key_device()
+    if dev is None:
+        return False
+    code = KEY_CODES.get(name)
+    if not code:
+        return False
+    try:
+        dev.write(ecodes.EV_KEY, code, int(value))
+        dev.syn()
+        return True
+    except Exception:
+        return False
 
 HTML = r"""<!doctype html>
 <html lang="en">
@@ -354,8 +410,9 @@ let observer=false;
 let mirrorDevice=false, mirrorInit=false;
 function sendKey(key,mods){
   if(observer) return;
+  const target = mirrorDevice ? 'device' : 'virtual';
   fetch('/api/key',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({key:key,mods:mods})}).catch(()=>{});
+    body:JSON.stringify({key:key,mods:mods,target:target})}).catch(()=>{});
   latched.clear(); renderKeys(); renderDeviceKeys();
 }
 
@@ -1032,19 +1089,33 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
                     return
                 key = payload.get("key")
                 mods = payload.get("mods") or []
+                target = str(payload.get("target") or "virtual")
                 if key not in ALLOWED_KEYS or not isinstance(mods, list):
                     self.fail_json(400, "invalid key")
                     return
                 if any(mod not in MODIFIERS for mod in mods):
                     self.fail_json(400, "invalid modifier")
                     return
-                for mod in mods:
-                    keys.push(mod, 1)
-                keys.push(key, 1)
-                keys.push(key, 0)
-                for mod in reversed(mods):
-                    keys.push(mod, 0)
-            body = json.dumps({"ok": True, "key": key, "mods": mods}).encode()
+                if target == "device":
+                    ok = True
+                    for mod in mods:
+                        ok = inject_physical_key(mod, 1) and ok
+                    ok = inject_physical_key(key, 1) and ok
+                    ok = inject_physical_key(key, 0) and ok
+                    for mod in reversed(mods):
+                        ok = inject_physical_key(mod, 0) and ok
+                    if not ok:
+                        self.fail_json(503, "physical key injection unavailable")
+                        return
+                else:
+                    for mod in mods:
+                        keys.push(mod, 1)
+                    keys.push(key, 1)
+                    keys.push(key, 0)
+                    for mod in reversed(mods):
+                        keys.push(mod, 0)
+            body = json.dumps({"ok": True, "key": key, "mods": mods,
+                               "target": target}).encode()
             self.reply(200, body, "application/json")
 
     return Handler

@@ -202,7 +202,8 @@ def keyboard_candidates() -> list[str]:
             except OSError:
                 continue
             if not any(tag in name for tag in
-                       ("tca8418", "keypad", "cardputer", "m5stack")):
+                       ("tca8418", "keypad", "cardputer", "m5stack",
+                        "darkcard-web")):
                 continue
             if Path(sysdev).name.startswith("event"):
                 candidates.append("/dev/input/" + Path(sysdev).name)
@@ -242,22 +243,45 @@ class Keyboard:
         # a modifier press never hides the character pressed in the same scan.
         self.pending: deque[tuple[str, int, int]] = deque()
         self.fds: list[int] = []
+        self._open_paths: set[str] = set()
+        self._last_scan = 0.0
+        self._open_all(self.paths)
+        if not self.fds:
+            raise RuntimeError("cannot open any Cardputer Zero keyboard device")
+        debug(f"keyboard paths={self.paths}")
+
+    def _open_all(self, paths: list[str]) -> None:
         import fcntl
-        for path in self.paths:
+        for path in paths:
+            real = os.path.realpath(path)
+            if real in self._open_paths:
+                continue
             try:
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK)
             except OSError as exc:
-                debug(f"kbd open {path} failed: {exc}")
+                debug(f"kbd open {real} failed: {exc}")
                 continue
             self.fds.append(fd)
+            self._open_paths.add(real)
             try:
                 fcntl.ioctl(fd, EVIOCGRAB, struct.pack("i", 1))
             except OSError:
                 # Another consumer may already own it; reading still works.
                 pass
-        if not self.fds:
-            raise RuntimeError("cannot open any Cardputer Zero keyboard device")
-        debug(f"keyboard paths={self.paths}")
+
+    def _rescan(self) -> None:
+        now = time.monotonic()
+        if now - self._last_scan < 3.0:
+            return
+        self._last_scan = now
+        paths = keyboard_candidates()
+        new_paths = [p for p in paths if os.path.realpath(p)
+                     not in self._open_paths]
+        if new_paths:
+            self.paths = paths
+            self._open_all(new_paths)
+            if new_paths:
+                debug(f"keyboard hot-plug: {new_paths}")
 
     def read_event(self, timeout: float = 0.2) -> tuple[str, int, int] | None:
         """Return the next evdev key event as (name, value, code).
@@ -271,8 +295,13 @@ class Keyboard:
             self.last_code = code
             return name, value, code
 
-        ready, _, _ = select.select(self.fds, [], [], timeout)
+        if self.fds:
+            ready, _, _ = select.select(self.fds, [], [], timeout)
+        else:
+            time.sleep(min(timeout, 0.2))
+            ready = []
         if not ready:
+            self._rescan()
             return None
         for fd in ready:
             try:
