@@ -1,23 +1,27 @@
 # Wardrive payload
 
 GPS-tagged Wi-Fi, Bluetooth LE and auxiliary wardriving for the M5Stack Cardputer
-Zero. Version 1.8.0 works with or without an Alfa adapter.
+Zero. Version 1.9.0 works with or without an Alfa adapter.
 
 ## What it does
 
 - **Wi-Fi:** puts a selected adapter (the Alfa AWUS036ACS is normally `wlan1`)
   into monitor mode and captures beacons and probe requests with `airodump-ng`
   (`--write-interval 1` so new APs reach the dashboard within a second or two
-  instead of waiting for airodump's default 5 s flush). Radios that cannot do
-  monitor mode — the built-in `wlan0` is one — fall back to a single bounded
-  passive `iw` scan that returns every channel at once, with a NetworkManager
-  `nmcli` fallback, so a drive still collects real networks instead of
-  reporting "no networks found".
+  instead of waiting for airodump's default 5 s flush, `--ignore-negative-one`
+  for flaky driver channel reports, and a configurable `-f` hop interval so
+  you can dwell longer per channel to catch weak or rare beacons). Radios that
+  cannot do monitor mode — the built-in `wlan0` is one —
+  fall back to a single bounded passive `iw` scan that returns every channel at
+  once, with a NetworkManager `nmcli` fallback, so a drive still collects real
+  networks instead of reporting "no networks found".
 - **BLE:** `bluetoothctl scan le` adds LE advertisements as WiGLE `BLE` rows with
   channel `0`, frequency `7936`, `[LE]` auth mode and the company identifier
   from advertising data when present. Unnamed advertisements are kept as well
   (with an empty SSID), and RSSI is captured for every device. BLE capture is
   toggled from the menu and continues alongside Wi-Fi scanning or by itself.
+  The scan runs in the background, so the dashboard never freezes while
+  `bluetoothctl` is collecting.
 - **Other captures:** locally produced MeshCore nodes and ADS-B records in
   `files/mesh-*.json`, `files/nodes-*.json` or `files/aircraft-*.json` are sent
   through WDGWars' signed JSON endpoint. WiGLE CSVs from Kismet, hcxdumptool or
@@ -55,6 +59,9 @@ Zero. Version 1.8.0 works with or without an Alfa adapter.
   is unavailable, the scan runs as passive managed scans on the selected
   interface, parsing `iw` and falling back to `nmcli`. The radio is always
   brought back up, even if a mode change is rejected.
+- **Non-blocking scans:** BLE discovery, managed `iw`/`nmcli` scans and GPS
+  sampling run in background daemon threads with single-flight guards. Slow
+  radio or gpsd reads never freeze the dashboard.
 - **Liveness and auto-restart:** both the recorded PID and the capture prefix are
   checked, because the `sudo` wrapper can exit before its root-owned child. A
   dead scanner saves its final CSV, restores the original mode and starts a
@@ -99,9 +106,10 @@ Zero. Version 1.8.0 works with or without an Alfa adapter.
   used to pick the best duplicate and is exported in GeoJSON properties and the
   live web snapshot.
 - **Cleaner GPS:** gpsd's `(0, 0)` "unknown position" sentinel and fixes worse
-  than 200 m accuracy are never tagged into observations. GPS is sampled often
-  while acquiring and every 12 seconds once a good fix exists, so the UI does
-  not freeze on a slow `gpspipe` read during a long drive.
+  than 200 m accuracy are never tagged into observations. GPS is sampled in a
+  background thread — often while acquiring and every 12 seconds once a good
+  fix exists — so the UI never freezes on a slow `gpspipe` read during a long
+  drive.
 - **Incremental parsing:** rotated airodump CSVs are parsed once per file size
   and timestamp; unchanged files are reused on later ticks. Config, interface
   probes and evidence-directory listings are cached with mtime-aware keys,
@@ -148,7 +156,7 @@ Menu:
 1. Start / stop scan
 2. Select adapter
 3. **BLE SCAN** — toggle LE capture
-4. **CAPTURE SET** — band, dwell, channels, auto-restart, BLE
+4. **CAPTURE SET** — band, dwell, channels, auto-restart, BLE, hop interval
 5. **TEST RADIO** — proves monitor mode and live beacon reception
 6. GPS status — fix mode, satellites used and coordinates
 7. **WIGLE** — upload pending CSVs to WiGLE

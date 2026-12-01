@@ -37,7 +37,7 @@ spec = importlib.util.spec_from_file_location("wardrive_reliability", PAYLOAD)
 wd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wd)
 
-check("version bumped", wd.VERSION, "1.8.0")
+check("version bumped", wd.VERSION, "1.9.0")
 check("twelve menu actions", len(wd.MENU), 12)
 
 data = work / "wardrive"
@@ -232,9 +232,22 @@ check("managed scan never loops per channel",
       any("freq" in c for c in seen_commands), False)
 wd.os.popen = saved_popen
 
-# Faster monitor capture: airodump flushes its CSV every second.
+# Faster monitor capture: airodump flushes its CSV every second and hops
+# channels on a configurable dwell so weak beacons are not skipped.
 check("airodump writes CSV every second",
       "--write-interval 1" in PAYLOAD.read_text(), True)
+check("airodump hop interval flag", "-f {hop}" in PAYLOAD.read_text(), True)
+check("airodump ignores -1 channel reports",
+      "--ignore-negative-one" in PAYLOAD.read_text(), True)
+
+hop_saved = wd.CONFIG.read_text() if wd.CONFIG.exists() else "{}"
+wd.CONFIG.write_text('{"wardrive_hop": 50}', encoding="utf-8")
+check("hop clamped low", wd.capture_config()["hop"], 100)
+wd.CONFIG.write_text('{"wardrive_hop": 99999}', encoding="utf-8")
+check("hop clamped high", wd.capture_config()["hop"], 5000)
+wd.CONFIG.write_text('{}', encoding="utf-8")
+check("hop default 500ms", wd.capture_config()["hop"], 500)
+wd.CONFIG.write_text(hop_saved, encoding="utf-8")
 
 # Both slow scans run in the background so the dashboard never freezes. The
 # managed fallback uses the same single-flight job slot as BLE.
@@ -247,6 +260,17 @@ wd._SCAN_JOB["thread"].join(timeout=2)
 check("background managed rows drained",
       len(wd.drain_managed_scan() or []), 1)
 wd.os.popen = saved_popen
+
+# GPS sampling runs in the background too, so a slow gpspipe read never
+# freezes the dashboard.
+wd._GPS_JOB.update({"thread": None, "result": None, "running": False})
+saved_poll = wd.poll_gps
+wd.poll_gps = lambda: {"lat": 51.5, "lon": -0.1, "alt": 10.0, "acc": 5.0}
+check("background GPS poll starts", wd.start_gps_poll(), True)
+wd._GPS_JOB["thread"].join(timeout=2)
+wd.drain_gps_poll()
+check("background GPS drained", wd._GPS_JOB["result"], None)
+wd.poll_gps = saved_poll
 
 # BLE rows follow WiGLE 1.6's BLE convention.
 ble_text = """[NEW] Device AA:BB:CC:DD:EE:11 Pixel 8
@@ -768,7 +792,7 @@ def fake_enter(_api, title: str, current: str = "") -> str:
     entered.append((title, current))
     return {"WIGLE API NAME": "name-1", "WIGLE API TOKEN": "token-1",
             "WDG API KEY": wdg_key, "DWELL SECONDS": "8",
-            "CHANNELS": "1,6,11"}[title]
+            "CHANNELS": "1,6,11", "HOP MS": "750"}[title]
 
 
 wd.enter_text = fake_enter
@@ -794,6 +818,11 @@ check("band cycle saved", settings["wardrive_band"], "bg")
 check("dwell saved", settings["wardrive_dwell"], "8")
 check("channels saved", settings["wardrive_channels"], "1,6,11")
 check("auto restart toggled", settings["wardrive_auto_restart"], True)
+hop_api = SequenceAPI(["6", "ok"])
+wd.CONFIG.write_text('{"wardrive_auto_restart": false}', encoding="utf-8")
+wd.capture_settings(hop_api)
+check("hop interval saved", json.loads(wd.CONFIG.read_text())["wardrive_hop"],
+      "750")
 wd.enter_text = saved_enter
 
 # Imported Kismet/phone CSVs become uploadable wd-*.csv files.
@@ -908,7 +937,7 @@ csv_evidence, geo_evidence, probe_evidence = entries
 check("case CSV metadata", {
     key: csv_evidence["metadata"][key] for key in
     ("tool", "version", "observations", "geolocated", "records", "format")
-}, {"tool": "Wardrive", "version": "1.8.0", "observations": 2,
+}, {"tool": "Wardrive", "version": "1.9.0", "observations": 2,
     "geolocated": 1, "records": 2, "format": "csv"})
 check("case GeoJSON metadata", {
     key: geo_evidence["metadata"][key] for key in
@@ -930,7 +959,7 @@ check("staging files removed",
       list(data.glob("case-*-probes.csv")), [])
 case.stop()
 
-# v1.8.0 data quality: cached parsing, cloaked SSIDs, confidence and snapshots.
+# v1.9.0 data quality: cached parsing, cloaked SSIDs, confidence and snapshots.
 for path in files.glob("wd-*"):
     path.unlink()
 wd.SEEN.clear()

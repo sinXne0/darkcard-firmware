@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 TITLE = "Wardrive"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 # A process may be restarted quickly during one drive. A counter keeps capture
 # and CSV paths unique even when two actions land in the same second.
@@ -99,6 +99,7 @@ BLE_LAST: dict[str, float] = {"devices": 0, "seen": 0.0, "scan": 0.0}
 # main loop starts a job and drains its finished result on a later tick.
 _BLE_JOB: dict[str, object] = {"thread": None, "result": None, "running": False}
 _SCAN_JOB: dict[str, object] = {"thread": None, "result": None, "running": False}
+_GPS_JOB: dict[str, object] = {"thread": None, "result": None, "running": False}
 GPS_LAST: dict[str, float] = {
     "lat": 0.0, "lon": 0.0, "alt": 0.0, "acc": 0.0,
     "mode": 0, "sats": 0, "seen": 0.0, "daemon": 1,
@@ -147,7 +148,8 @@ def load_config() -> dict:
     # upload paths from crashing on values that should be strings.
     for key in ("wigle_api_name", "wigle_api_token", "wigle_token",
                 "wdgwars_key", "wigle", "wdg_key", "wdg",
-                "wardrive_band", "wardrive_dwell", "wardrive_channels"):
+                "wardrive_band", "wardrive_dwell", "wardrive_hop",
+                "wardrive_channels"):
         if value.get(key) is not None:
             value[key] = str(value[key])
     _CACHE["config"] = (time.monotonic(), marker, value)
@@ -163,6 +165,11 @@ def capture_config() -> dict:
     dwell = as_int(cfg.get("wardrive_dwell") or 5)
     if not 2 <= dwell <= 30:
         dwell = 5
+    # Hop interval for monitor-mode capture, in milliseconds. Slower hopping
+    # spends longer on each channel (catching weak or rare beacons); faster
+    # hopping covers every channel sooner while moving. Clamp to the useful
+    # range instead of discarding an operator's value.
+    hop = max(100, min(5000, as_int(cfg.get("wardrive_hop") or 500)))
     channels: list[int] = []
     for part in re.split(r"[\s,]+", str(cfg.get("wardrive_channels") or "")):
         if not part:
@@ -177,7 +184,7 @@ def capture_config() -> dict:
     if isinstance(auto, str):
         auto = auto.strip().lower() not in ("0", "no", "off", "false")
     CAPTURE_CFG.update({
-        "band": band, "dwell": dwell,
+        "band": band, "dwell": dwell, "hop": hop,
         "channels": ",".join(str(ch) for ch in channels[:48]),
         "auto_restart": True if auto is None else bool(auto),
     })
@@ -686,6 +693,15 @@ def drain_managed_scan() -> list[dict] | None:
     return _drain_job(_SCAN_JOB)
 
 
+def start_gps_poll() -> bool:
+    """Begin a background gpsd sample; ``poll_gps`` writes GPS_LAST itself."""
+    return _start_job(_GPS_JOB, poll_gps)
+
+
+def drain_gps_poll() -> None:
+    _drain_job(_GPS_JOB)
+
+
 def ble_probe() -> str:
     """Explicit BLE self-test; never blocks the menu longer than ten seconds."""
     if not command_exists("bluetoothctl"):
@@ -710,15 +726,14 @@ def ble_indicator() -> str:
 
 
 def refresh_hardware() -> dict | None:
-    """Sample GPS and adapter state once per menu refresh.
+    """Update adapter state and return the last good fix for tagging.
 
-    Only a fresh, accurate fix is returned for tagging; a weak fix still shows
-    in GPS STATUS but must not be written into observation coordinates.
+    The gpsd sample itself runs in the background (``start_gps_poll``), so this
+    never blocks on a slow ``gpspipe`` read; it returns the valid fix that
+    ``poll_gps`` has already written into ``GPS_LAST``.
     """
-    fix = poll_gps()
-    point = fix if gps_usable() else None
     HARDWARE.update(adapter_info(LIVE.get("iface") or default_adapter()))
-    return point
+    return GPS_LAST if gps_usable() else None
 
 
 # -- GPS -------------------------------------------------------------------
@@ -1572,6 +1587,7 @@ def start_scan(iface: str, restarts: int = 0) -> str:
             return "SCANNING " + iface
         channels = str(cfg.get("channels") or "")
         band = str(cfg.get("band") or "abg")
+        hop = as_int(cfg.get("hop") or 500)
         if channels:
             selection = "--channel " + channels.replace(",", ",")
         elif band == "2g":
@@ -1582,8 +1598,9 @@ def start_scan(iface: str, restarts: int = 0) -> str:
             selection = "--band abg"
         command = (
             f"sudo -n airodump-ng --write {quote(prefix)} --output-format csv "
-            f"--write-interval 1 {selection} {quote(iface)} > {quote(LOG)} 2>&1 "
-            f"& echo $! > {quote(PID)}"
+            f"--write-interval 1 --ignore-negative-one -f {hop} "
+            f"{selection} {quote(iface)} "
+            f"> {quote(LOG)} 2>&1 & echo $! > {quote(PID)}"
         )
         os.system(command)
         time.sleep(1.0)
@@ -2197,8 +2214,9 @@ def capture_settings(api) -> None:
             f"3 CHANNELS   {active['channels'] or 'AUTO'}",
             f"4 RESTART    {restart}",
             f"5 BLE        {'ON' if LIVE.get('ble') else 'OFF'}",
+            f"6 HOP        {active['hop']}ms",
             "OK DONE  ESC BACK",
-        ], "1-5 EDIT  OK DONE")
+        ], "1-6 EDIT  OK DONE")
         key = api.read_key(0.15)
         if key in ("esc", "bs", "ok", "enter"):
             return
@@ -2219,6 +2237,10 @@ def capture_settings(api) -> None:
         elif key == "5":
             ble_toggle(api)
             continue
+        elif key == "6":
+            value = enter_text(api, "HOP MS", str(active["hop"]))
+            if value is not None:
+                cfg["wardrive_hop"] = value.strip()
         else:
             continue
         save_config(cfg)
@@ -2630,12 +2652,14 @@ def run(api) -> None:
     fix: dict | None = None
     while True:
         now = time.monotonic()
-        # GPS is the slowest probe. Poll often while acquiring, then back off
-        # once a good fix exists so the UI does not freeze for two seconds on
-        # every refresh during a long drive.
+        # GPS is the slowest probe. Sample it in the background (often while
+        # acquiring, then backing off) so a slow gpspipe read never freezes the
+        # dashboard; the fix is read back from GPS_LAST when it arrives.
         if now - last_gps >= gps_interval():
-            fix = refresh_hardware()
-            last_gps = now
+            if start_gps_poll():
+                last_gps = now
+        drain_gps_poll()
+        fix = refresh_hardware()
         if now - last_poll >= 3:
             if LIVE.get("running"):
                 previous_note = LIVE.get("note", "")

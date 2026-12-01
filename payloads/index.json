@@ -192,24 +192,24 @@
     {
       "id": "wardrive",
       "name": "Wardrive",
-      "version": "1.8.0",
+      "version": "1.9.0",
       "author": "DarkCard Project",
-      "description": "GPS-tagged wardriving with or without an Alfa adapter: faster cached capture, unnamed BLE and RSSI collection, probe evidence, cloaked SSID recovery, confidence-scored WiGLE CSV/GeoJSON case export, a richer native LCD dashboard with live web panel, and validated WiGLE/WDGoWars uploads with retry and signed JSON.",
+      "description": "GPS-tagged wardriving with or without an Alfa adapter: non-blocking background GPS/BLE/managed scans, configurable monitor hop interval, faster cached capture, unnamed BLE and RSSI collection, probe evidence, cloaked SSID recovery, confidence-scored WiGLE CSV/GeoJSON case export, a richer native LCD dashboard with live web panel, and validated WiGLE/WDGoWars uploads with retry and signed JSON.",
       "category": "wireless",
       "path": "wireless/wardrive",
       "entry": "main.py",
       "files": {
         "README.md": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/README.md",
-          "sha256": "310e43bcfedb45b61579cded55855385d5d23151fc76e1a0b2293a5e212ca2f5"
+          "sha256": "2826d4dc61432b92ecc309f235bccae49ef889ef4b035fa4087a7c0e38adb6e0"
         },
         "main.py": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/main.py",
-          "sha256": "e1ec79781d136cd13d3b0b870f7a52218fb6521d17e64e563454c109cfe2e1fc"
+          "sha256": "2dc304183b74e9e3beaa83533cdf846c3f39862287fd8d132141c32ce0030556"
         },
         "payload.json": {
           "url": "https://raw.githubusercontent.com/sinXne0/darkcard-firmware/main/payloads/wireless/wardrive/payload.json",
-          "sha256": "6f38a584ab012d56a36897e16eaf621dfc4850c2f40e4eea492876aa116a16de"
+          "sha256": "cd9cdd6f5743f8314cc1971e4aa31e507ff7c7ed078cfd159f2f8e2d56ea2e87"
         }
       }
     },

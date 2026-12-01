@@ -252,7 +252,7 @@ Uses `bluetoothctl scan le` to enumerate LE devices, with an info view on
 
 ## Wardrive payload
 
-The **Wardrive** payload (v1.8.0) works with or without an Alfa AWUS036ACS:
+The **Wardrive** payload (v1.9.0) works with or without an Alfa AWUS036ACS:
 
 - With a monitor-capable adapter it captures beacons and probe requests with
   `airodump-ng` (CSV flushed every second so new APs appear promptly). With the

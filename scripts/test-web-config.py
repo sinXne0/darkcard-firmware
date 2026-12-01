@@ -240,7 +240,7 @@ try:
     check("wardrive API absent", get_json("/api/wardrive")["available"], False)
     status_file = CONFIG.parent / "status.json"
     status_file.write_text(json.dumps({
-        "ok": True, "tool": "Wardrive", "version": "1.8.0",
+        "ok": True, "tool": "Wardrive", "version": "1.9.0",
         "running": True, "source": "monitor", "interface": "wlan1",
         "note": "", "adapter": "ALFA:OK", "observations": 12,
         "wifi": 10, "ble": 2, "clients": 3,

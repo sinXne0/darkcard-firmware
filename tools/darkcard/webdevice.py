@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 import threading
@@ -47,6 +48,44 @@ KEY_CODES: dict[str, int] = {}
 for _code, _name in KEY_NAMES.items():
     KEY_CODES.setdefault(_name, _code)
 ALLOWED_KEYS = set(KEY_CODES)
+
+
+def _real_fb_path() -> str | None:
+    """Return the physical LCD framebuffer when running on a real Cardputer."""
+    for candidate in (os.environ.get("DARKCARD_FB"),
+                      "/dev/fb_lcd", "/dev/fb0", "/dev/fb1"):
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def capture_real_frame() -> tuple[bytes, int] | None:
+    """Read the physical framebuffer and return (png_bytes, mtime_ns).
+
+    The device draws RGB565 to the ST7789 framebuffer; convert it to the same
+    PNG the virtual screen serves so the web UI can mirror the actual Cardputer.
+    """
+    fb = _real_fb_path()
+    if not fb:
+        return None
+    try:
+        raw = Path(fb).read_bytes()[:launcher.W * launcher.H * 2]
+        if len(raw) < launcher.W * launcher.H * 2:
+            return None
+        out = bytearray(launcher.W * launcher.H * 3)
+        j = 0
+        for i in range(0, len(raw) - 1, 2):
+            pixel = struct.unpack_from("<H", raw, i)[0]
+            out[j] = (pixel >> 11) * 255 // 31
+            out[j + 1] = ((pixel >> 5) & 63) * 255 // 63
+            out[j + 2] = (pixel & 31) * 255 // 31
+            j += 3
+        image = Image.frombytes("RGB", (launcher.W, launcher.H), bytes(out))
+        buf = io.BytesIO()
+        image.save(buf, format="PNG")
+        return buf.getvalue(), time.monotonic_ns()
+    except (OSError, ValueError, struct.error):
+        return None
 
 HTML = r"""<!doctype html>
 <html lang="en">
@@ -139,6 +178,7 @@ input[type=password]:focus{outline:none;border-color:var(--green)}
 <header><h1>DARKCARD // VIRTUAL ZERO</h1><span id="status">connecting...</span>
   <span id="token-badge" class="badge">TOKENS: --</span>
   <button id="api-keys" type="button">API KEYS</button>
+  <button id="mirror" type="button">MIRROR: VIRTUAL</button>
   <button id="observer" type="button">OBSERVER: OFF</button></header>
 <main>
   <section class="device" id="device" aria-label="Virtual Cardputer Zero">
@@ -311,6 +351,7 @@ function renderKeys(){
 }
 
 let observer=false;
+let mirrorDevice=false, mirrorInit=false;
 function sendKey(key,mods){
   if(observer) return;
   fetch('/api/key',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -397,18 +438,33 @@ async function poll(){
     const r=await fetch('/api/status',{cache:'no-store'});
     const s=await r.json();
     observer=!!s.observer;
+    if(!mirrorInit){
+      mirrorDevice=!!s.real_fb;
+      mirrorInit=true;
+    }
     document.getElementById('observer').textContent=
       `OBSERVER: ${observer?'ON':'OFF'}`;
+    document.getElementById('mirror').textContent=
+      `MIRROR: ${mirrorDevice?'DEVICE':'VIRTUAL'}`;
+    const mode = mirrorDevice ? 'device mirror' :
+      (observer ? 'read-only' : 'virtual session');
     document.getElementById('status').textContent=
-      `v${s.version} // ${s.status} // ${observer?'read-only':'virtual session'}`;
-    if(s.screen!==lastSeq){
+      `v${s.version} // ${s.status} // ${mode}`;
+    if(mirrorDevice){
+      document.getElementById('lcd').src='/frame.png?source=device&t='+Date.now();
+    }else if(s.screen!==lastSeq){
       lastSeq=s.screen;
       document.getElementById('lcd').src='/frame.png?seq='+s.screen+'&t='+Date.now();
     }
     if(Date.now()-auxAt>2000){auxAt=Date.now();refreshAux();}
   }catch(_){document.getElementById('status').textContent='offline';}
-  setTimeout(poll,150);
+  setTimeout(poll, mirrorDevice ? 350 : 150);
 }
+document.getElementById('mirror').onclick=()=>{
+  mirrorDevice=!mirrorDevice;
+  document.getElementById('mirror').textContent=
+    `MIRROR: ${mirrorDevice?'DEVICE':'VIRTUAL'}`;
+};
 document.getElementById('observer').onclick=()=>{
   fetch('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({observer:!observer})}).then(r=>r.json()).then(s=>{
@@ -832,10 +888,18 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
             return payload
 
         def get_response(self):
-            path = self.path.split("?", 1)[0]
+            raw_path, _, query = self.path.partition("?")
+            path = raw_path
+            params = urllib.parse.parse_qs(query)
             if path in ("/", "/index.html"):
                 return 200, HTML.encode("utf-8"), "text/html; charset=utf-8", {}
             if path == "/frame.png":
+                source = (params.get("source") or [""])[0]
+                if source == "device":
+                    captured = capture_real_frame()
+                    if captured is not None:
+                        data, seq = captured
+                        return 200, data, "image/png", {"X-Screen-Seq": str(seq)}
                 data, seq = screen.png()
                 return 200, data, "image/png", {"X-Screen-Seq": str(seq)}
             if path == "/device-shell.png":
@@ -851,6 +915,7 @@ def build_handler(screen: WebScreen, keys: WebKeys, ui: launcher.Launcher):
                     "screen": screen.version,
                     "status": ui.status,
                     "observer": state["observer"],
+                    "real_fb": _real_fb_path() is not None,
                 }).encode("utf-8")
                 return 200, body, "application/json", {}
             if path == "/api/wardrive":
